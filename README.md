@@ -134,7 +134,9 @@ are listed at the top of the effect.
 (`astra-game-launcher`, driven by the Astra daemon's Games section) installs into any Unreal game the user picks:
 
 - into the launcher's **profile** for that game: UE4SS whole (`ue4ss/`, with `AstraUE` in its `Mods/` and our
-  `mods.txt`), and `reshade/`: ReShade 6.8.0 Addon under its own name (`ReShade64.dll`), `astra.addon64` beside it and
+  `mods.txt`, and UE4SS's own per-game folders from upstream's `zCustomGameConfigs` - the vtable/member layouts of
+  games whose engine was changed, Borderlands 3 among them - each with a full `UE4SS-settings.ini` made from ours by
+  `tools/ue4ss-game-configs.py`, minus those that carry `UE4SS_Signatures`), and `reshade/`: ReShade 6.8.0 Addon under its own name (`ReShade64.dll`), `astra.addon64` beside it and
   `astra-reshade/Shaders/{AstraPassthrough.fx, AstraGame.fxh, ReShade.fxh}`;
 - beside the game's **real** exe (`<Project>/Binaries/Win64/`, the `*-Win64-Shipping.exe` the launcher detects, never
   the root launcher stub): ONE file, `dwmapi.dll` - the loader (`loader/dwmapi_proxy.cpp`), digest-pinned;

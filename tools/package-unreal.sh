@@ -20,6 +20,11 @@ OUT="$HERE/build/astra-gi"
 # own v0.2.1 release, and fetched from there.
 UE4SS_URL=${UE4SS_URL:-https://github.com/mihailinl/astra-reshade/releases/download/v0.2.1/UE4SS_v3.0.1-1164-g5e627997.zip}
 UE4SS_SHA256=3c72142a383e25e9f9553ac9e4d5677aa572e98cb369cac57200efb2e381e603
+# UE4SS's own per-game data (vtable/member layouts of games whose engine was changed: Borderlands 3, ...), the
+# zCustomGameConfigs.zip asset of RE-UE4SS's experimental-latest (MIT; 2026-10-29, beside 3.0.1-1185). The same rolling
+# tag as UE4SS's: mirror it as an asset of our own release once a release carries it, and set CGC_URL there.
+CGC_URL=${CGC_URL:-https://github.com/UE4SS-RE/RE-UE4SS/releases/download/experimental-latest/zCustomGameConfigs.zip}
+CGC_SHA256=edb6445506c75a3b0c20c039eca41820e8a3aaa07a4559b519fe66020352b111
 RESHADE_DLL_SHA256=0cee63f9c9f13f3ac909c5b4903f4dbb4b719a7ab3b4f13b0deaf83c814b94f7
 # ReShade's shader header: crosire/reshade-shaders, branch slim at fd00221 (CC0-1.0)
 RESHADE_FXH_SHA256=6dabfbbaf968c3871905d2ea17f96572ff7b1cec01310b5d0e5252b66b30174f
@@ -37,6 +42,9 @@ mkdir -p "$CACHE"
 zip_file="$CACHE/$(basename "$UE4SS_URL")"
 [ -f "$zip_file" ] || curl -fsSL -o "$zip_file" "$UE4SS_URL" || { echo "UE4SS download failed (rotated? set UE4SS_URL to a mirror)"; exit 1; }
 [ "$(sha "$zip_file")" = "$UE4SS_SHA256" ] || { echo "UE4SS zip digest mismatch"; exit 1; }
+cgc_zip="$CACHE/zCustomGameConfigs.zip"
+[ -f "$cgc_zip" ] || curl -fsSL -o "$cgc_zip" "$CGC_URL" || { echo "zCustomGameConfigs download failed (rotated? set CGC_URL to a mirror)"; exit 1; }
+[ "$(sha "$cgc_zip")" = "$CGC_SHA256" ] || { echo "zCustomGameConfigs.zip digest mismatch (upstream rolled it? set CGC_URL to our mirror)"; exit 1; }
 
 rm -rf "$OUT"
 mkdir -p "$OUT/reshade/astra-reshade/Shaders" "$OUT/LICENSES"
@@ -50,6 +58,9 @@ z.extractall(sys.argv[2])
 PY
 cp -r "$HERE/runners/unreal/ue4ss-overlay/." "$OUT/ue4ss/"
 cp -r "$HERE/runners/unreal/AstraUE" "$OUT/ue4ss/Mods/AstraUE"
+# upstream's per-game folders beside UE4SS.dll, each with a full UE4SS-settings.ini made from ours (the tool's header
+# says what is taken from theirs), minus the ones carrying UE4SS_Signatures; the list is printed
+python3 "$HERE/tools/ue4ss-game-configs.py" "$cgc_zip" "$OUT/ue4ss/UE4SS-settings.ini" "$OUT/ue4ss"
 cp "$HERE/build/dwmapi.dll" "$OUT/dwmapi.dll"
 cp "$TP/reshade-6.8.0-addon/ReShade64.dll" "$OUT/reshade/ReShade64.dll"
 cp "$HERE/build/astra.addon64" "$OUT/reshade/astra.addon64"

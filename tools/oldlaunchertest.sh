@@ -65,7 +65,8 @@ empty_dirs_note() {
 }
 profile_has() {
 	for f in ue4ss/UE4SS.dll ue4ss/UE4SS-settings.ini ue4ss/Mods/AstraUE/Scripts/main.lua ue4ss/Mods/mods.txt reshade/ReShade64.dll \
-		reshade/astra.addon64 reshade/astra-reshade/Shaders/AstraPassthrough.fx reshade/astra-reshade/Shaders/ReShade.fxh; do
+		reshade/astra.addon64 reshade/astra-reshade/Shaders/AstraPassthrough.fx reshade/astra-reshade/Shaders/ReShade.fxh \
+		"ue4ss/Borderlands 3/UE4SS-settings.ini" "ue4ss/Borderlands 3/VTableLayout.ini"; do
 		[ -f "$T/profile/$f" ] || { echo "  missing in the profile: $f"; return 1; }
 	done
 }

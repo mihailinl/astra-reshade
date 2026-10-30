@@ -55,7 +55,11 @@ anti_cheat = "none"
 
 # UE4SS (RE-UE4SS experimental build 3.0.1-1164-g5e627997, 2026-10-09: the first line with UE 5.6-5.8), whole, plus
 # ours: Mods/mods.txt + Mods/mods.json (UE4SS's own example mods - console/cheat enablers - off, AstraUE on) and
-# Mods/AstraUE/** (our Lua mod).
+# Mods/AstraUE/** (our Lua mod). Plus UE4SS's own per-game data (RE-UE4SS zCustomGameConfigs, MIT): one folder per game
+# whose engine its developer changed (Borderlands 3, ...), named as that game's install folder, which UE4SS makes its
+# working directory when it matches - its upstream layout files and a full UE4SS-settings.ini made from ours
+# (tools/ue4ss-game-configs.py); folders carrying UE4SS_Signatures are left out (they replace UE4SS's own scan). The
+# loader passes our Mods/ as UE4SS_MODS_PATHS, so AstraUE loads from either working directory.
 [[files]]
 from = "ue4ss/**"
 to = "${profile}/ue4ss/"

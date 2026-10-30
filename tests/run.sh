@@ -14,7 +14,9 @@
 #      tools/relinktest.sh, built and skipped the same way as tools/wstest.sh;
 #   7. the game folder's dwmapi.dll (loader/): its decisions natively (tests/loader_tests.cpp), and the DLL itself under
 #      Wine, beside a test exe that imports dwmapi (tools/proxytest.sh, skipped the same way as tools/wstest.sh);
-#   8. the release packer (tools/gi-pack.py) refuses a game file without a digest: Astra's launcher checks every file
+#   8. UE4SS's per-game data (zCustomGameConfigs) staged with a full UE4SS-settings.ini per game folder
+#      (tests/game_configs_test.py; on the real upstream data too once tools/package-unreal.sh has run);
+#   9. the release packer (tools/gi-pack.py) refuses a game file without a digest: Astra's launcher checks every file
 #      it placed beside the game's exe against its digest at each Play.
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -44,6 +46,8 @@ cp "$HERE/shaders/AstraPassthrough.fx" "$HERE/tests/hooks/AstraGame.fxh" "$OUT/h
 "$HERE/tools/wstest.sh"
 "$HERE/tools/relinktest.sh"
 "$HERE/tools/proxytest.sh"
+# UE4SS's per-game data merged into full settings files (tools/ue4ss-game-configs.py), and the real one when staged
+python3 "$HERE/tests/game_configs_test.py" "$HERE"
 GP="$OUT/gipack"
 rm -rf "$GP" && mkdir -p "$GP/staged" && printf 'x' > "$GP/staged/a.dll"
 printf 'schema = 1\n[[game_files]]\nfrom = "a.dll"\nto = "${game}/a.dll"\n' > "$GP/undigested.toml"
