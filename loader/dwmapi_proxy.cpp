@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cwchar>
 #include <string>
+#include <vector>
 
 #define ASTRA_EXPORT(index, is_named, name, ordinal)
 #include "dwmapi_exports.inc" // ASTRA_EXPORT_COUNT
@@ -295,15 +296,16 @@ namespace
 	/// --ue4ss-path (relative to this DLL's folder), the first line of override.txt beside this DLL (a folder, relative
 	/// to it, + UE4SS.dll), <this DLL's folder>/ue4ss/UE4SS.dll, <this DLL's folder>/UE4SS.dll. Upstream's last rung, a
 	/// bare LoadLibrary("UE4SS.dll") through the DLL search path, is left out: it is not a UE4SS the player put here.
-	/// "" when none of them is a file. `with_arg` false: the game folder's rungs only (on Astra's start, whose
-	/// --ue4ss-path is ours).
-	std::wstring their_ue4ss(const std::wstring &dll_dir, const std::wstring &ue4ss_arg, bool with_arg)
+	/// Every rung that is a file, in that order (upstream tries the next when one does not load). `with_arg` false:
+	/// the game folder's rungs only (on Astra's start, whose --ue4ss-path is ours).
+	std::vector<std::wstring> their_ue4ss(const std::wstring &dll_dir, const std::wstring &ue4ss_arg, bool with_arg)
 	{
+		std::vector<std::wstring> found;
 		if (with_arg && !ue4ss_arg.empty())
 		{
 			const std::wstring p = is_absolute(ue4ss_arg) ? ue4ss_arg : dll_dir + ue4ss_arg;
 			if (is_file(p))
-				return p;
+				found.push_back(p);
 		}
 		std::string line;
 		if (read_small_file(dll_dir + L"override.txt", 64 * 1024, line))
@@ -321,14 +323,14 @@ namespace
 						p += L'\\';
 					p += L"UE4SS.dll";
 					if (is_file(p))
-						return p;
+						found.push_back(p);
 				}
 			}
 		}
 		for (const wchar_t *rel : {L"ue4ss\\UE4SS.dll", L"UE4SS.dll"})
 			if (is_file(dll_dir + rel))
-				return dll_dir + rel;
-		return std::wstring();
+				found.push_back(dll_dir + rel);
+		return found;
 	}
 
 	/// The whole decision, from DllMain's DLL_PROCESS_ATTACH (as upstream loads UE4SS from there).
@@ -382,15 +384,23 @@ namespace
 			if (v == loader_rules::ArmVerdict::Stale || v == loader_rules::ArmVerdict::Future)
 				why += ", written " + std::to_string(int64_t(now - arm.started_unix_ms)) + " ms ago";
 			// the player's own UE4SS beside the exe, if any, loads as their own proxy would load it: silently
-			const std::wstring theirs = their_ue4ss(dll_dir, ue4ss_arg, true);
+			const std::vector<std::wstring> theirs = their_ue4ss(dll_dir, ue4ss_arg, true);
 			if (theirs.empty())
 			{
 				log.line(why + "): only forwarding, the game runs without mods");
 				return;
 			}
-			const HMODULE m = LoadLibraryW(theirs.c_str());
-			log.line(why + "): the player's own UE4SS " + loader_rules::utf8(theirs) +
-				(m != nullptr ? std::string(" loaded, as their own proxy would") : error_text(" did not load", GetLastError())));
+			std::string tried;
+			for (const std::wstring &p : theirs)
+			{
+				if (LoadLibraryW(p.c_str()) != nullptr)
+				{
+					log.line(why + "): " + tried + "the player's own UE4SS " + loader_rules::utf8(p) + " loaded, as their own proxy would");
+					return;
+				}
+				tried += error_text((loader_rules::utf8(p) + " did not load").c_str(), GetLastError()) + "; ";
+			}
+			log.line(why + "): " + tried + "no UE4SS of the player's own loaded, only forwarding");
 			return;
 		}
 		if (v == loader_rules::ArmVerdict::Armed)

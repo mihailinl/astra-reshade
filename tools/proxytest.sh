@@ -180,14 +180,17 @@ expect their-plain "a plain start, the player's own ue4ss/UE4SS.dll beside the e
 setup; mkdir -p "$GAME/mine"; cp "$OUT/bin/UE4SS.dll" "$GAME/mine/UE4SS.dll"; printf 'mine\r\n' > "$GAME/override.txt"; run SteamAppId=$APPID --
 expect their-override "a plain start, the player's override.txt naming their folder: theirs loaded from it" \
 	eval 'has ue4ss=1 && has reshade=0 && their_path "mine\\\\UE4SS.dll" && no_status'
+setup; mkdir -p "$GAME/ue4ss"; printf 'not a PE' > "$GAME/ue4ss/UE4SS.dll"; cp "$OUT/bin/UE4SS.dll" "$GAME/UE4SS.dll"; run SteamAppId=$APPID --
+expect their-fallthrough "a plain start, their ue4ss/UE4SS.dll there but not loadable: the next rung (UE4SS.dll) loaded, as upstream" \
+	eval 'has ue4ss=1 && has reshade=0 && their_path "UE4SS.dll" && ! their_path "ue4ss\\\\UE4SS.dll" && logged "did not load" && no_status'
 setup; mkdir -p "$GAME/ue4ss"; cp "$OUT/bin/UE4SS.dll" "$GAME/ue4ss/UE4SS.dll"; run SteamAppId=$APPID -- "${ARGV[@]}"
 expect their-armed "Astra's start with the player's own UE4SS beside the exe: OURS from the profile, their_ue4ss in the status" \
 	eval 'loaded their-armed argv && grep -q "^ue4ss_path=Z:.*\\\\4242\\\\ue4ss\\\\UE4SS.dll$" "$T/out.txt" && grep -q "\"their_ue4ss\":true" "$PROFILE/astra-loader-status.json"'
 
 # a long value the game already had stays whole (ours is put back, or added to, never cut)
-LONG="C:\\$(head -c 400 /dev/zero | tr '\0' a)"
+LONG="C:\\$(head -c 1500 /dev/zero | tr '\0' a)"
 setup; run SteamAppId=$APPID "RESHADE_BASE_PATH_OVERRIDE=$LONG" "UE4SS_MODS_PATHS=$LONG" -- "${ARGV[@]}"
-expect long-env "a 400-character RESHADE_BASE_PATH_OVERRIDE / UE4SS_MODS_PATHS set before: ours for ReShade then theirs back; theirs;ours for UE4SS" \
+expect long-env "a 1500-character RESHADE_BASE_PATH_OVERRIDE / UE4SS_MODS_PATHS set before: ours for ReShade then theirs back; theirs;ours for UE4SS" \
 	eval 'has reshade=1 && has after_base_override=1 && case "$(seen reshade)" in "base=${WPROFILE}/reshade|"*) true;; *) false;; esac && case "$(seen ue4ss)" in *"mods=$LONG;${WPROFILE}/ue4ss/Mods|"*) true;; *) false;; esac'
 
 

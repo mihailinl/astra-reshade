@@ -43,9 +43,9 @@ int main()
 	std::printf("dwm_hr=0x%08lx sys_hr=0x%08lx\n", static_cast<unsigned long>(hr), static_cast<unsigned long>(hr_sys));
 	report(loader_rules::kOurReShadeFile, "reshade");
 	report(L"UE4SS.dll", "ue4ss");
-	wchar_t v[512] = L"";
-	std::printf("after_base_override=%d\n", GetEnvironmentVariableW(L"RESHADE_BASE_PATH_OVERRIDE", v, 512) != 0 ? 1 : 0);
-	std::printf("after_loading_check=%d\n", GetEnvironmentVariableW(L"RESHADE_DISABLE_LOADING_CHECK", v, 512) != 0 ? 1 : 0);
+	// set or not, whatever its length (a value longer than the buffer still answers its size, never 0)
+	std::printf("after_base_override=%d\n", GetEnvironmentVariableW(L"RESHADE_BASE_PATH_OVERRIDE", nullptr, 0) != 0 ? 1 : 0);
+	std::printf("after_loading_check=%d\n", GetEnvironmentVariableW(L"RESHADE_DISABLE_LOADING_CHECK", nullptr, 0) != 0 ? 1 : 0);
 	std::printf("done\n");
 	std::fflush(stdout);
 	return 0;

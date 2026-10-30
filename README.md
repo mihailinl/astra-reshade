@@ -232,6 +232,20 @@ Still open on the launcher's side:
 4. **The arm file** (`play-arm.json`) is written by the next launcher; the 0.3.1 launcher players have arms the
    loader by argv only, which every Steam launch it makes carries (a game whose own launcher drops argv - Poppy
    Playtime - loads nothing of Astra's with it).
+5. **Booked with the launcher's owner** (the loader's half is done):
+   - a reader of `<profile>/astra-loader-status.json` (`foreign-reshade`, `stale-astra`, `load-failed`, `their_ue4ss`)
+     that tells the player in words, and deletes `play-arm.json` when the Play ends and when its crash guard fires;
+   - the file set v0.2.x put beside the exe (`dxgi.dll`, `astra.addon64`, `astra-reshade/`, `ue4ss/`, ReShade's own
+     files), so a game whose ledger was lost is still cleaned of it (today the loader reports `stale-astra` and loads
+     nothing).
+
+Still open on the data side:
+
+- **Upstream game-folder names that are not the Steam install folder's name** never match, so those configs never
+  fire: UE4SS matches the folder by the game's install-folder name, and upstream names some by another (`Wukong` for
+  Black Myth: Wukong, `Stalker2`); `Stalker2` and `Halo Campaign Evolved` also keep their data only in `steam/` and
+  `gamepass/` subfolders, which UE4SS never reads. The fix is an alias DATA table (install-folder name -> upstream
+  folder, and which variant), read by `tools/ue4ss-game-configs.py` at package time - never code that names a game.
 
 ## Licence
 
