@@ -8,23 +8,25 @@ parent of the exe's folder: `<G>/<Project>/Binaries/Win64/`), and then reads UE4
 MemberVariableLayout.ini, UE4SS_Signatures/ and Mods/ from THERE, not from its own folder
 (UE4SS/src/UE4SSProgram.cpp::setup_paths). Upstream ships one such folder per game whose engine was changed by its
 developer (Borderlands 3's Gearbox UE 4.20, ...): the vtable and member layouts UE4SS cannot find on its own. So, per
-upstream game folder:
-  - its layout files (VTableLayout.ini, MemberVariableLayout.ini) are copied verbatim;
-  - a FULL UE4SS-settings.ini is generated, because the folder's file replaces ours whole: ours, with upstream's
-    values taken for [EngineVersionOverride] and [Hooks] (every key upstream's file sets there) and for the [General]
-    keys that are about finding the engine (TAKEN_GENERAL below); every other key is ours - [CrashDump]
-    EnableDumping, bUseUObjectArrayCache = false, the console, the mods' folder...;
-  - a folder carrying UE4SS_Signatures/ is SKIPPED (a Lua signature override REPLACES UE4SS's own scan for that
-    symbol; game-signatures/README.md), and so is one with variant subfolders (steam/, gamepass/) or nothing we use.
-Our Mods/ is not copied in: the loader gives UE4SS our profile's Mods/ as UE4SS_MODS_PATHS (loader/dwmapi_proxy.cpp).
-Prints what it staged and what it skipped, and why.
+upstream game folder - ALL of them:
+  - every file is copied verbatim (VTableLayout.ini, MemberVariableLayout.ini, UE4SS_Signatures/*.lua, a variant's
+    steam/ or gamepass/ subfolder, Readme.md), except
+  - UE4SS-settings.ini, generated FULL, because the folder's file replaces ours whole: ours, with upstream's values
+    taken for [EngineVersionOverride] and [Hooks] (every key upstream's file sets there) and for the [General] keys
+    that are about finding the engine (TAKEN_GENERAL below); every other key is ours - [CrashDump] EnableDumping,
+    bUseUObjectArrayCache = false, the console, the mods' folder... (a folder without one gets ours whole).
+A game folder's UE4SS_Signatures/ is safe to ship to every game: UE4SS reads its signature overrides from its WORKING
+directory only (UE4SSProgram.cpp: setup_lua_scan_overrides(m_working_directory, ...), the folder setup_paths picked by
+the game's install-folder name), so it reaches that one game and no other. What would reach EVERY game is a
+UE4SS_Signatures/ at the ROOT of ue4ss/ (the working directory of every game no folder matches): this tool refuses to
+run on a ue4ss/ that has one. Our Mods/ is not copied in: the loader gives UE4SS our profile's Mods/ as
+UE4SS_MODS_PATHS (loader/dwmapi_proxy.cpp). Prints the folders it staged.
 """
 import os
 import re
 import sys
 import zipfile
 
-LAYOUT_FILES = ("VTableLayout.ini", "MemberVariableLayout.ini")
 SETTINGS = "UE4SS-settings.ini"
 TAKEN_SECTIONS = ("EngineVersionOverride", "Hooks")
 TAKEN_GENERAL = (
@@ -131,41 +133,36 @@ def main(zip_path, ours_path, ue4ss_dir):
         if len(parts) < 2:
             continue  # a top-level file (Readme.md) or a folder entry
         games.setdefault(parts[0], []).append((parts[1:], i))
+    if os.path.exists(os.path.join(ue4ss_dir, "UE4SS_Signatures")):
+        sys.exit("%s/UE4SS_Signatures exists: a signature override there replaces UE4SS's own scan in EVERY game "
+                 "(the shared runner must never carry one; game-signatures/README.md)" % ue4ss_dir)
     taken_names = {e.lower() for e in os.listdir(ue4ss_dir)}
-    staged, skipped = [], []
+    staged = []
     for game in sorted(games):
-        entries = games[game]
-        rels = ["/".join(p) for p, i in entries if not i.is_dir()]
-        if any("UE4SS_Signatures" in r.split("/") for r in rels):
-            skipped.append((game, "carries UE4SS_Signatures (replaces UE4SS's own scan)"))
-            continue
-        if any(len(p) > 1 for p, i in entries if not i.is_dir()):
-            skipped.append((game, "variant subfolders"))
-            continue
-        files = {p[0]: i for p, i in entries if not i.is_dir()}
-        if not any(f in files for f in LAYOUT_FILES + (SETTINGS,)):
-            skipped.append((game, "nothing UE4SS reads"))
-            continue
-        if BAD_NAME.search(game) or game.endswith((".", " ")) or game != game.strip():
-            skipped.append((game, "a folder name the launcher refuses"))
-            continue
+        entries = [(p, i) for p, i in games[game] if not i.is_dir()]
+        for p, _ in [([game], None)] + entries:
+            for c in p:
+                if BAD_NAME.search(c) or c.endswith((".", " ")) or c != c.strip():
+                    sys.exit("upstream's %r/%s: a name the launcher refuses" % (game, "/".join(p)))
         if game.lower() in taken_names:
             sys.exit("upstream's game folder %r collides with %s/%s" % (game, ue4ss_dir, game))
-        staged.append((game, files))
+        staged.append((game, entries))
     # every folder judged before any is written: a refusal above leaves the staged tree as it was
-    for game, files in staged:
+    for game, entries in staged:
         out = os.path.join(ue4ss_dir, game)
         os.makedirs(out)
-        for f in LAYOUT_FILES:
-            if f in files:
-                with open(os.path.join(out, f), "wb") as o:
-                    o.write(z.read(files[f]))
-        theirs = z.read(files[SETTINGS]).decode("utf-8-sig", errors="replace") if SETTINGS in files else ""
+        theirs = ""
+        for p, i in entries:
+            if p == [SETTINGS]:
+                theirs = z.read(i).decode("utf-8-sig", errors="replace")
+                continue
+            dst = os.path.join(out, *p)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "wb") as o:
+                o.write(z.read(i))
         with open(os.path.join(out, SETTINGS), "w", encoding="utf-8", newline="") as o:
             o.write(merge(ours_text, theirs))
     print("ue4ss game configs: %d staged: %s" % (len(staged), ", ".join(g for g, _ in staged)))
-    for game, why in skipped:
-        print("ue4ss game configs: skipped %s (%s)" % (game, why))
 
 
 if __name__ == "__main__":

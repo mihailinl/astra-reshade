@@ -107,10 +107,11 @@ nothing_written() { [ ! -e "$PROFILE/astra-loader.log" ] && no_status; }
 plain_ok() { vanilla plain && logged 'not armed (no Astra argv; play-arm.json: no-file)' && no_status; }
 stale_ok() { vanilla "$1" && logged "play-arm.json: $2" && no_status; }
 foreign_ok() {
-	vanilla foreign && python3 - "$PROFILE/astra-loader-status.json" <<'PY'
+	vanilla "$1" && python3 - "$PROFILE/astra-loader-status.json" "$1" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))
-assert s["reason"] == "foreign-reshade" and s["file"] == "dxgi.dll" and s["version"] == "6.8.0" and not s["reshade"] and not s["ue4ss"], s
+want = {"foreign": "foreign-reshade", "stale-astra": "stale-astra"}[sys.argv[2]]
+assert s["reason"] == want and s["file"] == "dxgi.dll" and s["version"] == "6.8.0" and not s["reshade"] and not s["ue4ss"], s
 PY
 }
 ARGV=(-AstraConfig "$WPROFILE/astra-reshade.ini" --ue4ss-path "$WPROFILE/ue4ss/UE4SS.dll")
@@ -136,13 +137,59 @@ chmod 644 "$PROFILE/play-arm.json"
 setup; arm $APPID "$(( $(now_ms) - 14 * 60000 ))"; run SteamAppId=$APPID --
 expect arm-14min "no argv, a play-arm.json 14 min old (Steam updated the game first): loaded" eval 'loaded arm-14min play-arm && consumed'
 # GTA III DE: Steam starts the exe with our argv, it exits and the Rockstar launcher starts it again without any
+W_MS=$(sed -n 's/.*kRestartWindowMs = \([0-9]*\);.*/\1/p' "$HERE/loader/loader_rules.h")
+restart_only() { python3 - "$PROFILE/play-arm.json" "$APPID" "$W_MS" <<'PY'
+import json, sys, time
+a = json.load(open(sys.argv[1]))
+assert a == {"schema": 1, "appid": int(sys.argv[2]), "started_unix_ms": a["started_unix_ms"], "restart_window_ms": int(sys.argv[3])}, a
+assert abs(time.time() * 1000 - a["started_unix_ms"]) < 60000, a
+PY
+}
+# age the arm file by <ms> (the clock moving on without waiting for it)
+age_arm() { python3 - "$PROFILE/play-arm.json" "$1" <<'PY'
+import json, sys
+p = sys.argv[1]; a = json.load(open(p)); a["started_unix_ms"] -= int(sys.argv[2]); open(p, "w").write(json.dumps(a))
+PY
+}
 setup; arm $APPID "$(now_ms)"; run SteamAppId=$APPID -- "${ARGV[@]}"
-expect argv-keeps "Astra's argv with a fresh play-arm.json beside it: loaded by argv, the file left for a restart" \
-	eval 'loaded argv-keeps argv && [ -e "$PROFILE/play-arm.json" ]'
+expect argv-consumes "Astra's argv with a fresh play-arm.json: loaded by argv, the file consumed into a restart-only arm (${W_MS} ms)" \
+	eval 'loaded argv-consumes argv && restart_only'
 rm -f "$PROFILE/astra-loader-status.json"; run SteamAppId=$APPID --
-expect argv-restart "the game's own restart without argv right after: armed by the file, which it consumes" eval 'loaded argv-restart play-arm && consumed'
+expect argv-restart "the game's own restart without argv inside the window: armed by the restart-only arm, which it consumes" \
+	eval 'loaded argv-restart play-arm && consumed'
 rm -f "$PROFILE/astra-loader-status.json"; run SteamAppId=$APPID --
 expect restart-then-plain "a plain start after that: nothing loaded" stale_ok restart-then-plain no-file
+setup; arm $APPID "$(now_ms)"; run SteamAppId=$APPID -- "${ARGV[@]}"; age_arm $((W_MS + 1000)); rm -f "$PROFILE/astra-loader-status.json"
+run SteamAppId=$APPID --
+expect argv-then-late "an argv start, then a plain start after the restart window: nothing loaded" stale_ok argv-then-late stale
+setup; printf '{"schema":1,"appid":%s,"started_unix_ms":%s,"restart_window_ms":900000}' $APPID "$(( $(now_ms) - W_MS - 5000 ))" > "$PROFILE/play-arm.json"
+run SteamAppId=$APPID --
+expect restart-capped "a restart-only arm claiming a 15-min window, past ${W_MS} ms: nothing loaded (the window is capped)" stale_ok restart-capped stale
+setup; { printf '{"schema":1,"appid":%s,"started_unix_ms":%s,"pad":"' $APPID "$(now_ms)"; head -c 5000 /dev/zero | tr '\0' x; printf '"}'; } > "$PROFILE/play-arm.json"
+run SteamAppId=$APPID --
+expect oversize "a play-arm.json over 4 KB: malformed, nothing loaded" stale_ok oversize malformed
+setup; run SteamAppId=$APPID -- --ue4ss-path "$WPROFILE/ue4ss/UE4SS.dll"
+expect not-our-flag "--ue4ss-path alone (a player's own flag): not armed - no ReShade, no status; UE4SS loaded as upstream would" \
+	eval 'has reshade=0 && has ue4ss=1 && has done && no_status && logged "not armed (no Astra argv"'
+
+# the player's OWN UE4SS beside the exe: their proxy's lookup on a plain start, ours on Astra's
+their_path() { grep -q "^ue4ss_path=.*\\\\Win64\\\\$1\$" "$T/out.txt"; }
+setup; mkdir -p "$GAME/ue4ss"; cp "$OUT/bin/UE4SS.dll" "$GAME/ue4ss/UE4SS.dll"; run SteamAppId=$APPID --
+expect their-plain "a plain start, the player's own ue4ss/UE4SS.dll beside the exe: theirs loaded silently, nothing of Astra's" \
+	eval 'has done && has dwm_forwarded=1 && has reshade=0 && has ue4ss=1 && their_path "ue4ss\\\\UE4SS.dll" && no_status && [ "$(seen ue4ss)" = "base=<unset>|check=<unset>|mods=<unset>|reshade_loaded=0" ]'
+setup; mkdir -p "$GAME/mine"; cp "$OUT/bin/UE4SS.dll" "$GAME/mine/UE4SS.dll"; printf 'mine\r\n' > "$GAME/override.txt"; run SteamAppId=$APPID --
+expect their-override "a plain start, the player's override.txt naming their folder: theirs loaded from it" \
+	eval 'has ue4ss=1 && has reshade=0 && their_path "mine\\\\UE4SS.dll" && no_status'
+setup; mkdir -p "$GAME/ue4ss"; cp "$OUT/bin/UE4SS.dll" "$GAME/ue4ss/UE4SS.dll"; run SteamAppId=$APPID -- "${ARGV[@]}"
+expect their-armed "Astra's start with the player's own UE4SS beside the exe: OURS from the profile, their_ue4ss in the status" \
+	eval 'loaded their-armed argv && grep -q "^ue4ss_path=Z:.*\\\\4242\\\\ue4ss\\\\UE4SS.dll$" "$T/out.txt" && grep -q "\"their_ue4ss\":true" "$PROFILE/astra-loader-status.json"'
+
+# a long value the game already had stays whole (ours is put back, or added to, never cut)
+LONG="C:\\$(head -c 400 /dev/zero | tr '\0' a)"
+setup; run SteamAppId=$APPID "RESHADE_BASE_PATH_OVERRIDE=$LONG" "UE4SS_MODS_PATHS=$LONG" -- "${ARGV[@]}"
+expect long-env "a 400-character RESHADE_BASE_PATH_OVERRIDE / UE4SS_MODS_PATHS set before: ours for ReShade then theirs back; theirs;ours for UE4SS" \
+	eval 'has reshade=1 && has after_base_override=1 && case "$(seen reshade)" in "base=${WPROFILE}/reshade|"*) true;; *) false;; esac && case "$(seen ue4ss)" in *"mods=$LONG;${WPROFILE}/ue4ss/Mods|"*) true;; *) false;; esac'
+
 
 setup; arm $APPID "$(( $(now_ms) - 16 * 60000 ))"; run SteamAppId=$APPID --
 expect stale "no argv, a play-arm.json 16 min old: nothing loaded, the file left" eval 'stale_ok stale "stale, written" && [ -e "$PROFILE/play-arm.json" ]'
@@ -157,7 +204,9 @@ setup; run SteamAppId=$APPID -- -AstraConfig "$WPROFILE/astra-reshade.ini" --dis
 expect disable "--disable-ue4ss with Astra's argv: nothing loaded" vanilla disable
 
 setup; cp "$RESHADE_REAL" "$GAME/dxgi.dll"; run SteamAppId=$APPID -- "${ARGV[@]}"
-expect foreign "the player's own ReShade as dxgi.dll, Astra's argv: nothing loaded, foreign-reshade in the status" foreign_ok
+expect foreign "the player's own ReShade as dxgi.dll, Astra's argv: nothing loaded, foreign-reshade in the status" foreign_ok foreign
+setup; cp "$RESHADE_REAL" "$GAME/dxgi.dll"; printf 'old' > "$GAME/astra.addon64"; run SteamAppId=$APPID -- "${ARGV[@]}"
+expect stale-astra "our own 0.2.x ReShade (dxgi.dll + astra.addon64) beside the exe: nothing loaded, stale-astra in the status" foreign_ok stale-astra
 
 setup; run --
 expect noprofile "no SteamAppId, no argv: nothing loaded, nothing written" eval 'vanilla noprofile && nothing_written'

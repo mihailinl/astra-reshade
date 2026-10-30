@@ -60,8 +60,10 @@ anti_cheat = "none"
 # Mods/AstraUE/** (our Lua mod). Plus UE4SS's own per-game data (RE-UE4SS zCustomGameConfigs, MIT): one folder per game
 # whose engine its developer changed (Borderlands 3, ...), named as that game's install folder, which UE4SS makes its
 # working directory when it matches - its upstream layout files and a full UE4SS-settings.ini made from ours
-# (tools/ue4ss-game-configs.py); folders carrying UE4SS_Signatures are left out (they replace UE4SS's own scan). The
-# loader passes our Mods/ as UE4SS_MODS_PATHS, so AstraUE loads from either working directory.
+# (tools/ue4ss-game-configs.py), every upstream folder verbatim, its UE4SS_Signatures/ included: UE4SS reads those
+# from that game's working directory only, so they never reach another game (only a UE4SS_Signatures/ at the ROOT of
+# ue4ss/ would, and there must never be one here - see below). The loader passes our Mods/ as UE4SS_MODS_PATHS, so
+# AstraUE loads from either working directory.
 [[files]]
 from = "ue4ss/**"
 to = "${profile}/ue4ss/"

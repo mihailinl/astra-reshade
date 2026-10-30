@@ -45,11 +45,13 @@ mkdir -p "$HERE/build/loader"
 cd "$HERE/build/loader"
 python3 "$HERE/loader/gen_proxy.py" "$HERE/loader/dwmapi.exports" . >/dev/null
 clang --target=x86_64-pc-windows-msvc -c dwmapi_stubs.s -o dwmapi_stubs.o
-clang-cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /O2 /EHsc /MT /LD /W3 /DNOMINMAX /DWIN32_LEAN_AND_MEAN -fuse-ld=lld-link \
+# /Brepro (compiler and linker): no timestamps, so the same sources give the same dwmapi.dll - the digest the manifest
+# pins does not change with the time of a rebuild
+clang-cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /O2 /EHsc /MT /LD /W3 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /Brepro -fuse-ld=lld-link \
 	-Wno-unused-command-line-argument \
 	/imsvc "$X/crt/include" /imsvc "$X/sdk/include/ucrt" /imsvc "$X/sdk/include/um" /imsvc "$X/sdk/include/shared" \
 	/I "$HERE/build/loader" "$HERE/loader/dwmapi_proxy.cpp" dwmapi_stubs.o /Fe"dwmapi.dll" \
-	/link /DEF:dwmapi.def /libpath:"$X/crt/lib/x86_64" /libpath:"$X/sdk/lib/um/x86_64" /libpath:"$X/sdk/lib/ucrt/x86_64"
+	/link /Brepro /DEF:dwmapi.def /libpath:"$X/crt/lib/x86_64" /libpath:"$X/sdk/lib/um/x86_64" /libpath:"$X/sdk/lib/ucrt/x86_64"
 mv dwmapi.dll "$HERE/build/dwmapi.dll"
 rm -f ./*.obj ./*.o ./*.lib ./*.exp
 ls -la "$HERE/build/dwmapi.dll"

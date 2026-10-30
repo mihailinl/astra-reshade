@@ -53,7 +53,7 @@ play() {
 game_listing() { (cd "$T/game" && find . -type f | sort); }
 only_our_dll() {
 	[ "$(game_listing)" = "$( (cat "$T/game.before"; echo ./Proj/Binaries/Win64/dwmapi.dll) | sort)" ] &&
-		[ "$(sha "$T/game/Proj/Binaries/Win64/dwmapi.dll")" = "$(sha "$HERE/build/dwmapi.dll")" ] && empty_dirs_note
+		[ "$(sha "$T/game/Proj/Binaries/Win64/dwmapi.dll")" = "$(unzip -p "$NEW" dwmapi.dll | sha256sum | cut -d' ' -f1)" ] && empty_dirs_note
 }
 # The 0.3.1 launcher never removes a FOLDER it made beside the exe (src/install.rs prunes only the profile's), so
 # v0.2.1's astra-reshade/Shaders/ stays behind, empty, after the update or an uninstall: said, not failed - it holds

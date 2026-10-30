@@ -3,15 +3,18 @@
 // (tests/loader_tests.cpp): no Windows header here.
 //   has_flag()          a bare flag on the command line (--disable-ue4ss)
 //   parse_arm()         ${profile}/play-arm.json, the launcher's "this Play is Astra's" note
-//   judge_arm()         ...and whether it arms THIS launch: same appid, written 0..kArmWindowMs ago (then the loader
-//                       deletes it: one arm file arms one start)
+//   judge_arm()         ...and whether it arms THIS launch: same appid, written 0..kArmWindowMs ago (a restart-only
+//                       arm: 0..its restart_window_ms, at most kRestartWindowMs). A start with no argv that it arms
+//                       deletes it; a start armed by argv rewrites it as a restart-only arm (restart_arm_json)
 //   is_reshade()        a version resource that says ReShade (the player's own ReShade beside the exe)
 //   json_string()       a JSON string literal, for the status file
 //   status_json()       ${profile}/astra-loader-status.json, the contract the launcher reads
-// The arm file's contract (written by the launcher at Play, never by this DLL):
+// The arm file's contract (written by the launcher at Play):
 //   {"schema":1,"appid":<u32>,"started_unix_ms":<u64>}
-// Other keys are allowed and ignored; a nested value, a duplicate key, a missing or malformed one of the three, or
-// any other schema is MALFORMED and does not arm.
+// and the restart-only arm this DLL writes in its place on a start armed by argv:
+//   {"schema":1,"appid":<u32>,"started_unix_ms":<that start's u64>,"restart_window_ms":<u64>}
+// Other keys are allowed and ignored; a nested value, a duplicate key, a missing or malformed one of the three (or a
+// restart_window_ms of 0), any other schema, or a file over kArmMaxBytes is MALFORMED and does not arm.
 #include "../src/config_rules.h"
 #include <cstdint>
 #include <string>
@@ -24,6 +27,12 @@ namespace loader_rules
 	/// file is CONSUMED by the start it arms (the loader deletes it), so a later plain Steam start inside the window
 	/// is not taken for Astra's; the window only bounds a file nobody consumed.
 	constexpr uint64_t kArmWindowMs = 900000;
+
+	/// How long after a start armed by argv the game's own restart WITHOUT argv is still Astra's. Measured
+	/// 2026-10-30 (GTA III DE under proton-cachyos, headless; the loader's own log lines): LibertyCity.exe given our
+	/// argv by Steam exits and the Rockstar launcher starts it again 20.0 s, 20.6 s and 22.2 s later. 45 s is twice
+	/// the longest; under a minute, so a plain Steam start after an Astra Play is not taken for Astra's.
+	constexpr uint64_t kRestartWindowMs = 45000;
 
 	/// The largest play-arm.json read; a bigger file is malformed.
 	constexpr size_t kArmMaxBytes = 4096;
@@ -50,6 +59,7 @@ namespace loader_rules
 		bool ok = false; // the three keys are there, well-formed, and schema is 1
 		uint64_t appid = 0;
 		uint64_t started_unix_ms = 0;
+		uint64_t restart_window_ms = 0; // 0: the launcher's arm; else a restart-only arm (restart_arm_json)
 	};
 
 	namespace detail
@@ -143,7 +153,7 @@ namespace loader_rules
 		if (i >= text.size() || text[i] != '{')
 			return a;
 		++i;
-		bool have_schema = false, have_appid = false, have_started = false;
+		bool have_schema = false, have_appid = false, have_started = false, have_restart = false;
 		uint64_t schema = 0;
 		detail::skip_ws(text, i);
 		if (i < text.size() && text[i] == '}')
@@ -167,6 +177,8 @@ namespace loader_rules
 				slot = &a.appid, seen = &have_appid;
 			else if (key == "started_unix_ms")
 				slot = &a.started_unix_ms, seen = &have_started;
+			else if (key == "restart_window_ms")
+				slot = &a.restart_window_ms, seen = &have_restart;
 			if (slot != nullptr)
 			{
 				if (*seen || !detail::read_uint(text, i, *slot))
@@ -191,7 +203,8 @@ namespace loader_rules
 		detail::skip_ws(text, i);
 		if (i != text.size())
 			return a;
-		a.ok = have_schema && have_appid && have_started && schema == 1 && a.appid > 0 && a.appid <= 0xFFFFFFFFull;
+		a.ok = have_schema && have_appid && have_started && schema == 1 && a.appid > 0 && a.appid <= 0xFFFFFFFFull &&
+			(!have_restart || a.restart_window_ms > 0);
 		return a;
 	}
 
@@ -202,7 +215,7 @@ namespace loader_rules
 		Malformed, // parse_arm() said no
 		NoAppId,   // this launch has no SteamAppId to compare with
 		OtherApp,  // written for another game
-		Stale,     // written more than kArmWindowMs ago
+		Stale,     // written more than kArmWindowMs ago (a restart-only arm: more than its window)
 		Future,    // written "after now": a clock that jumped, or a file not written by the launcher
 	};
 
@@ -221,8 +234,17 @@ namespace loader_rules
 		return "?";
 	}
 
+	/// How long an arm file arms: the launcher's for kArmWindowMs, a restart-only one for its own window, capped.
+	inline uint64_t window_of(const Arm &a)
+	{
+		if (a.restart_window_ms == 0)
+			return kArmWindowMs;
+		return a.restart_window_ms < kRestartWindowMs ? a.restart_window_ms : kRestartWindowMs;
+	}
+
 	/// Whether an arm file arms this launch: same appid as `steam_app_id` (config_rules::steam_app_id's digits) and
-	/// 0 <= now_ms - started_unix_ms <= kArmWindowMs.
+	/// 0 <= now_ms - started_unix_ms <= the window: kArmWindowMs, or for a restart-only arm its restart_window_ms,
+	/// never more than kRestartWindowMs.
 	inline ArmVerdict judge_arm(bool file_present, const Arm &a, const std::wstring &steam_app_id, uint64_t now_ms)
 	{
 		if (!file_present)
@@ -242,9 +264,17 @@ namespace loader_rules
 			return ArmVerdict::OtherApp;
 		if (a.started_unix_ms > now_ms)
 			return ArmVerdict::Future;
-		if (now_ms - a.started_unix_ms > kArmWindowMs)
+		if (now_ms - a.started_unix_ms > window_of(a))
 			return ArmVerdict::Stale;
 		return ArmVerdict::Armed;
+	}
+
+	/// The restart-only arm a start armed by argv writes in the arm file's place, for the game's own restart without
+	/// argv: {"schema":1,"appid":N,"started_unix_ms":<now>,"restart_window_ms":kRestartWindowMs}.
+	inline std::string restart_arm_json(uint64_t appid, uint64_t now_ms)
+	{
+		return "{\"schema\":1,\"appid\":" + std::to_string(appid) + ",\"started_unix_ms\":" + std::to_string(now_ms) +
+			",\"restart_window_ms\":" + std::to_string(kRestartWindowMs) + "}\n";
 	}
 
 	/// The file name our ReShade (ReShade 6.8.0 Addon's ReShade64.dll, unmodified) is placed under in the profile's
@@ -259,7 +289,8 @@ namespace loader_rules
 
 	/// A file name beside the game's exe that a ReShade of the player's own may be installed as (ReShade's own
 	/// installer offers these; ReShade64.dll is its injection name). Checked by version resource, never by name alone.
-	constexpr const wchar_t *kReShadeNames[] = {L"dxgi.dll", L"d3d11.dll", L"d3d12.dll", L"d3d9.dll", L"opengl32.dll", L"ReShade64.dll"};
+	constexpr const wchar_t *kReShadeNames[] = {L"dxgi.dll", L"d3d9.dll", L"d3d10.dll", L"d3d11.dll", L"d3d12.dll", L"opengl32.dll",
+		L"ddraw.dll", L"dinput.dll", L"dinput8.dll", L"ReShade64.dll"};
 
 	inline bool contains_ci(const std::wstring &hay, const wchar_t *needle)
 	{
@@ -320,20 +351,23 @@ namespace loader_rules
 	/// What one armed launch did, for ${profile}/astra-loader-status.json.
 	struct Status
 	{
-		std::string reason;  // "loaded" | "foreign-reshade" | "load-failed"
+		std::string reason;  // "loaded" | "foreign-reshade" | "stale-astra" | "load-failed"
 		std::string armed_by; // "argv" | "play-arm"
 		std::string file;    // foreign-reshade: the file beside the exe (its name only)
 		std::string version; // foreign-reshade: its ProductVersion (else FileVersion)
 		std::string error;   // load-failed: what failed, in words
 		bool reshade = false; // our ReShade is loaded
 		bool ue4ss = false;   // UE4SS is loaded
+		bool their_ue4ss = false; // a UE4SS of the player's own is beside the exe (ours was loaded, not theirs)
 		uint64_t unix_ms = 0;
 		uint32_t pid = 0;
 		std::string exe;     // the game's exe (its name only)
 	};
 
 	/// The status file, one line of JSON: {"schema":1,"reason":...,"armed_by":...,"file":...,"version":...,
-	/// "error":...,"reshade":bool,"ue4ss":bool,"unix_ms":N,"pid":N,"exe":...}. Every key is always written.
+	/// "error":...,"reshade":bool,"ue4ss":bool,"their_ue4ss":bool,"unix_ms":N,"pid":N,"exe":...}. Every key is always
+	/// written. reason "foreign-reshade": the player's own ReShade is beside the exe; "stale-astra": the ReShade there
+	/// is our own 0.2.x one (astra.addon64 beside it) - in both, nothing of ours is loaded.
 	inline std::string status_json(const Status &s)
 	{
 		std::string o = "{\"schema\":1";
@@ -344,6 +378,7 @@ namespace loader_rules
 		o += ",\"error\":" + json_string(s.error);
 		o += std::string(",\"reshade\":") + (s.reshade ? "true" : "false");
 		o += std::string(",\"ue4ss\":") + (s.ue4ss ? "true" : "false");
+		o += std::string(",\"their_ue4ss\":") + (s.their_ue4ss ? "true" : "false");
 		o += ",\"unix_ms\":" + std::to_string(s.unix_ms);
 		o += ",\"pid\":" + std::to_string(s.pid);
 		o += ",\"exe\":" + json_string(s.exe);

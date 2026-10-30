@@ -86,7 +86,7 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as t:
         z.writestr("Readme.md", "x")
         z.writestr("Forked Game/UE4SS-settings.ini", THEIRS)
         z.writestr("Forked Game/VTableLayout.ini", "[UObject]\nFoo\n")
-        z.writestr("Forked Game/Readme.md", "not copied")
+        z.writestr("Forked Game/Readme.md", "copied too")
         z.writestr("Layout Only/MemberVariableLayout.ini", "[UStruct]\nSuperStruct = 0x40\n")
         z.writestr("Signed/UE4SS-settings.ini", THEIRS)
         z.writestr("Signed/UE4SS_Signatures/GUObjectArray.lua", "x")
@@ -109,12 +109,17 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as t:
     r = subprocess.run([sys.executable, TOOL, zp2, ours, ue], capture_output=True, text=True)
     check(r.returncode == 0, "the tool runs: " + r.stderr)
     out = r.stdout
-    check("skipped Signed (carries UE4SS_Signatures" in out, "a folder with UE4SS_Signatures is skipped and said: " + out)
-    check("skipped Variants (variant subfolders)" in out, "a folder with variant subfolders is skipped and said")
-    check("skipped Empty (nothing UE4SS reads)" in out, "a folder with nothing UE4SS reads is skipped")
-    check(sorted(os.listdir(ue)) == ["Forked Game", "Layout Only", "Mods"], "only the usable folders are staged: %s" % os.listdir(ue))
+    check("5 staged" in out, "every upstream folder is staged and counted: " + out)
+    check(sorted(os.listdir(ue)) == ["Empty", "Forked Game", "Layout Only", "Mods", "Signed", "Variants"], "all staged: %s" % os.listdir(ue))
+    check(open(os.path.join(ue, "Signed", "UE4SS_Signatures", "GUObjectArray.lua")).read() == "x",
+          "a game folder's UE4SS_Signatures is staged verbatim (UE4SS reads it from that game's working dir only)")
+    check(gc.parse_ini(open(os.path.join(ue, "Signed", "UE4SS-settings.ini")).read())["CrashDump"]["EnableDumping"] == "1",
+          "...with our settings merge")
+    check(open(os.path.join(ue, "Variants", "steam", "UE4SS-settings.ini")).read() == THEIRS, "a variant subfolder is verbatim")
+    check(gc.parse_ini(open(os.path.join(ue, "Variants", "UE4SS-settings.ini")).read()) == gc.parse_ini(OURS),
+          "...and the folder itself gets ours whole")
     f = os.path.join(ue, "Forked Game")
-    check(sorted(os.listdir(f)) == ["UE4SS-settings.ini", "VTableLayout.ini"], "layout copied, Readme not: %s" % os.listdir(f))
+    check(sorted(os.listdir(f)) == ["Readme.md", "UE4SS-settings.ini", "VTableLayout.ini"], "every file copied: %s" % os.listdir(f))
     check(open(os.path.join(f, "VTableLayout.ini")).read() == "[UObject]\nFoo\n", "the layout file is verbatim")
     text = open(os.path.join(f, "UE4SS-settings.ini")).read()
     m = gc.parse_ini(text)
@@ -134,6 +139,21 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as t:
     lo = open(os.path.join(ue, "Layout Only", "UE4SS-settings.ini")).read()
     check(gc.parse_ini(lo) == gc.parse_ini(OURS), "a folder without settings gets ours whole")
 
+    # a ROOT-level UE4SS_Signatures in ue4ss/ would replace the scan in every game: refused, nothing staged
+    ue2 = os.path.join(t, "ue4ss-root-sig")
+    os.makedirs(os.path.join(ue2, "UE4SS_Signatures"))
+    r = subprocess.run([sys.executable, TOOL, zp2, ours, ue2], capture_output=True, text=True)
+    check(r.returncode != 0 and "EVERY game" in (r.stderr + r.stdout), "a root-level ue4ss/UE4SS_Signatures stops the build")
+    check(os.listdir(ue2) == ["UE4SS_Signatures"], "...and stages nothing")
+    # a name the launcher refuses stops the build
+    zp3 = os.path.join(t, "z3.zip")
+    with zipfile.ZipFile(zp3, "w") as z:
+        z.writestr("Bad: Name/VTableLayout.ini", "x")
+    ue3 = os.path.join(t, "ue4ss-bad")
+    os.makedirs(ue3)
+    r = subprocess.run([sys.executable, TOOL, zp3, ours, ue3], capture_output=True, text=True)
+    check(r.returncode != 0 and os.listdir(ue3) == [], "a folder name the launcher refuses stops the build")
+
 # the real upstream data, when tools/package-unreal.sh has it cached
 real = os.path.join(HERE, "build", "cache", "zCustomGameConfigs.zip")
 staged = os.path.join(HERE, "build", "astra-gi", "ue4ss")
@@ -146,7 +166,12 @@ if os.path.isfile(real) and os.path.isdir(os.path.join(staged, "Borderlands 3"))
     check(m["EngineVersionOverride"]["MajorVersion"] == "4" and m["EngineVersionOverride"]["MinorVersion"] == "20", "BL3: UE 4.20")
     check(m["CrashDump"]["EnableDumping"] == "1" and m["General"]["bUseUObjectArrayCache"] == "false", "BL3: our crash dump and array cache")
     check(m["Debug"] == ours["Debug"] and m["Overrides"] == ours["Overrides"], "BL3: our [Debug] and [Overrides]")
-    check(not os.path.exists(os.path.join(staged, "Satisfactory")), "Satisfactory (UE4SS_Signatures) is not staged")
+    names = {n.split("/")[0] for n in z.namelist() if "/" in n}
+    check(all(os.path.isdir(os.path.join(staged, n)) for n in names), "every upstream folder is staged (%d)" % len(names))
+    sat = os.path.join(staged, "Satisfactory", "UE4SS_Signatures")
+    check(os.path.isdir(sat) and all(open(os.path.join(sat, f), "rb").read() == z.read("Satisfactory/UE4SS_Signatures/" + f)
+                                    for f in os.listdir(sat)), "Satisfactory's UE4SS_Signatures, verbatim")
+    check(not os.path.exists(os.path.join(staged, "UE4SS_Signatures")), "no root-level UE4SS_Signatures in the runner")
     print("game configs: checked the real upstream data too")
 print("game configs: %d checks, %d failed" % (checks, failed))
 sys.exit(1 if failed else 0)

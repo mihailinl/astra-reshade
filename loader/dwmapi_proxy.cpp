@@ -1,10 +1,11 @@
 // The game folder's dwmapi.dll: UE4SS's own generated proxy (RE-UE4SS UE4SS/proxy_generator/main.cpp at
 // 3.0.1-1164-g5e627997, MIT - every export forwarded to System32's dwmapi.dll, then UE4SS loaded from DllMain),
 // changed in three ways and no other:
-//   (a) it loads anything ONLY on Astra's own launch: our argv (`-AstraConfig` / `--ue4ss-path`, which the
-//       manifest's [launch].args always passes) or a fresh ${profile}/play-arm.json (loader_rules.h), which the
-//       start it arms deletes (a start armed by argv leaves it for the game's own restart without argv). Any other
-//       launch - a plain Steam Play - only forwards, so the game runs exactly as it does without mods.
+//   (a) it loads anything of Astra's ONLY on Astra's own launch: our flag (`-AstraConfig`, which the manifest's
+//       [launch].args always passes) or a fresh ${profile}/play-arm.json (loader_rules.h), which the start it arms
+//       deletes (a start armed by argv rewrites it as a restart-only arm, for the game's own restart without argv).
+//       Any other launch - a plain Steam Play - only forwards, and loads a UE4SS of the player's OWN beside the exe
+//       if there is one, found as upstream's proxy finds it: the game runs exactly as it does without Astra.
 //   (b) it never shows a dialog and never ends the process (upstream: a MessageBox + ExitProcess(0) when
 //       UE4SS.dll is not found - "Failed to load UE4SS.dll" on every plain Steam launch after an Astra install).
 //       What went wrong goes to ${profile}/astra-loader.log, or nowhere when there is no profile.
@@ -257,17 +258,77 @@ namespace
 		return vi;
 	}
 
+	/// A variable's whole value, however long (`had` false: it is not set).
+	std::wstring env_full(const wchar_t *name, bool &had)
+	{
+		had = false;
+		const DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
+		if (n == 0)
+			return std::wstring(); // unset (an empty value reads as unset too: Windows has no empty variables)
+		std::wstring v(n, L'\0');
+		const DWORD got = GetEnvironmentVariableW(name, &v[0], n);
+		if (got == 0 || got >= n)
+			return std::wstring();
+		v.resize(got);
+		had = true;
+		return v;
+	}
+
 	/// Sets a variable for this process, giving back what to put back (`had` false: it was not set).
 	void set_env(const wchar_t *name, const std::wstring &value, std::wstring &old, bool &had)
 	{
-		had = false;
-		old = steam_env::env_value(name, had);
+		old = env_full(name, had);
 		SetEnvironmentVariableW(name, value.c_str());
 	}
 
 	void restore_env(const wchar_t *name, const std::wstring &old, bool had)
 	{
 		SetEnvironmentVariableW(name, had ? old.c_str() : nullptr);
+	}
+
+	bool is_absolute(const std::wstring &p)
+	{
+		return (p.size() > 1 && p[1] == L':') || (!p.empty() && (p[0] == L'\\' || p[0] == L'/'));
+	}
+
+	/// The player's OWN UE4SS, found the way UE4SS's own proxy finds it (proxy_generator's load_ue4ss_dll): their
+	/// --ue4ss-path (relative to this DLL's folder), the first line of override.txt beside this DLL (a folder, relative
+	/// to it, + UE4SS.dll), <this DLL's folder>/ue4ss/UE4SS.dll, <this DLL's folder>/UE4SS.dll. Upstream's last rung, a
+	/// bare LoadLibrary("UE4SS.dll") through the DLL search path, is left out: it is not a UE4SS the player put here.
+	/// "" when none of them is a file. `with_arg` false: the game folder's rungs only (on Astra's start, whose
+	/// --ue4ss-path is ours).
+	std::wstring their_ue4ss(const std::wstring &dll_dir, const std::wstring &ue4ss_arg, bool with_arg)
+	{
+		if (with_arg && !ue4ss_arg.empty())
+		{
+			const std::wstring p = is_absolute(ue4ss_arg) ? ue4ss_arg : dll_dir + ue4ss_arg;
+			if (is_file(p))
+				return p;
+		}
+		std::string line;
+		if (read_small_file(dll_dir + L"override.txt", 64 * 1024, line))
+		{
+			line = line.substr(0, line.find_first_of("\r\n"));
+			if (!line.empty())
+			{
+				std::wstring w(line.size() + 1, L'\0');
+				const int n = MultiByteToWideChar(CP_ACP, 0, line.data(), int(line.size()), &w[0], int(w.size()));
+				w.resize(n > 0 ? size_t(n) : 0);
+				if (!w.empty())
+				{
+					std::wstring p = is_absolute(w) ? w : dll_dir + w;
+					if (p.back() != L'\\' && p.back() != L'/')
+						p += L'\\';
+					p += L"UE4SS.dll";
+					if (is_file(p))
+						return p;
+				}
+			}
+		}
+		for (const wchar_t *rel : {L"ue4ss\\UE4SS.dll", L"UE4SS.dll"})
+			if (is_file(dll_dir + rel))
+				return dll_dir + rel;
+		return std::wstring();
 	}
 
 	/// The whole decision, from DllMain's DLL_PROCESS_ATTACH (as upstream loads UE4SS from there).
@@ -280,6 +341,7 @@ namespace
 		const std::wstring cmd = GetCommandLineW();
 		const std::wstring exe = module_path(nullptr);
 		const std::wstring exe_dir = dir_of(exe);
+		const std::wstring dll_dir = dir_of(module_path(self));
 		const std::wstring ini_arg = config_rules::option_value(cmd, L"-AstraConfig");
 		const std::wstring ue4ss_arg = config_rules::option_value(cmd, L"--ue4ss-path");
 		const std::wstring steam_profile = steam_env::profile_dir();
@@ -298,36 +360,60 @@ namespace
 			log.line("--disable-ue4ss on the command line: nothing loaded");
 			return;
 		}
-		const bool by_argv = !ini_arg.empty() || !ue4ss_arg.empty();
-		if (!by_argv)
+
+		// Astra's start: OUR flag (-AstraConfig, which the manifest always passes - never --ue4ss-path, which a player
+		// may use for their own UE4SS), or the launcher's play-arm.json. A start with no argv that the file arms
+		// consumes it (deletes it), so a later plain Steam start is not taken for Astra's. A start armed by argv
+		// consumes it too, rewriting it as a restart-only arm (kRestartWindowMs): a game may end that start and
+		// start itself again WITHOUT our argv - GTA III DE's LibertyCity.exe, given our argv by Steam, exits and the
+		// Rockstar launcher starts it again with none ~20 s later (2026-10-30) - and that restart must be armed too.
+		const bool by_argv = !ini_arg.empty();
+		const std::wstring arm_path = config_rules::file_in(steam_profile, L"play-arm.json");
+		const bool arm_present = !arm_path.empty() && is_file(arm_path);
+		std::string text;
+		// a file over kArmMaxBytes (or unreadable) parses as nothing: malformed, never "no file"
+		const loader_rules::Arm arm =
+			arm_present && read_small_file(arm_path, loader_rules::kArmMaxBytes, text) ? loader_rules::parse_arm(text) : loader_rules::Arm();
+		const uint64_t now = now_unix_ms();
+		const loader_rules::ArmVerdict v = loader_rules::judge_arm(arm_present, arm, steam_env::app_id(), now);
+		if (!by_argv && v != loader_rules::ArmVerdict::Armed)
 		{
-			// The launcher's play-arm.json arms a start with no argv, and the start it arms CONSUMES it, so a later
-			// plain Steam start inside the window is not taken for Astra's (a failed delete is logged; this start
-			// stays armed). A start armed by argv leaves it alone: a game may end that start and start itself again
-			// WITHOUT our argv - GTA III DE's LibertyCity.exe, given our argv by Steam, exits and the Rockstar
-			// launcher starts it again with none (2026-10-30) - and that second start is the one the file is for.
-			std::string text;
-			const std::wstring arm_path = config_rules::file_in(steam_profile, L"play-arm.json");
-			const bool present = !arm_path.empty() && read_small_file(arm_path, loader_rules::kArmMaxBytes, text);
-			const loader_rules::Arm arm = present ? loader_rules::parse_arm(text) : loader_rules::Arm();
-			const uint64_t now = now_unix_ms();
-			const loader_rules::ArmVerdict v = loader_rules::judge_arm(present, arm, steam_env::app_id(), now);
-			if (v != loader_rules::ArmVerdict::Armed)
+			std::string why = std::string("not armed (no Astra argv; play-arm.json: ") + loader_rules::verdict_name(v);
+			if (v == loader_rules::ArmVerdict::Stale || v == loader_rules::ArmVerdict::Future)
+				why += ", written " + std::to_string(int64_t(now - arm.started_unix_ms)) + " ms ago";
+			// the player's own UE4SS beside the exe, if any, loads as their own proxy would load it: silently
+			const std::wstring theirs = their_ue4ss(dll_dir, ue4ss_arg, true);
+			if (theirs.empty())
 			{
-				std::string why = std::string("not armed (no Astra argv; play-arm.json: ") + loader_rules::verdict_name(v);
-				if (v == loader_rules::ArmVerdict::Stale || v == loader_rules::ArmVerdict::Future)
-					why += ", written " + std::to_string(int64_t(now - arm.started_unix_ms)) + " ms ago";
 				log.line(why + "): only forwarding, the game runs without mods");
 				return;
 			}
-			if (!DeleteFileW(arm_path.c_str()))
-				log.line(error_text("play-arm.json could not be deleted (this start is armed all the same)", GetLastError()));
+			const HMODULE m = LoadLibraryW(theirs.c_str());
+			log.line(why + "): the player's own UE4SS " + loader_rules::utf8(theirs) +
+				(m != nullptr ? std::string(" loaded, as their own proxy would") : error_text(" did not load", GetLastError())));
+			return;
+		}
+		if (v == loader_rules::ArmVerdict::Armed)
+		{
+			if (!by_argv)
+			{
+				if (!DeleteFileW(arm_path.c_str()))
+					log.line(error_text("play-arm.json could not be deleted (this start is armed all the same)", GetLastError()));
+			}
+			else if (!write_atomic(arm_path, loader_rules::restart_arm_json(arm.appid, now)))
+			{
+				const DWORD e = GetLastError();
+				const bool gone = DeleteFileW(arm_path.c_str()) != FALSE;
+				log.line(error_text("play-arm.json could not be rewritten as a restart-only arm", e) +
+					(gone ? "; deleted instead" : "; nor deleted"));
+			}
 		}
 
 		loader_rules::Status st;
 		st.armed_by = by_argv ? "argv" : "play-arm";
 		st.pid = GetCurrentProcessId();
 		st.exe = log.exe;
+		st.their_ue4ss = !their_ue4ss(dll_dir, ue4ss_arg, false).empty();
 		const std::wstring status_path = config_rules::file_in(profile, L"astra-loader-status.json");
 		const auto finish = [&](const std::string &reason)
 		{
@@ -337,7 +423,8 @@ namespace
 				log.line(error_text("astra-loader-status.json could not be written", GetLastError()));
 		};
 
-		// the player's own ReShade beside the exe: leave it alone, load nothing of ours
+		// a ReShade beside the exe: the player's own (leave it alone), or our own 0.2.x one (astra.addon64 beside it,
+		// a leftover the launcher cleans) - either way two ReShades cannot share a process: load nothing of ours
 		for (const wchar_t *name : loader_rules::kReShadeNames)
 		{
 			const std::wstring path = exe_dir + name;
@@ -348,9 +435,10 @@ namespace
 				continue;
 			st.file = loader_rules::utf8(name);
 			st.version = loader_rules::utf8(!vi.product_version.empty() ? vi.product_version : vi.file_version);
-			log.line("armed by " + st.armed_by + ", but the player's own ReShade is beside the exe (" + st.file + " " + st.version +
-				"): nothing of Astra's loaded, the game runs without mods");
-			finish("foreign-reshade");
+			const bool ours = is_file(exe_dir + L"astra.addon64");
+			log.line("armed by " + st.armed_by + ", but " + (ours ? "Astra's own 0.2.x ReShade" : "the player's own ReShade") +
+				" is beside the exe (" + st.file + " " + st.version + "): nothing of Astra's loaded, the game runs without mods");
+			finish(ours ? "stale-astra" : "foreign-reshade");
 			return;
 		}
 
@@ -384,12 +472,8 @@ namespace
 		}
 		st.reshade = true;
 
-		// UE4SS: --ue4ss-path (upstream's own argument; relative to this DLL's folder), else the profile's
-		std::wstring ue4ss_dll = ue4ss_arg;
-		if (!ue4ss_dll.empty() && !(ue4ss_dll.size() > 1 && (ue4ss_dll[1] == L':' || ue4ss_dll[0] == L'\\' || ue4ss_dll[0] == L'/')))
-			ue4ss_dll = dir_of(module_path(self)) + ue4ss_dll;
-		if (ue4ss_dll.empty() || !is_file(ue4ss_dll))
-			ue4ss_dll = profile + L"ue4ss" + sep_s + L"UE4SS.dll";
+		// UE4SS: always the profile's (never a UE4SS of the player's own, nor a --ue4ss-path), its Mods/ added
+		const std::wstring ue4ss_dll = profile + L"ue4ss" + sep_s + L"UE4SS.dll";
 		const std::wstring mods = dir_of(ue4ss_dll) + L"Mods";
 		std::wstring old_mods;
 		bool had_mods = false;
@@ -407,7 +491,7 @@ namespace
 		}
 		st.ue4ss = true;
 		log.line("armed by " + st.armed_by + ": ReShade " + loader_rules::utf8(reshade_dll) + " and UE4SS " + loader_rules::utf8(ue4ss_dll) +
-			" loaded (UE4SS_MODS_PATHS " + loader_rules::utf8(mods) + ")");
+			" loaded (UE4SS_MODS_PATHS " + loader_rules::utf8(mods) + ")" + (st.their_ue4ss ? "; the player's own UE4SS beside the exe was not" : ""));
 		finish("loaded");
 	}
 }

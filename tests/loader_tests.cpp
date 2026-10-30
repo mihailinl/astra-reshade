@@ -96,6 +96,29 @@ static void test_judge_arm()
 	CHECK(std::string(verdict_name(ArmVerdict::Stale)) == "stale");
 }
 
+static void test_restart_arm()
+{
+	const uint64_t now = 1761812345678ull;
+	CHECK(kRestartWindowMs >= 25000 && kRestartWindowMs < 60000); // over GTA III DE's measured 22.2 s, under a minute
+	// what an argv start writes reads back as a restart-only arm of this appid
+	const Arm r = parse_arm(restart_arm_json(1546970, now));
+	CHECK(r.ok && r.appid == 1546970 && r.started_unix_ms == now && r.restart_window_ms == kRestartWindowMs);
+	CHECK(judge_arm(true, r, L"1546970", now + kRestartWindowMs) == ArmVerdict::Armed);
+	CHECK(judge_arm(true, r, L"1546970", now + kRestartWindowMs + 1) == ArmVerdict::Stale); // not the launcher's 15 min
+	CHECK(judge_arm(true, r, L"1721470", now) == ArmVerdict::OtherApp);
+	// a window longer than ours is cut to ours; a shorter one is kept; 0 is malformed
+	Arm big = r;
+	big.restart_window_ms = kArmWindowMs;
+	CHECK(window_of(big) == kRestartWindowMs);
+	CHECK(judge_arm(true, big, L"1546970", now + kRestartWindowMs + 1) == ArmVerdict::Stale);
+	Arm small = r;
+	small.restart_window_ms = 1000;
+	CHECK(judge_arm(true, small, L"1546970", now + 1001) == ArmVerdict::Stale);
+	CHECK(!parse_arm("{\"schema\":1,\"appid\":7,\"started_unix_ms\":5,\"restart_window_ms\":0}").ok);
+	CHECK(!parse_arm("{\"schema\":1,\"appid\":7,\"started_unix_ms\":5,\"restart_window_ms\":\"9\"}").ok);
+	CHECK(window_of(parse_arm("{\"schema\":1,\"appid\":7,\"started_unix_ms\":5}")) == kArmWindowMs);
+}
+
 static void test_is_reshade()
 {
 	// crosire's ReShade 6.8.0 (ReShade64.dll's own version resource)
@@ -106,10 +129,15 @@ static void test_is_reshade()
 	CHECK(!is_reshade(L"Microsoft\u00ae Windows\u00ae Operating System", L"DirectX Graphics Infrastructure", L"dxgi.dll"));
 	CHECK(!is_reshade(L"DXVK", L"", L"dxgi.dll"));
 	CHECK(!is_reshade(L"", L"", L""));
-	bool listed = false;
-	for (const wchar_t *n : kReShadeNames)
-		listed = listed || std::wstring(n) == L"dxgi.dll";
-	CHECK(listed);
+	// every name ReShade's own installer uses, and its injection name
+	for (const wchar_t *want : {L"dxgi.dll", L"d3d9.dll", L"d3d10.dll", L"d3d11.dll", L"d3d12.dll", L"opengl32.dll", L"ddraw.dll",
+			 L"dinput.dll", L"dinput8.dll", L"ReShade64.dll"})
+	{
+		bool listed = false;
+		for (const wchar_t *n : kReShadeNames)
+			listed = listed || std::wstring(n) == want;
+		CHECK(listed);
+	}
 }
 
 static void test_status_json()
@@ -127,7 +155,7 @@ static void test_status_json()
 	s.exe = "Game-Win64-Shipping.exe";
 	CHECK(status_json(s) ==
 		"{\"schema\":1,\"reason\":\"foreign-reshade\",\"armed_by\":\"argv\",\"file\":\"dxgi.dll\",\"version\":\"6.8.0\",\"error\":\"\","
-		"\"reshade\":false,\"ue4ss\":false,\"unix_ms\":1761812345678,\"pid\":42,\"exe\":\"Game-Win64-Shipping.exe\"}\n");
+		"\"reshade\":false,\"ue4ss\":false,\"their_ue4ss\":false,\"unix_ms\":1761812345678,\"pid\":42,\"exe\":\"Game-Win64-Shipping.exe\"}\n");
 }
 
 int main()
@@ -135,6 +163,7 @@ int main()
 	test_has_flag();
 	test_parse_arm();
 	test_judge_arm();
+	test_restart_arm();
 	test_is_reshade();
 	test_status_json();
 	std::printf("loader: %d checks, %d failed\n", g_checks, g_failed);
