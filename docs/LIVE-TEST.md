@@ -2,7 +2,7 @@
 
 > **Layout changed (loader/gated-proxy, 2026-10-30).** The by-hand steps below date from the 0.2.x layout (ReShade as
 > `dxgi.dll`, the add-on and shaders beside the exe). Now the game folder holds only the loader's `dwmapi.dll`, and
-> ReShade (`reshade/ReShade64.dll`), the add-on, the shaders and UE4SS live in the profile; a by-hand run lays out
+> ReShade (`reshade/d3d_ReShade64.dll`), the add-on, the shaders and UE4SS live in the profile; a by-hand run lays out
 > `build/astra-gi/` the same way (`dwmapi.dll` beside the exe, `ue4ss/` + `reshade/` in
 > `~/.local/share/astra/games/<appid>/`) and launches with `-AstraConfig <profile>/astra-reshade.ini` (or a fresh
 > `play-arm.json`), `WINEDLLOVERRIDES="dwmapi=n,b"`. The logs are then all in the profile: `astra-loader.log`,

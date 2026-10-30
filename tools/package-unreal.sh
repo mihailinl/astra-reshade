@@ -9,7 +9,7 @@
 # Addon + ReShade.fxh (the submodule's fetch_deps.sh, digest-checked here). Fills each manifest's @sha256:<path>@ with
 # our files' digests. The staged layout is the manifest's: dwmapi.dll (the only game file), ue4ss/ and reshade/ (both
 # into the profile). No ReShade.ini: the add-on sets what her effect needs (src/config_rules.h), and sits beside
-# ReShade64.dll in reshade/, ReShade's base path, where ReShade looks for add-ons by default.
+# our ReShade in reshade/, ReShade's base path, where ReShade looks for add-ons by default.
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 TP="$HERE/extern/minecraft-in-death-stranding/third_party"
@@ -62,7 +62,10 @@ cp -r "$HERE/runners/unreal/AstraUE" "$OUT/ue4ss/Mods/AstraUE"
 # says what is taken from theirs), minus the ones carrying UE4SS_Signatures; the list is printed
 python3 "$HERE/tools/ue4ss-game-configs.py" "$cgc_zip" "$OUT/ue4ss/UE4SS-settings.ini" "$OUT/ue4ss"
 cp "$HERE/build/dwmapi.dll" "$OUT/dwmapi.dll"
-cp "$TP/reshade-6.8.0-addon/ReShade64.dll" "$OUT/reshade/ReShade64.dll"
+# under the loader's name for it (loader/loader_rules.h::kOurReShadeFile says why it starts with "d3d")
+RS_NAME=$(sed -n 's/.*kOurReShadeFile = L"\(.*\)";.*/\1/p' "$HERE/loader/loader_rules.h")
+[ -n "$RS_NAME" ] || { echo "no kOurReShadeFile in loader/loader_rules.h"; exit 1; }
+cp "$TP/reshade-6.8.0-addon/ReShade64.dll" "$OUT/reshade/$RS_NAME"
 cp "$HERE/build/astra.addon64" "$OUT/reshade/astra.addon64"
 cp "$HERE/shaders/AstraPassthrough.fx" "$HERE/shaders/AstraGame.fxh" "$TP/shaders/ReShade.fxh" "$OUT/reshade/astra-reshade/Shaders/"
 cp "$HERE/LICENSE" "$OUT/LICENSES/astra-reshade-MIT.txt"

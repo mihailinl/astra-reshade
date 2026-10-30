@@ -2,14 +2,16 @@
 // 3.0.1-1164-g5e627997, MIT - every export forwarded to System32's dwmapi.dll, then UE4SS loaded from DllMain),
 // changed in three ways and no other:
 //   (a) it loads anything ONLY on Astra's own launch: our argv (`-AstraConfig` / `--ue4ss-path`, which the
-//       manifest's [launch].args always passes) or a fresh ${profile}/play-arm.json (loader_rules.h). Any other
+//       manifest's [launch].args always passes) or a fresh ${profile}/play-arm.json (loader_rules.h), which the
+//       start it arms deletes (a start armed by argv leaves it for the game's own restart without argv). Any other
 //       launch - a plain Steam Play - only forwards, so the game runs exactly as it does without mods.
 //   (b) it never shows a dialog and never ends the process (upstream: a MessageBox + ExitProcess(0) when
 //       UE4SS.dll is not found - "Failed to load UE4SS.dll" on every plain Steam launch after an Astra install).
 //       What went wrong goes to ${profile}/astra-loader.log, or nowhere when there is no profile.
-//   (c) when armed, it first loads ReShade from the profile under ReShade's own name (ReShade64.dll, never
-//       dxgi.dll), with RESHADE_BASE_PATH_OVERRIDE = the profile's reshade folder and RESHADE_DISABLE_LOADING_CHECK
-//       set (both read by ReShade's DllMain, so ReShade.ini and ReShade.log stay in the profile), then UE4SS from
+//   (c) when armed, it first loads ReShade from the profile under a name of its own (loader_rules::kOurReShadeFile,
+//       d3d_ReShade64.dll: never a system DLL's name such as dxgi.dll, and "d3d" so ReShade hooks DirectX only),
+//       with RESHADE_BASE_PATH_OVERRIDE = the profile's reshade folder and RESHADE_DISABLE_LOADING_CHECK set (both
+//       read by ReShade's DllMain, so ReShade.ini and ReShade.log stay in the profile), then UE4SS from
 //       the profile with UE4SS_MODS_PATHS = its Mods folder (so AstraUE loads even when a game folder from upstream's
 //       CustomGameConfigs becomes UE4SS's working directory). A ReShade of the player's own beside the exe
 //       (loader_rules::kReShadeNames, judged by its version resource) means neither is loaded: two ReShades cannot
@@ -297,25 +299,30 @@ namespace
 			return;
 		}
 		const bool by_argv = !ini_arg.empty() || !ue4ss_arg.empty();
-		// The launcher's play-arm.json, judged on every start: it arms a start with no argv, and a start it armed (or
-		// one armed by argv - the launcher writes it at every Play) CONSUMES it, so a later plain Steam start inside
-		// the window is not taken for Astra's. A failed delete is logged; this start stays armed.
-		std::string text;
-		const std::wstring arm_path = config_rules::file_in(steam_profile, L"play-arm.json");
-		const bool present = !arm_path.empty() && read_small_file(arm_path, loader_rules::kArmMaxBytes, text);
-		const loader_rules::Arm arm = present ? loader_rules::parse_arm(text) : loader_rules::Arm();
-		const uint64_t now = now_unix_ms();
-		const loader_rules::ArmVerdict v = loader_rules::judge_arm(present, arm, steam_env::app_id(), now);
-		if (!by_argv && v != loader_rules::ArmVerdict::Armed)
+		if (!by_argv)
 		{
-			std::string why = std::string("not armed (no Astra argv; play-arm.json: ") + loader_rules::verdict_name(v);
-			if (v == loader_rules::ArmVerdict::Stale || v == loader_rules::ArmVerdict::Future)
-				why += ", written " + std::to_string(int64_t(now - arm.started_unix_ms)) + " ms ago";
-			log.line(why + "): only forwarding, the game runs without mods");
-			return;
+			// The launcher's play-arm.json arms a start with no argv, and the start it arms CONSUMES it, so a later
+			// plain Steam start inside the window is not taken for Astra's (a failed delete is logged; this start
+			// stays armed). A start armed by argv leaves it alone: a game may end that start and start itself again
+			// WITHOUT our argv - GTA III DE's LibertyCity.exe, given our argv by Steam, exits and the Rockstar
+			// launcher starts it again with none (2026-10-30) - and that second start is the one the file is for.
+			std::string text;
+			const std::wstring arm_path = config_rules::file_in(steam_profile, L"play-arm.json");
+			const bool present = !arm_path.empty() && read_small_file(arm_path, loader_rules::kArmMaxBytes, text);
+			const loader_rules::Arm arm = present ? loader_rules::parse_arm(text) : loader_rules::Arm();
+			const uint64_t now = now_unix_ms();
+			const loader_rules::ArmVerdict v = loader_rules::judge_arm(present, arm, steam_env::app_id(), now);
+			if (v != loader_rules::ArmVerdict::Armed)
+			{
+				std::string why = std::string("not armed (no Astra argv; play-arm.json: ") + loader_rules::verdict_name(v);
+				if (v == loader_rules::ArmVerdict::Stale || v == loader_rules::ArmVerdict::Future)
+					why += ", written " + std::to_string(int64_t(now - arm.started_unix_ms)) + " ms ago";
+				log.line(why + "): only forwarding, the game runs without mods");
+				return;
+			}
+			if (!DeleteFileW(arm_path.c_str()))
+				log.line(error_text("play-arm.json could not be deleted (this start is armed all the same)", GetLastError()));
 		}
-		if (v == loader_rules::ArmVerdict::Armed && !DeleteFileW(arm_path.c_str()))
-			log.line(error_text("play-arm.json could not be deleted (this start is armed all the same)", GetLastError()));
 
 		loader_rules::Status st;
 		st.armed_by = by_argv ? "argv" : "play-arm";
@@ -355,9 +362,9 @@ namespace
 		const wchar_t sep = profile.back();
 		const std::wstring sep_s(1, sep);
 
-		// ReShade, from the profile, under its own name
+		// ReShade, from the profile, under a name of its own
 		const std::wstring reshade_dir = profile + L"reshade";
-		const std::wstring reshade_dll = reshade_dir + sep_s + L"ReShade64.dll";
+		const std::wstring reshade_dll = reshade_dir + sep_s + loader_rules::kOurReShadeFile;
 		std::wstring old_base, old_check;
 		bool had_base = false, had_check = false;
 		set_env(L"RESHADE_BASE_PATH_OVERRIDE", reshade_dir, old_base, had_base);
@@ -369,7 +376,7 @@ namespace
 		restore_env(L"RESHADE_DISABLE_LOADING_CHECK", old_check, had_check);
 		if (reshade == nullptr)
 		{
-			st.error = error_text("ReShade64.dll did not load", reshade_error);
+			st.error = error_text("ReShade did not load", reshade_error);
 			log.line("armed by " + st.armed_by + ": " + st.error + " from " + loader_rules::utf8(reshade_dll) +
 				"; UE4SS not loaded either, the game runs without mods");
 			finish("load-failed");

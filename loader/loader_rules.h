@@ -247,6 +247,16 @@ namespace loader_rules
 		return ArmVerdict::Armed;
 	}
 
+	/// The file name our ReShade (ReShade 6.8.0 Addon's ReShade64.dll, unmodified) is placed under in the profile's
+	/// reshade/ folder, and loaded by full path. ReShade decides from its OWN file name what to hook
+	/// (ReShade/source/dll_main.cpp): a name starting with "d3d" hooks DirectX (System32's d3d9/10/11/12, dxgi) and
+	/// NOT OpenGL, and takes its base path from its own folder - what 0.2.x got as dxgi.dll. Under the name
+	/// ReShade64.dll it hooks OpenGL too, and under Proton that hook recursed (wglCreateContext ->
+	/// wglCreateLayerContext -> wglCreateContext ...) until the game's main thread overflowed its stack (Scarlet Skips,
+	/// 2026-10-30, 4 s after start). Not a system DLL's name: nothing else in the process asks for it, so it is no
+	/// proxy - the game's own d3d12.dll / dxgi.dll stay System32's.
+	constexpr const wchar_t *kOurReShadeFile = L"d3d_ReShade64.dll";
+
 	/// A file name beside the game's exe that a ReShade of the player's own may be installed as (ReShade's own
 	/// installer offers these; ReShade64.dll is its injection name). Checked by version resource, never by name alone.
 	constexpr const wchar_t *kReShadeNames[] = {L"dxgi.dll", L"d3d11.dll", L"d3d12.dll", L"d3d9.dll", L"opengl32.dll", L"ReShade64.dll"};

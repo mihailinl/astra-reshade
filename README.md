@@ -136,7 +136,7 @@ are listed at the top of the effect.
 - into the launcher's **profile** for that game: UE4SS whole (`ue4ss/`, with `AstraUE` in its `Mods/` and our
   `mods.txt`, and UE4SS's own per-game folders from upstream's `zCustomGameConfigs` - the vtable/member layouts of
   games whose engine was changed, Borderlands 3 among them - each with a full `UE4SS-settings.ini` made from ours by
-  `tools/ue4ss-game-configs.py`, minus those that carry `UE4SS_Signatures`), and `reshade/`: ReShade 6.8.0 Addon under its own name (`ReShade64.dll`), `astra.addon64` beside it and
+  `tools/ue4ss-game-configs.py`, minus those that carry `UE4SS_Signatures`), and `reshade/`: ReShade 6.8.0 Addon (its `ReShade64.dll`, unmodified, as `d3d_ReShade64.dll`), `astra.addon64` beside it and
   `astra-reshade/Shaders/{AstraPassthrough.fx, AstraGame.fxh, ReShade.fxh}`;
 - beside the game's **real** exe (`<Project>/Binaries/Win64/`, the `*-Win64-Shipping.exe` the launcher detects, never
   the root launcher stub): ONE file, `dwmapi.dll` - the loader (`loader/dwmapi_proxy.cpp`), digest-pinned;
@@ -150,13 +150,18 @@ are listed at the top of the effect.
 arguments (`-AstraConfig` / `--ue4ss-path`) on the command line, or a fresh `<profile>/play-arm.json`
 (`{"schema":1,"appid":<u32>,"started_unix_ms":<u64>}`, written by the launcher just before it asks Steam to start the
 game; fresh for 15 min - Steam may update the game or show a dialog first - and only for the same `SteamAppId`: a game
-whose own launcher drops our arguments). The start it arms, or any start armed by our arguments, DELETES it (a failed
-delete is logged and the start stays armed), so a later plain Steam start is never taken for Astra's. Any other launch - a plain Steam Play - loads
+whose own launcher drops our arguments). The start it arms DELETES it (a failed delete is logged and the start stays
+armed), so a later plain Steam start is not taken for Astra's. A start armed by our arguments leaves it: GTA III DE's
+`LibertyCity.exe`, started by Steam with our arguments, exits and the Rockstar launcher starts it again without them -
+that second start is the one the file arms. Any other launch - a plain Steam Play - loads
 nothing of ours. It never shows a dialog and never ends the game (UE4SS's own proxy showed "Failed to load UE4SS.dll"
-and exited on every plain launch of a game with 0.2.1 installed). When armed it loads `<profile>/reshade/ReShade64.dll`
+and exited on every plain launch of a game with 0.2.1 installed). When armed it loads `<profile>/reshade/d3d_ReShade64.dll`
 first, with `RESHADE_BASE_PATH_OVERRIDE=<profile>/reshade` and `RESHADE_DISABLE_LOADING_CHECK` set for ReShade's
 DllMain (and unset again after it), then UE4SS (`--ue4ss-path`, else `<profile>/ue4ss/UE4SS.dll`) with
-`UE4SS_MODS_PATHS=<its folder>/Mods`. A ReShade of the player's own beside the exe (`dxgi`/`d3d11`/`d3d12`/`d3d9`/
+`UE4SS_MODS_PATHS=<its folder>/Mods`. ReShade's name starts with `d3d` because ReShade picks what to hook from its own file name: so named
+it hooks DirectX only (as 0.2.x's `dxgi.dll` did); as `ReShade64.dll` it also hooked OpenGL, and under Proton that hook
+recursed until the game's main thread overflowed its stack (Scarlet Skips, 2026-10-30). The name is no system DLL's,
+so nothing else in the process loads it in place of System32's. A ReShade of the player's own beside the exe (`dxgi`/`d3d11`/`d3d12`/`d3d9`/
 `opengl32`/`ReShade64.dll` whose version resource says ReShade) means neither is loaded. What it decided is one line
 in `<profile>/astra-loader.log`; an armed launch also writes `<profile>/astra-loader-status.json`
 (`loader/loader_rules.h::status_json`: `reason` = `loaded` | `foreign-reshade` | `load-failed`, `file`, `version`,

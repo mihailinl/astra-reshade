@@ -1,12 +1,12 @@
 #!/bin/bash
 # The game folder's dwmapi.dll (build/dwmapi.dll, loader/dwmapi_proxy.cpp) under Wine, beside a test exe that imports
 # dwmapi (tests/proxy/host.cpp) - the place UE4SS's proxy sits in every Unreal game Astra is installed into. Each case
-# is one launch of that exe; fake ReShade64.dll / UE4SS.dll (tests/proxy/fake_module.cpp) in a scratch profile say
+# is one launch of that exe; a fake ReShade / UE4SS.dll (tests/proxy/fake_module.cpp) in a scratch profile say
 # whether the loader loaded them and what they saw:
 #   plain       a plain Steam launch (SteamAppId, no argv, no arm file): nothing loaded, no dialog, exit 0, forwarded
 #   argv        Astra's argv (-AstraConfig + --ue4ss-path): ReShade then UE4SS, each with its environment
 #   arm         no argv, a fresh play-arm.json (just written, or 14 min old): loaded, and the file consumed - a second
-#               start does not load; an argv start consumes a fresh file too
+#               start does not load; an argv start leaves it for the game's own restart without argv (GTA III DE)
 #   stale       an arm file 16 min old / of another appid / from the future / malformed: nothing loaded
 #   disable     --disable-ue4ss with Astra's argv: nothing loaded (upstream's own switch)
 #   foreign     the player's own ReShade (the real ReShade 6.8.0, as dxgi.dll) beside the exe: nothing loaded, and
@@ -22,6 +22,9 @@ command -v wine >/dev/null || { echo "proxytest: no wine, skipped"; exit 0; }
 [ -d "$X/crt/include" ] || { echo "proxytest: no xwin CRT/SDK at $X, skipped"; exit 0; }
 PROXY=${PROXY_DLL:-$HERE/build/dwmapi.dll}
 [ -f "$PROXY" ] || { echo "proxytest: no $PROXY (run ./build.sh)"; exit 1; }
+# our ReShade's file name in the profile, as the loader spells it (loader/loader_rules.h::kOurReShadeFile)
+RS_NAME=$(sed -n 's/.*kOurReShadeFile = L"\(.*\)";.*/\1/p' "$HERE/loader/loader_rules.h")
+[ -n "$RS_NAME" ] || { echo "proxytest: no kOurReShadeFile in loader/loader_rules.h"; exit 1; }
 RESHADE_REAL="$HERE/extern/minecraft-in-death-stranding/third_party/reshade-6.8.0-addon/ReShade64.dll"
 OUT="$HERE/build/proxytest"
 mkdir -p "$OUT/bin"
@@ -30,7 +33,7 @@ CL=(clang-cl --target=x86_64-pc-windows-msvc /nologo /O1 /MT /EHsc /D_CRT_SECURE
 LINK=(/link /libpath:"$X/crt/lib/x86_64" /libpath:"$X/sdk/lib/um/x86_64" /libpath:"$X/sdk/lib/ucrt/x86_64")
 (cd "$OUT/bin" &&
 	"${CL[@]}" "$HERE/tests/proxy/host.cpp" /Fe"host.exe" "${LINK[@]}" >/dev/null &&
-	"${CL[@]}" /LD /DFAKE_RESHADE "$HERE/tests/proxy/fake_module.cpp" /Fe"ReShade64.dll" "${LINK[@]}" >/dev/null &&
+	"${CL[@]}" /LD /DFAKE_RESHADE "$HERE/tests/proxy/fake_module.cpp" /Fe"fake_reshade.dll" "${LINK[@]}" >/dev/null &&
 	"${CL[@]}" /LD "$HERE/tests/proxy/fake_module.cpp" /Fe"UE4SS.dll" "${LINK[@]}" >/dev/null &&
 	rm -f ./*.obj ./*.lib ./*.exp)
 
@@ -52,7 +55,7 @@ bad() { echo "proxytest: FAIL $1: $2"; fail=1; }
 setup() {
 	rm -rf "$T" && mkdir -p "$GAME" "$PROFILE/ue4ss" "$PROFILE/reshade"
 	cp "$OUT/bin/host.exe" "$GAME/" && cp "$PROXY" "$GAME/dwmapi.dll"
-	cp "$OUT/bin/UE4SS.dll" "$PROFILE/ue4ss/" && cp "$OUT/bin/ReShade64.dll" "$PROFILE/reshade/"
+	cp "$OUT/bin/UE4SS.dll" "$PROFILE/ue4ss/" && cp "$OUT/bin/fake_reshade.dll" "$PROFILE/reshade/$RS_NAME"
 }
 now_ms() { date +%s%3N; }
 arm() { printf '{"schema":1,"appid":%s,"started_unix_ms":%s}' "$1" "$2" > "$PROFILE/play-arm.json"; }
@@ -132,10 +135,14 @@ expect arm-undeletable "a fresh play-arm.json that cannot be deleted (read-only)
 chmod 644 "$PROFILE/play-arm.json"
 setup; arm $APPID "$(( $(now_ms) - 14 * 60000 ))"; run SteamAppId=$APPID --
 expect arm-14min "no argv, a play-arm.json 14 min old (Steam updated the game first): loaded" eval 'loaded arm-14min play-arm && consumed'
+# GTA III DE: Steam starts the exe with our argv, it exits and the Rockstar launcher starts it again without any
 setup; arm $APPID "$(now_ms)"; run SteamAppId=$APPID -- "${ARGV[@]}"
-expect argv-consumes "Astra's argv with a fresh play-arm.json beside it: loaded, the file consumed" eval 'loaded argv-consumes argv && consumed'
+expect argv-keeps "Astra's argv with a fresh play-arm.json beside it: loaded by argv, the file left for a restart" \
+	eval 'loaded argv-keeps argv && [ -e "$PROFILE/play-arm.json" ]'
 rm -f "$PROFILE/astra-loader-status.json"; run SteamAppId=$APPID --
-expect argv-then-plain "a plain start after it: nothing loaded" stale_ok argv-then-plain no-file
+expect argv-restart "the game's own restart without argv right after: armed by the file, which it consumes" eval 'loaded argv-restart play-arm && consumed'
+rm -f "$PROFILE/astra-loader-status.json"; run SteamAppId=$APPID --
+expect restart-then-plain "a plain start after that: nothing loaded" stale_ok restart-then-plain no-file
 
 setup; arm $APPID "$(( $(now_ms) - 16 * 60000 ))"; run SteamAppId=$APPID --
 expect stale "no argv, a play-arm.json 16 min old: nothing loaded, the file left" eval 'stale_ok stale "stale, written" && [ -e "$PROFILE/play-arm.json" ]'

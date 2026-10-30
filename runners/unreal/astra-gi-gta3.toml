@@ -41,7 +41,7 @@ anti_cheat = "none"
 from = "ue4ss/**"
 to = "${profile}/ue4ss/"
 
-# ReShade 6.8.0 (ReShade64.dll), our add-on, her shaders
+# ReShade 6.8.0 (as d3d_ReShade64.dll), our add-on, her shaders
 [[files]]
 from = "reshade/**"
 to = "${profile}/reshade/"

@@ -3,7 +3,7 @@
 # Unreal). Two upstream loaders and our three pieces, all in the game's process:
 #   loader (ours, MIT)  the game folder's dwmapi.dll: UE4SS's own proxy, gated on Astra's own launch (below)
 #   UE4SS (MIT)         UE4SS itself + our AstraUE Lua mod, in the profile (${profile}/ue4ss/)
-#   ReShade (BSD-3)     ReShade64.dll under its own name (and ReShade.fxh, CC0), in the profile (${profile}/reshade/)
+#   ReShade (BSD-3)     ReShade64.dll as d3d_ReShade64.dll (and ReShade.fxh, CC0), in the profile (${profile}/reshade/)
 #   astra.addon64       our ReShade add-on (MIT) + AstraPassthrough.fx: composites her with the game's depth
 #   AstraUE             our UE4SS Lua mod (MIT): the game's camera and the player -> the add-on, every frame
 # tools/package-unreal.sh builds astra-gi.zip from this file: it fills in the digests of OUR files (they change
@@ -15,7 +15,9 @@
 # dwmapi.dll, and loads anything ONLY on Astra's own launch: the arguments below (-AstraConfig / --ue4ss-path), or a
 # fresh ${profile}/play-arm.json the launcher writes just before it asks Steam to start the game
 # ({"schema":1,"appid":<u32>,"started_unix_ms":<u64>}, fresh for 15 min, consumed - deleted - by the start it arms: for
-# a game whose own launcher starts the real exe without our arguments, like Poppy Playtime's PlaytimeLauncher). Then it loads, from the profile, ReShade (reshade/ReShade64.dll - never as dxgi.dll - with its
+# a game whose own launcher starts the real exe without our arguments, like Poppy Playtime's PlaytimeLauncher or GTA III
+# DE's Rockstar launcher; a start armed by the arguments leaves it for such a restart). Then
+# it loads, from the profile, ReShade (reshade/d3d_ReShade64.dll - never a system DLL's name such as dxgi.dll - with its
 # base path set to that folder, so ReShade.ini, ReShade.log and her preset stay there) and then UE4SS
 # (ue4ss/UE4SS.dll, with UE4SS_MODS_PATHS set to its Mods folder). Any other launch - a plain Steam Play - loads
 # nothing: the game runs exactly as without mods. It never shows a dialog and never ends the game (UE4SS's own proxy
@@ -64,8 +66,9 @@ anti_cheat = "none"
 from = "ue4ss/**"
 to = "${profile}/ue4ss/"
 
-# ReShade 6.8.0 with full add-on support (ReShade64.dll from ReShade_Setup_6.8.0_Addon.exe, unmodified, under its own
-# name), our add-on beside it, and astra-reshade/Shaders/: her effect, its game hooks (the foundation's own, empty)
+# ReShade 6.8.0 with full add-on support (ReShade64.dll from ReShade_Setup_6.8.0_Addon.exe, unmodified, as
+# d3d_ReShade64.dll: no system DLL's name, and "d3d" so it hooks DirectX only - loader/loader_rules.h::kOurReShadeFile),
+# our add-on beside it, and astra-reshade/Shaders/: her effect, its game hooks (the foundation's own, empty)
 # and ReShade's shader header (crosire/reshade-shaders, branch slim at fd00221, CC0-1.0).
 [[files]]
 from = "reshade/**"

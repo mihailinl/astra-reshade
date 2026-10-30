@@ -1,6 +1,7 @@
-// tools/proxytest.sh's stand-ins for ReShade64.dll (-DFAKE_RESHADE: exports ReShadeVersion, as ReShade does) and
+// tools/proxytest.sh's stand-ins for our ReShade (loader_rules::kOurReShadeFile) (-DFAKE_RESHADE: exports ReShadeVersion, as ReShade does) and
 // UE4SS.dll: each records, in its DllMain, the environment the loader gave it and whether ReShade was already loaded
 // (the loader's order: ReShade first), for the test exe to print through fake_seen().
+#include "../../loader/loader_rules.h"
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
@@ -34,7 +35,7 @@ BOOL WINAPI DllMain(HMODULE, DWORD reason, LPVOID)
 		add("base", L"RESHADE_BASE_PATH_OVERRIDE");
 		add("check", L"RESHADE_DISABLE_LOADING_CHECK");
 		add("mods", L"UE4SS_MODS_PATHS");
-		strncat(g_seen, GetModuleHandleW(L"ReShade64.dll") != nullptr ? "|reshade_loaded=1" : "|reshade_loaded=0",
+		strncat(g_seen, GetModuleHandleW(loader_rules::kOurReShadeFile) != nullptr ? "|reshade_loaded=1" : "|reshade_loaded=0",
 			sizeof(g_seen) - strlen(g_seen) - 1);
 	}
 	return TRUE;
