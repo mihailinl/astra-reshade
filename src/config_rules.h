@@ -4,7 +4,8 @@
 //                    the add-on at the ini it writes into its own profile for this game ([bridge] Port= / Token=)
 //   steam_app_id()   SteamAppId / SteamGameId, as Steam gives them to the game's own process (inherited by every
 //                    child, even one started by a launcher that drops OUR argv) - picks the appid out of either
-//   steam_profile_ini()   the SAME ini, found without ANY argv: <astra games root>/<appid>/astra-reshade.ini
+//   steam_profile_dir()   Astra's profile for this game, found without ANY argv: <astra games root>/<appid>/
+//   steam_profile_ini()   the SAME ini, found the same way: <that profile>/astra-reshade.ini
 //   pick_bridge()    where the engine's port and token come from: the first source that is there decides both
 //   clean_token()    a token as the engine's JSON can carry it
 //   add_search_path() / kSeeds   the keys of ReShade's own ReShade.ini her effect needs and ReShade's defaults lack,
@@ -130,19 +131,20 @@ namespace config_rules
 		return s;
 	}
 
-	/// Astra's launcher profile ini for this game, found with NO argv at all:
-	/// `<astra games root>/<app_id>/astra-reshade.ini`. `app_id` is `steam_app_id()`'s result; "" (no SteamAppId)
-	/// means no path. `is_wine` says this process is Proton/Wine (config.cpp: ntdll's `wine_get_version` export, or
-	/// `STEAM_COMPAT_DATA_PATH` set) - then the root is the LINUX one Astra's own daemon writes to: `home` and
-	/// `xdg_data_home` are NOT `$HOME`/`$XDG_DATA_HOME` (Wine clears those from the Windows env this process gets -
-	/// confirmed live, `wine cmd /c set` shows neither even when both are exported right before exec'ing wine) but
-	/// `WINE_HOST_HOME` / `WINE_HOST_XDG_DATA_HOME`, which ntdll re-exposes instead (present the same way its Unix
-	/// twin would be: `WINE_HOST_XDG_DATA_HOME` only when `$XDG_DATA_HOME` was set upstream). The root is
+	/// Astra's launcher profile for this game, found with NO argv at all: `<astra games root>/<app_id>/`, with its
+	/// trailing separator. `app_id` is `steam_app_id()`'s result; "" (no SteamAppId) means no path. `is_wine` says
+	/// this process is Proton/Wine (steam_env.h: ntdll's `wine_get_version` export, or `STEAM_COMPAT_DATA_PATH`
+	/// set) - then the root is the LINUX one Astra's own daemon writes to: `home` and `xdg_data_home` are NOT
+	/// `$HOME`/`$XDG_DATA_HOME` (Wine clears those from the Windows env this process gets - confirmed live, `wine
+	/// cmd /c set` shows neither even when both are exported right before exec'ing wine) but `WINE_HOST_HOME` /
+	/// `WINE_HOST_XDG_DATA_HOME`, which ntdll re-exposes instead (present the same way its Unix twin would be:
+	/// `WINE_HOST_XDG_DATA_HOME` only when `$XDG_DATA_HOME` was set upstream). The root is
 	/// `xdg_data_home/astra/games`, or else `home/.local/share/astra/games`, opened through `Z:`. Native Windows:
 	/// `%APPDATA%\astra\astra\data\games` (ROAMING AppData - `directories`' `ProjectDirs::from("com","astra",
 	/// "astra")`; NEVER %LOCALAPPDATA%). "" when `app_id` is empty, or the one env piece the matching branch needs
-	/// (home/xdg under Wine, appdata natively) is missing too.
-	inline std::wstring steam_profile_ini(bool is_wine, const std::wstring &app_id, const std::wstring &home,
+	/// (home/xdg under Wine, appdata natively) is missing too. Read by the add-on (steam_profile_ini) and by the
+	/// game folder's dwmapi.dll (loader/), which finds its arm file and its log there.
+	inline std::wstring steam_profile_dir(bool is_wine, const std::wstring &app_id, const std::wstring &home,
 		const std::wstring &xdg_data_home, const std::wstring &appdata)
 	{
 		if (app_id.empty())
@@ -153,11 +155,24 @@ namespace config_rules
 				: (!home.empty() ? no_trailing_slash(home, L'/') + L"/.local/share" : std::wstring());
 			if (base.empty())
 				return std::wstring();
-			return L"Z:" + no_trailing_slash(base, L'/') + L"/astra/games/" + app_id + L"/astra-reshade.ini";
+			return L"Z:" + no_trailing_slash(base, L'/') + L"/astra/games/" + app_id + L"/";
 		}
 		if (appdata.empty())
 			return std::wstring();
-		return no_trailing_slash(appdata, L'\\') + L"\\astra\\astra\\data\\games\\" + app_id + L"\\astra-reshade.ini";
+		return no_trailing_slash(appdata, L'\\') + L"\\astra\\astra\\data\\games\\" + app_id + L"\\";
+	}
+
+	/// `name` in `dir` (a path with its trailing separator, as steam_profile_dir() gives it); "" when `dir` is "".
+	inline std::wstring file_in(const std::wstring &dir, const wchar_t *name)
+	{
+		return dir.empty() ? dir : dir + name;
+	}
+
+	/// The add-on's ini in that profile: `steam_profile_dir()` + `astra-reshade.ini` ("" when it is "").
+	inline std::wstring steam_profile_ini(bool is_wine, const std::wstring &app_id, const std::wstring &home,
+		const std::wstring &xdg_data_home, const std::wstring &appdata)
+	{
+		return file_in(steam_profile_dir(is_wine, app_id, home, xdg_data_home, appdata), L"astra-reshade.ini");
 	}
 
 	/// A token is sent inside JSON: keep it to what a token is (printable ASCII, no quotes or backslashes, <= 256).

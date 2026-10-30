@@ -4,11 +4,12 @@
 #   build/astra-gi-gta3.zip  astra-gi-gta3.toml ("GTA III - The Definitive Edition", exe-pinned) + its own
 #                            extra UE4SS_Signatures override (game-signatures/README.md explains why it is a
 #                            SEPARATE, exe-pinned package and not a file in the shared runner's ue4ss-overlay/)
-# from: our build (./build.sh -> build/astra.addon64), shaders/, runners/unreal/ (AstraUE, the UE4SS mod list, the
-# manifests); UE4SS (downloaded, digest-checked), ReShade 6.8.0 Addon + ReShade.fxh (the submodule's fetch_deps.sh).
-# Fills each manifest's @sha256:<path>@ with our files' digests and checks every upstream digest it pins. No
-# ReShade.ini: the add-on sets what her effect needs (src/config_rules.h), and sits beside dxgi.dll where ReShade
-# looks by default.
+# from: our build (./build.sh -> build/astra.addon64 and build/dwmapi.dll, the game folder's loader), shaders/,
+# runners/unreal/ (AstraUE, the UE4SS mod list, the manifests); UE4SS (downloaded, digest-checked), ReShade 6.8.0
+# Addon + ReShade.fxh (the submodule's fetch_deps.sh, digest-checked here). Fills each manifest's @sha256:<path>@ with
+# our files' digests. The staged layout is the manifest's: dwmapi.dll (the only game file), ue4ss/ and reshade/ (both
+# into the profile). No ReShade.ini: the add-on sets what her effect needs (src/config_rules.h), and sits beside
+# ReShade64.dll in reshade/, ReShade's base path, where ReShade looks for add-ons by default.
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 TP="$HERE/extern/minecraft-in-death-stranding/third_party"
@@ -20,13 +21,17 @@ OUT="$HERE/build/astra-gi"
 UE4SS_URL=${UE4SS_URL:-https://github.com/mihailinl/astra-reshade/releases/download/v0.2.1/UE4SS_v3.0.1-1164-g5e627997.zip}
 UE4SS_SHA256=3c72142a383e25e9f9553ac9e4d5677aa572e98cb369cac57200efb2e381e603
 RESHADE_DLL_SHA256=0cee63f9c9f13f3ac909c5b4903f4dbb4b719a7ab3b4f13b0deaf83c814b94f7
+# ReShade's shader header: crosire/reshade-shaders, branch slim at fd00221 (CC0-1.0)
+RESHADE_FXH_SHA256=6dabfbbaf968c3871905d2ea17f96572ff7b1cec01310b5d0e5252b66b30174f
 
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 need() { [ -f "$1" ] || { echo "missing $1 ($2)"; exit 1; }; }
 need "$HERE/build/astra.addon64" "run ./build.sh"
+need "$HERE/build/dwmapi.dll" "run ./build.sh"
 need "$TP/reshade-6.8.0-addon/ReShade64.dll" "run extern/minecraft-in-death-stranding/tools/fetch_deps.sh"
 need "$TP/shaders/ReShade.fxh" "run extern/minecraft-in-death-stranding/tools/fetch_deps.sh"
 [ "$(sha "$TP/reshade-6.8.0-addon/ReShade64.dll")" = "$RESHADE_DLL_SHA256" ] || { echo "ReShade64.dll is not 6.8.0 Addon's"; exit 1; }
+[ "$(sha "$TP/shaders/ReShade.fxh")" = "$RESHADE_FXH_SHA256" ] || { echo "ReShade.fxh is not the pinned one (reshade-shaders slim fd00221)"; exit 1; }
 
 mkdir -p "$CACHE"
 zip_file="$CACHE/$(basename "$UE4SS_URL")"
@@ -34,7 +39,7 @@ zip_file="$CACHE/$(basename "$UE4SS_URL")"
 [ "$(sha "$zip_file")" = "$UE4SS_SHA256" ] || { echo "UE4SS zip digest mismatch"; exit 1; }
 
 rm -rf "$OUT"
-mkdir -p "$OUT/astra-reshade/Shaders" "$OUT/LICENSES"
+mkdir -p "$OUT/reshade/astra-reshade/Shaders" "$OUT/LICENSES"
 python3 - "$zip_file" "$OUT" <<'PY'
 import sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])
@@ -45,9 +50,10 @@ z.extractall(sys.argv[2])
 PY
 cp -r "$HERE/runners/unreal/ue4ss-overlay/." "$OUT/ue4ss/"
 cp -r "$HERE/runners/unreal/AstraUE" "$OUT/ue4ss/Mods/AstraUE"
-cp "$TP/reshade-6.8.0-addon/ReShade64.dll" "$OUT/dxgi.dll"
-cp "$HERE/build/astra.addon64" "$OUT/astra.addon64"
-cp "$HERE/shaders/AstraPassthrough.fx" "$HERE/shaders/AstraGame.fxh" "$TP/shaders/ReShade.fxh" "$OUT/astra-reshade/Shaders/"
+cp "$HERE/build/dwmapi.dll" "$OUT/dwmapi.dll"
+cp "$TP/reshade-6.8.0-addon/ReShade64.dll" "$OUT/reshade/ReShade64.dll"
+cp "$HERE/build/astra.addon64" "$OUT/reshade/astra.addon64"
+cp "$HERE/shaders/AstraPassthrough.fx" "$HERE/shaders/AstraGame.fxh" "$TP/shaders/ReShade.fxh" "$OUT/reshade/astra-reshade/Shaders/"
 cp "$HERE/LICENSE" "$OUT/LICENSES/astra-reshade-MIT.txt"
 cp "$OUT/ue4ss/LICENSE" "$OUT/LICENSES/RE-UE4SS-MIT.txt"
 # the WebSocket client and the fault guard compiled into astra.addon64 come from this MIT repository (and its own lineage)
@@ -61,14 +67,14 @@ rm -f "$HERE/build/astra-gi.zip"
 python3 "$HERE/tools/gi-pack.py" "$HERE/runners/unreal/astra-gi.toml" "$OUT" "$HERE/build/astra-gi.zip"
 echo "build/astra-gi.zip  $(du -h "$HERE/build/astra-gi.zip" | cut -f1)"
 
-# the GTA III DE package: a COPY of the same staged tree, plus its own signature override - never added to
-# $OUT itself, so the generic runner's zip never carries a byte keyed to one game's exe.
+# the GTA III DE package: a COPY of the same staged tree, plus its own signature override in ue4ss/UE4SS_Signatures/
+# (UE4SS's override folder beside UE4SS.dll) - never added to $OUT itself, so the generic runner's zip never carries
+# a byte keyed to one game's exe.
 OUT_GTA3="$HERE/build/astra-gi-gta3"
 rm -rf "$OUT_GTA3"
 cp -r "$OUT" "$OUT_GTA3"
-mkdir -p "$OUT_GTA3/game-signatures/GTA3-DefinitiveEdition/UE4SS_Signatures"
-cp "$HERE/runners/unreal/game-signatures/GTA3-DefinitiveEdition/UE4SS_Signatures/"*.lua \
-	"$OUT_GTA3/game-signatures/GTA3-DefinitiveEdition/UE4SS_Signatures/"
+mkdir -p "$OUT_GTA3/ue4ss/UE4SS_Signatures"
+cp "$HERE/runners/unreal/game-signatures/GTA3-DefinitiveEdition/UE4SS_Signatures/"*.lua "$OUT_GTA3/ue4ss/UE4SS_Signatures/"
 rm -f "$HERE/build/astra-gi-gta3.zip"
 python3 "$HERE/tools/gi-pack.py" "$HERE/runners/unreal/astra-gi-gta3.toml" "$OUT_GTA3" "$HERE/build/astra-gi-gta3.zip"
 echo "build/astra-gi-gta3.zip  $(du -h "$HERE/build/astra-gi-gta3.zip" | cut -f1)"

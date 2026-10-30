@@ -9,9 +9,9 @@ file can override the scan for just that symbol
 
 ## Why this directory exists, and why it is not in `../ue4ss-overlay/`
 
-`../ue4ss-overlay/` is the runner's shared tree: `tools/package-unreal.sh` copies it into `${game}/ue4ss/`
-(beside the game's exe, UE4SS 3.x's own layout - astra-gi.toml's own top comment explains why it lives there
-and not the profile) for **every** game `astra-gi.toml` installs onto (`exe = "*"`). Anything placed there
+`../ue4ss-overlay/` is the runner's shared tree: `tools/package-unreal.sh` copies it into the package's `ue4ss/`,
+which the launcher places in `${profile}/ue4ss/` (beside the profile's `UE4SS.dll`) for **every** game
+`astra-gi.toml` installs onto (`exe = "*"`). Anything placed there
 reaches every Unreal game this add-on supports.
 
 A `UE4SS_Signatures/<Symbol>.lua` file does not *add* a candidate alongside UE4SS's own scan - it
@@ -58,9 +58,9 @@ already has it.
 
 So GTA III DE gets its **own** manifest, `../astra-gi-gta3.toml`: `exe =
 "Gameface/Binaries/Win64/LibertyCity.exe"`, `steam_appid = 1546970`, otherwise the same build as
-`astra-gi.toml`, plus two extra `[[game_files]]` entries that place
-`UE4SS_Signatures/{StaticConstructObject,ConsoleManager}.lua` from this directory into
-`${game}/ue4ss/UE4SS_Signatures/` - beside the `UE4SS.dll` this package also ships there. A player picks it
+`astra-gi.toml`, plus `UE4SS_Signatures/{StaticConstructObject,ConsoleManager}.lua` from this directory, staged by
+`tools/package-unreal.sh` into that package's `ue4ss/UE4SS_Signatures/` and so placed (by its `ue4ss/**` rule) in
+`${profile}/ue4ss/UE4SS_Signatures/` - beside the `UE4SS.dll` this package also ships there. A player picks it
 from the launcher's list the same way they'd pick the generic runner - it just will not install (or run)
 anywhere but GTA III DE.
 

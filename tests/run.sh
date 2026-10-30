@@ -12,7 +12,9 @@
 #   6. the link and the provider pipe survive the device they started for being destroyed and a new one taking its
 #      place (a game's device recreate: DS2's start-up reload, alt-tab/fullscreen toggles, a resolution change) -
 #      tools/relinktest.sh, built and skipped the same way as tools/wstest.sh;
-#   7. the release packer (tools/gi-pack.py) refuses a game file without a digest: Astra's launcher checks every file
+#   7. the game folder's dwmapi.dll (loader/): its decisions natively (tests/loader_tests.cpp), and the DLL itself under
+#      Wine, beside a test exe that imports dwmapi (tools/proxytest.sh, skipped the same way as tools/wstest.sh);
+#   8. the release packer (tools/gi-pack.py) refuses a game file without a digest: Astra's launcher checks every file
 #      it placed beside the game's exe against its digest at each Play.
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -30,6 +32,9 @@ else
 fi
 $CXX -std=c++20 -O1 -Wall -Wextra -pthread -I"$HERE/src" -DASTRA_FX="\"$HERE/shaders/AstraPassthrough.fx\"" -DASTRA_SRC="\"$HERE/src\"" "$HERE/tests/core_tests.cpp" "$HERE/src/lines.cpp" "$HERE/src/ring.cpp" -o "$OUT/core_tests"
 "$OUT/core_tests" $LINES
+# the game folder's dwmapi.dll: its decisions natively, then the DLL itself under Wine (tools/proxytest.sh)
+$CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/loader_tests.cpp" -o "$OUT/loader_tests"
+"$OUT/loader_tests"
 "$HERE/tools/fxcheck.sh"
 # ...and with every game hook defined (tests/hooks/AstraGame.fxh in place of the foundation's empty one)
 mkdir -p "$OUT/hooks"
@@ -38,6 +43,7 @@ cp "$HERE/shaders/AstraPassthrough.fx" "$HERE/tests/hooks/AstraGame.fxh" "$OUT/h
 "$HERE/tools/winecheck.sh" "$HERE"/shaders/*.fx "$OUT/hooks/AstraPassthrough.fx"
 "$HERE/tools/wstest.sh"
 "$HERE/tools/relinktest.sh"
+"$HERE/tools/proxytest.sh"
 GP="$OUT/gipack"
 rm -rf "$GP" && mkdir -p "$GP/staged" && printf 'x' > "$GP/staged/a.dll"
 printf 'schema = 1\n[[game_files]]\nfrom = "a.dll"\nto = "${game}/a.dll"\n' > "$GP/undigested.toml"

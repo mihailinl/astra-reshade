@@ -133,28 +133,49 @@ are listed at the top of the effect.
 `tools/package-unreal.sh` builds `build/astra-gi.zip`, the release asset Astra's game launcher
 (`astra-game-launcher`, driven by the Astra daemon's Games section) installs into any Unreal game the user picks:
 
-- into the launcher's **profile** for that game: UE4SS whole, with `AstraUE` in its `Mods/` and our `mods.txt`;
+- into the launcher's **profile** for that game: UE4SS whole (`ue4ss/`, with `AstraUE` in its `Mods/` and our
+  `mods.txt`), and `reshade/`: ReShade 6.8.0 Addon under its own name (`ReShade64.dll`), `astra.addon64` beside it and
+  `astra-reshade/Shaders/{AstraPassthrough.fx, AstraGame.fxh, ReShade.fxh}`;
 - beside the game's **real** exe (`<Project>/Binaries/Win64/`, the `*-Win64-Shipping.exe` the launcher detects, never
-  the root launcher stub): `dwmapi.dll` (UE4SS's proxy), `dxgi.dll` (ReShade 6.8.0 Addon), `astra.addon64` and
-  `astra-reshade/Shaders/{AstraPassthrough.fx, AstraGame.fxh, ReShade.fxh}` — every one digest-pinned in the manifest;
+  the root launcher stub): ONE file, `dwmapi.dll` - the loader (`loader/dwmapi_proxy.cpp`), digest-pinned;
 - at every Play: the engine's port and this session's token into `<profile>/astra-reshade.ini` (`[bridge] Port=`,
-  `Token=`), the Proton overrides `dwmapi`/`dxgi` = `native,builtin` for the Shipping exe in the prefix's `user.reg`,
-  and the launch `steam -applaunch <app> --ue4ss-path <profile>\ue4ss\UE4SS.dll -AstraConfig <profile>\astra-reshade.ini`
+  `Token=`), the Proton override `dwmapi` = `native,builtin` for the Shipping exe in the prefix's `user.reg`, and the
+  launch `steam -applaunch <app> --ue4ss-path <profile>\ue4ss\UE4SS.dll -AstraConfig <profile>\astra-reshade.ini`
   (Windows paths, `Z:\...` under Proton; the token is never on the command line).
 
-**No `ReShade.ini` ships**: ReShade rewrites it while the game runs, and the launcher checks every file it placed
-against its digest at each Play. ReShade's defaults load the add-on (with no `AddonPath`, add-ons are loaded from
-ReShade's own folder, so `astra.addon64` sits beside `dxgi.dll`), and the add-on sets at load, only where missing,
-what her effect needs and ReShade's defaults lack (`src/config_rules.h`): `.\astra-reshade\Shaders\**` added to
-`EffectSearchPaths`, `PresetPath=.\astra-reshade\AstraPreset.ini`, `TutorialProgress=4`. It does so while ReShade loads
-add-ons at the game's first device, before the effect runtime reads its config at the swap chain; ReShade then writes
-the file itself. Seen 2026-10-16 under Wine 11.19 (D3D12 through vkd3d, a hidden-window test program, no game): no
-`ReShade.ini` → `Loading add-on from '...\astra.addon64'`, `Successfully compiled '...\astra-reshade\Shaders\AstraPassthrough.fx'`,
-and a `ReShade.ini` written with the three keys; a second start sets nothing; a person's own `EffectSearchPaths` and
-`PresetPath` are kept (ours appended). The technique needs no preset: it is `enabled = true`.
+**The loader** is UE4SS's own generated proxy (its `proxy_generator`, MIT) changed in three ways: it forwards every
+`dwmapi` export to System32's `dwmapi.dll` and loads ReShade and UE4SS **only on Astra's own launch** - our
+arguments (`-AstraConfig` / `--ue4ss-path`) on the command line, or a fresh `<profile>/play-arm.json`
+(`{"schema":1,"appid":<u32>,"started_unix_ms":<u64>}`, written by the launcher just before it asks Steam to start the
+game; fresh for 15 min - Steam may update the game or show a dialog first - and only for the same `SteamAppId`: a game
+whose own launcher drops our arguments). The start it arms, or any start armed by our arguments, DELETES it (a failed
+delete is logged and the start stays armed), so a later plain Steam start is never taken for Astra's. Any other launch - a plain Steam Play - loads
+nothing of ours. It never shows a dialog and never ends the game (UE4SS's own proxy showed "Failed to load UE4SS.dll"
+and exited on every plain launch of a game with 0.2.1 installed). When armed it loads `<profile>/reshade/ReShade64.dll`
+first, with `RESHADE_BASE_PATH_OVERRIDE=<profile>/reshade` and `RESHADE_DISABLE_LOADING_CHECK` set for ReShade's
+DllMain (and unset again after it), then UE4SS (`--ue4ss-path`, else `<profile>/ue4ss/UE4SS.dll`) with
+`UE4SS_MODS_PATHS=<its folder>/Mods`. A ReShade of the player's own beside the exe (`dxgi`/`d3d11`/`d3d12`/`d3d9`/
+`opengl32`/`ReShade64.dll` whose version resource says ReShade) means neither is loaded. What it decided is one line
+in `<profile>/astra-loader.log`; an armed launch also writes `<profile>/astra-loader-status.json`
+(`loader/loader_rules.h::status_json`: `reason` = `loaded` | `foreign-reshade` | `load-failed`, `file`, `version`,
+`error`, `reshade`, `ue4ss`, `armed_by`, `unix_ms`, `pid`, `exe`). `--disable-ue4ss` (upstream's own switch) loads
+nothing. Tested under Wine by `tools/proxytest.sh`; the package through the launcher players already have by
+`tools/oldlaunchertest.sh`.
 
-Uninstall removes what the launcher placed and puts back the Proton overrides; what ReShade wrote itself
-(`ReShade.ini`, `ReShade.log`, `astra-reshade/AstraPreset.ini`) stays, inert without `dxgi.dll`.
+**No `ReShade.ini` ships**: ReShade rewrites it while the game runs. ReShade's defaults load the add-on (with no
+`AddonPath`, add-ons are loaded from ReShade's base path, the profile's `reshade/`, where `astra.addon64` sits), and
+the add-on sets at load, only where missing, what her effect needs and ReShade's defaults lack (`src/config_rules.h`):
+`.\astra-reshade\Shaders\**` added to `EffectSearchPaths`, `PresetPath=.\astra-reshade\AstraPreset.ini`,
+`TutorialProgress=4`, the depth seeds. It does so while ReShade loads add-ons at the game's first device, before the
+effect runtime reads its config at the swap chain; ReShade then writes the file itself. Seen 2026-10-16 under Wine
+11.19 (D3D12 through vkd3d, a hidden-window test program, no game): no `ReShade.ini` → `Loading add-on from
+'...\astra.addon64'`, `Successfully compiled '...\astra-reshade\Shaders\AstraPassthrough.fx'`, and a `ReShade.ini`
+written with the three keys; a second start sets nothing; a person's own `EffectSearchPaths` and `PresetPath` are
+kept (ours appended). The technique needs no preset: it is `enabled = true`.
+
+Uninstall removes what the launcher placed and puts back the Proton override. Everything ReShade and UE4SS write
+(`ReShade.ini`, `ReShade.log`, the preset, `UE4SS.log`, crash dumps) is in the profile. An install of 0.2.x before
+this layout left ReShade's own files beside the exe; they stay, inert (nothing loads ReShade from there any more).
 
 ### By hand (the developer path)
 
@@ -165,7 +186,8 @@ Lay `build/astra-gi/` out the same way, see `docs/LIVE-TEST.md` for the exact st
 `AddonPath=.\astra-reshade\`, the add-on inside `astra-reshade\`) must be removed first, or ReShade keeps loading the
 old add-on from there.
 
-The add-on logs to `astra-reshade.log` beside the game's exe (or beside the `-AstraConfig` ini). ReShade's overlay
+The add-on logs to `astra-reshade.log` beside the ini it read (`-AstraConfig`'s, else the profile's found by
+`SteamAppId`), else beside `astra.addon64` itself - never into the game's folder. ReShade's overlay
 (Home) has an **Astra** tab: the engine link, the provider, "camera delay" and "wait for her picture".
 
 The engine's port and token come from the first of: the ini named by `-AstraConfig <path>` (or `-AstraConfig=<path>`)
@@ -183,15 +205,17 @@ our files' digests, checks them all, and refuses a game file without one (`tools
 
 Still open on the launcher's side:
 
-1. **Our own files in the game folder change every release** (the add-on, the .fx): as `[[game_files]]` each update
-   asks the user again.
-2. **Files the tools write themselves** stay after uninstall: ReShade's `ReShade.ini`, `ReShade.log` and
-   `astra-reshade/AstraPreset.ini` beside the exe (inert without `dxgi.dll`); UE4SS's log and cache are in the
-   profile, which uninstall removes.
-3. **A rolling upstream**: UE 5.6+ needs RE-UE4SS's experimental line, whose release tag is replaced at every
+1. **Files the tools write themselves** (ReShade's, UE4SS's) are in the profile; an install before the loader
+   (0.2.1-0.2.11) left ReShade's `ReShade.ini`, `ReShade.log` and `astra-reshade/AstraPreset.ini` beside the exe, and
+   the 0.3.1 launcher leaves the empty `astra-reshade/Shaders/` folder it made there (it prunes only the profile's).
+2. **A rolling upstream**: UE 5.6+ needs RE-UE4SS's experimental line, whose release tag is replaced at every
    upstream commit; the zip must be mirrored as our own release asset (MIT allows it) for the pinned URL to live.
-4. **An existing ReShade or UE4SS** in the game folder: a foreign `dxgi.dll` is refused as another mod loader; a
-   foreign `dwmapi.dll` (another UE4SS) is not on the launcher's list and would be backed up and replaced.
+3. **A UE4SS of the player's own** (its `dwmapi.dll` beside the exe) is not on the launcher's loader list, so it is
+   backed up and replaced by ours, which never loads a UE4SS from the game folder: that player's own mods stop loading
+   until uninstall. A ReShade of the player's own is handled by the loader (above), not refused at install.
+4. **The arm file** (`play-arm.json`) is written by the next launcher; the 0.3.1 launcher players have arms the
+   loader by argv only, which every Steam launch it makes carries (a game whose own launcher drops argv - Poppy
+   Playtime - loads nothing of Astra's with it).
 
 ## Licence
 

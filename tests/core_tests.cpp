@@ -1931,6 +1931,13 @@ static void test_config_rules()
 	CHECK(steam_profile_ini(true, id, L"", L"", L"").empty());                               // Wine, neither WINE_HOST_HOME nor _XDG_DATA_HOME
 	CHECK(steam_profile_ini(false, L"", L"/home/a", L"", L"C:\\Users\\A\\AppData\\Roaming").empty()); // a missing SteamAppId: no path, on either OS
 	CHECK(steam_profile_ini(true, L"", L"/home/a", L"", L"").empty());
+	// steam_profile_dir(): the same folder, with its trailing separator (the loader's play-arm.json and log live there)
+	using config_rules::steam_profile_dir;
+	CHECK(steam_profile_dir(true, id, L"/home/a", L"", L"") == L"Z:/home/a/.local/share/astra/games/1721470/");
+	CHECK(steam_profile_dir(false, id, L"", L"", L"C:\\R") == L"C:\\R\\astra\\astra\\data\\games\\1721470\\");
+	CHECK(steam_profile_dir(true, L"", L"/home/a", L"", L"").empty());
+	CHECK(config_rules::file_in(L"Z:/p/", L"play-arm.json") == L"Z:/p/play-arm.json");
+	CHECK(config_rules::file_in(L"", L"play-arm.json").empty()); // no profile: no path, never a bare name in the CWD
 
 	// the port and token: the first source present decides BOTH, never a mix
 	using config_rules::BridgeSource;
