@@ -21,11 +21,9 @@ OUT="$HERE/build/astra-gi"
 UE4SS_URL=${UE4SS_URL:-https://github.com/mihailinl/astra-reshade/releases/download/v0.2.1/UE4SS_v3.0.1-1164-g5e627997.zip}
 UE4SS_SHA256=3c72142a383e25e9f9553ac9e4d5677aa572e98cb369cac57200efb2e381e603
 # UE4SS's own per-game data (vtable/member layouts of games whose engine was changed: Borderlands 3, ...), the
-# zCustomGameConfigs.zip asset of RE-UE4SS's experimental-latest (MIT; 2026-10-29, beside 3.0.1-1185).
-# TODO(release): experimental-latest is a ROLLING tag (its assets are replaced at every upstream commit), so this URL
-# breaks the digest check the day upstream re-rolls it. The release that ships this runner mirrors the pinned
-# zCustomGameConfigs.zip as an asset of our own release (as v0.2.1 mirrors UE4SS's zip) and CGC_URL points there.
-CGC_URL=${CGC_URL:-https://github.com/UE4SS-RE/RE-UE4SS/releases/download/experimental-latest/zCustomGameConfigs.zip}
+# zCustomGameConfigs.zip asset of RE-UE4SS's experimental-latest (MIT; 2026-10-29, beside 3.0.1-1185). experimental-latest
+# is a ROLLING tag, so the pinned zip (digest below) is mirrored as an asset of our own v0.2.1 release, same as UE4SS_URL above.
+CGC_URL=${CGC_URL:-https://github.com/mihailinl/astra-reshade/releases/download/v0.2.1/zCustomGameConfigs.zip}
 CGC_SHA256=edb6445506c75a3b0c20c039eca41820e8a3aaa07a4559b519fe66020352b111
 RESHADE_DLL_SHA256=0cee63f9c9f13f3ac909c5b4903f4dbb4b719a7ab3b4f13b0deaf83c814b94f7
 # ReShade's shader header: crosire/reshade-shaders, branch slim at fd00221 (CC0-1.0)
