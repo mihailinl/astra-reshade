@@ -134,7 +134,8 @@ are listed at the top of the effect.
 (`astra-game-launcher`, driven by the Astra daemon's Games section) installs into any Unreal game the user picks:
 
 - into the launcher's **profile** for that game: UE4SS whole (`ue4ss/`, with `AstraUE` in its `Mods/` and our
-  `mods.txt`, and UE4SS's own per-game folders from upstream's `zCustomGameConfigs` - the vtable/member layouts of
+  `mods.txt`, `AstraUE` again ALONE in `ue4ss/AstraChainMods/` for a UE4SS of the player's own (chain mode, below),
+  and UE4SS's own per-game folders from upstream's `zCustomGameConfigs` - the vtable/member layouts of
   games whose engine was changed, Borderlands 3 among them - each with a full `UE4SS-settings.ini` made from ours by
   `tools/ue4ss-game-configs.py`; all of them, verbatim, a folder's `UE4SS_Signatures` included - UE4SS reads those
   from that game's working directory only), and `reshade/`: ReShade 6.8.0 Addon (its `ReShade64.dll`, unmodified, as
@@ -159,13 +160,35 @@ that second start is the one the file arms. Any other launch - a plain Steam Pla
 nothing of ours. It never shows a dialog and never ends the game (UE4SS's own proxy showed "Failed to load UE4SS.dll"
 and exited on every plain launch of a game with 0.2.1 installed). When armed it loads `<profile>/reshade/d3d_ReShade64.dll`
 first, with `RESHADE_BASE_PATH_OVERRIDE=<profile>/reshade` and `RESHADE_DISABLE_LOADING_CHECK` set for ReShade's
-DllMain (and unset again after it), then UE4SS (`--ue4ss-path`, else `<profile>/ue4ss/UE4SS.dll`) with
-`UE4SS_MODS_PATHS=<its folder>/Mods`. A start armed by `-AstraConfig` that finds a fresh `play-arm.json` rewrites it as a restart-only arm
+DllMain (and unset again after it), then UE4SS - `<profile>/ue4ss/UE4SS.dll` (never a `--ue4ss-path`) with
+`UE4SS_MODS_PATHS=<its folder>/Mods` (after any value the game had), or the player's own (chain mode, below). A start armed by `-AstraConfig` that finds a fresh `play-arm.json` rewrites it as a restart-only arm
 (`"restart_window_ms"`, 45 s, `loader_rules.h::kRestartWindowMs`) for the game's own restart without our arguments;
 `--ue4ss-path` alone never arms (a player's own UE4SS may use it). On a start that is NOT Astra's, a UE4SS of the
 player's own in the game folder (their `--ue4ss-path`, `override.txt`, `ue4ss/UE4SS.dll`, `UE4SS.dll` - upstream's
-proxy's lookup, without its bare DLL-search rung) is loaded silently, as their own proxy would; on Astra's start ours is
-loaded from the profile instead and the status says `"their_ue4ss":true`. A ReShade beside the exe with `astra.addon64`
+proxy's lookup, without its bare DLL-search rung) is loaded silently, as their own proxy would.
+
+**Chain mode** - Astra with the player's own UE4SS mods. On Astra's start, when the first of those rungs is a UE4SS
+that can carry AstraUE, THEIRS is loaded instead of ours, with `UE4SS_MODS_PATHS=<profile>/ue4ss/AstraChainMods`
+followed by any value the game already had (kept whole, after ours: UE4SS lists the folders of that variable first,
+in order, and its own `Mods/` last, and loads a mod name found twice once, from the first folder - so our AstraUE wins
+over an AstraUE in their `Mods/` or in a folder they listed). Their mods, AstraUE, our ReShade and the add-on; nothing
+is written into their folder. `AstraChainMods/` holds AstraUE alone, with its `enabled.txt` (UE4SS starts those from
+every mods folder) and no `mods.txt`: UE4SS's example mods are not in it, because a copy of ours would replace theirs
+of the same name, and none of their mods is switched on or off. UE4SS's root is then THEIR `ue4ss/`, so their
+`UE4SS-settings.ini`, their per-game folder and their `UE4SS_Signatures` apply - ours do not (the GTA III package's
+signatures included), and AstraUE's `require("UEHelpers")` comes from their `Mods/shared/`. "Can carry AstraUE" is
+read from their `UE4SS.dll` itself: no RE-UE4SS build has a version resource (2.5.2, 3.0.0, 3.0.1, 3.0.1-1164 and
+-1195 checked), so the rule is two names in the file - `UE4SS_MODS_PATHS` (read since 2025-11-11) and
+`ControllingModsTxt` (2025-11-24, the same change that made UE4SS start mods from every folder of the variable, not
+only its own `Mods/`). The released 3.0.0/3.0.1 and every 2.x have neither, and are not chained: AstraUE could not
+load in them. A version resource, if a build ever has one, can only veto (a major below 3). Anything else - an older
+UE4SS, a file that cannot be read, a profile without `AstraChainMods/AstraUE`, theirs failing to load - loads ours
+as before (`loader/loader_rules.h::kChainModsDir` and `judge_chain` have the details). UE4SS reads the variable with
+`std::getenv` from the shared UCRT, whose copy of the environment is older than the loader (under Proton ucrtbase takes
+it when it loads): the loader also sets it there (`_wputenv_s`), right after UE4SS.dll loads. v0.3.0 set only the
+process's variable, which UE4SS never saw (no "Environment variable 'UE4SS_MODS_PATHS' present" in any of its live
+UE4SS.logs): AstraUE loaded from our UE4SS's own `Mods/` only, and in a game whose per-game folder becomes UE4SS's
+working directory it depended on UE4SS's own fallback to that folder. A ReShade beside the exe with `astra.addon64`
 next to it is our own 0.2.x one: reason `stale-astra`, nothing loaded. ReShade's name starts with `d3d` because ReShade picks what to hook from its own file name: so named
 it hooks DirectX only (as 0.2.x's `dxgi.dll` did); as `ReShade64.dll` it also hooked OpenGL, and under Proton that hook
 recursed until the game's main thread overflowed its stack (Scarlet Skips, 2026-10-30). The name is no system DLL's,
@@ -173,7 +196,11 @@ so nothing else in the process loads it in place of System32's. A ReShade of the
 `opengl32`/`ReShade64.dll` whose version resource says ReShade) means neither is loaded. What it decided is one line
 in `<profile>/astra-loader.log`; an armed launch also writes `<profile>/astra-loader-status.json`
 (`loader/loader_rules.h::status_json`: `reason` = `loaded` | `foreign-reshade` | `stale-astra` | `load-failed`, `file`, `version`,
-`error`, `reshade`, `ue4ss`, `their_ue4ss`, `armed_by`, `unix_ms`, `pid`, `exe`). `--disable-ue4ss` (upstream's own switch) loads
+`error`, `reshade`, `ue4ss`, `their_ue4ss`, `ue4ss_source`, `their_ue4ss_version`, `their_ue4ss_chain`, `armed_by`,
+`unix_ms`, `pid`, `exe`). `ue4ss_source` is `"theirs"` (chain mode: "with your mods"), `"ours"` ("Astra only": their
+mods did not load) or `""` (no UE4SS loaded); with `their_ue4ss` true and `"ours"`, `their_ue4ss_chain` says why -
+`too-old`, `unreadable`, `no-astra-mods`, `load-failed` (`chained` when it was theirs, `""` when they have none).
+`their_ue4ss_version` is their UE4SS.dll's version resource, `""` for every RE-UE4SS build so far. `--disable-ue4ss` (upstream's own switch) loads
 nothing. Tested under Wine by `tools/proxytest.sh`; the package through the launcher players already have by
 `tools/oldlaunchertest.sh`.
 
@@ -226,14 +253,17 @@ Still open on the launcher's side:
 2. **A rolling upstream**: UE 5.6+ needs RE-UE4SS's experimental line, whose release tag is replaced at every
    upstream commit; the zip must be mirrored as our own release asset (MIT allows it) for the pinned URL to live.
 3. **A UE4SS of the player's own** (its `dwmapi.dll` beside the exe) is not on the launcher's loader list, so it is
-   backed up and replaced by ours, which loads their UE4SS on every start that is not Astra's, as their proxy did; on
-   Astra's start ours runs instead (`their_ue4ss` in the status). A ReShade of the player's own is handled by the loader
+   backed up and replaced by ours, which loads their UE4SS on every start that is not Astra's, as their proxy did, and
+   on Astra's start too when it can carry AstraUE (chain mode, above); else ours runs (`ue4ss_source` and
+   `their_ue4ss_chain` in the status). A UE4SS of theirs loaded by ANOTHER proxy name (`xinput1_3.dll`, `dinput8.dll`,
+   ...) is not seen by the loader: on Astra's start ours loads beside it. A ReShade of the player's own is handled by the loader
    (above), not refused at install.
 4. **The arm file** (`play-arm.json`) is written by the next launcher; the 0.3.1 launcher players have arms the
    loader by argv only, which every Steam launch it makes carries (a game whose own launcher drops argv - Poppy
    Playtime - loads nothing of Astra's with it).
 5. **Booked with the launcher's owner** (the loader's half is done):
-   - a reader of `<profile>/astra-loader-status.json` (`foreign-reshade`, `stale-astra`, `load-failed`, `their_ue4ss`)
+   - a reader of `<profile>/astra-loader-status.json` (`foreign-reshade`, `stale-astra`, `load-failed`, `their_ue4ss`,
+     `ue4ss_source` - "with your mods" or "Astra only" - and `their_ue4ss_chain`)
      that tells the player in words, and deletes `play-arm.json` when the Play ends and when its crash guard fires;
    - the file set v0.2.x put beside the exe (`dxgi.dll`, `astra.addon64`, `astra-reshade/`, `ue4ss/`, ReShade's own
      files), so a game whose ledger was lost is still cleaned of it (today the loader reports `stale-astra` and loads

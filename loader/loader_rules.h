@@ -8,6 +8,9 @@
 //                       deletes it; a start armed by argv rewrites it as a restart-only arm (restart_arm_json)
 //   is_reshade()        a version resource that says ReShade (the player's own ReShade beside the exe)
 //   json_string()       a JSON string literal, for the status file
+//   MarkerScan          the two names in a UE4SS.dll that say it can carry AstraUE beside the player's own mods
+//   judge_chain()       ...and whether an Astra start uses the player's OWN UE4SS (chain mode) or ours
+//   chain_mods_paths()  UE4SS_MODS_PATHS in chain mode: our AstraUE-only folder first, a value they had kept after it
 //   status_json()       ${profile}/astra-loader-status.json, the contract the launcher reads
 // The arm file's contract (written by the launcher at Play):
 //   {"schema":1,"appid":<u32>,"started_unix_ms":<u64>}
@@ -307,6 +310,146 @@ namespace loader_rules
 		return contains_ci(product_name, L"reshade") || contains_ci(file_description, L"reshade") || contains_ci(original_filename, L"reshade");
 	}
 
+	/// CHAIN MODE: on Astra's start, a UE4SS of the player's own beside the exe (the first rung their own proxy would
+	/// load: dwmapi_proxy.cpp's their_ue4ss) is loaded INSTEAD of ours when it can carry AstraUE, with
+	/// UE4SS_MODS_PATHS = <profile>/ue4ss/<kChainModsDir>[;<a value they had>]. Their mods run as they always do, plus
+	/// AstraUE, plus our ReShade and add-on; nothing is written into their folder. UE4SS's root is then THEIR ue4ss/
+	/// (the folder of their UE4SS.dll), so THEIR UE4SS-settings.ini, their per-game folder (a folder named as the
+	/// game's install folder) and their UE4SS_Signatures apply; ours (the profile's ue4ss/, the GTA III package's
+	/// signatures included) do not.
+	///
+	/// What "can carry AstraUE" means (RE-UE4SS's UE4SSProgram.cpp, checked at 3.0.1-1164-g5e627997 and -1195-g1ceefac8):
+	///   - it reads UE4SS_MODS_PATHS at setup (std::getenv, in the UE4SSProgram constructor - after our DllMain, on its
+	///     own thread): added 2025-11-11 (bbc39625), so the RELEASED 3.0.0 / 3.0.1 (2024-02) and every 2.x do not.
+	///     getenv is the SHARED UCRT's, whose copy of the environment predates our DllMain: the loader sets the
+	///     variable there too (dwmapi_proxy.cpp's crt_setenv), in both modes;
+	///   - it STARTS enabled.txt mods from every mods folder, not only its own Mods/: 2025-11-24 (14c8a4fd, with the
+	///     ControllingModsTxt setting of 4373df38 the same day). Between the two it installed AstraUE and never started it.
+	/// No RE-UE4SS build has a version resource (2.5.2, 3.0.0, 3.0.1, 3.0.1-1164, 3.0.1-1195 checked 2026-11-01: an
+	/// RT_MANIFEST only), so "3.x" cannot be read from one; the file itself says it: both names, in ASCII or UTF-16LE,
+	/// somewhere in UE4SS.dll ("UE4SS_MODS_PATHS" is getenv's argument and in its log line, "ControllingModsTxt" the
+	/// setting's ini key). A version resource, when a build has one, can only veto: a major below 3 is never chained.
+	/// Anything else - an older UE4SS, a file that cannot be read, no AstraUE folder of ours to add - loads OURS as
+	/// before (UE4SS_MODS_PATHS = <profile>/ue4ss/Mods, a value they had kept before it).
+	///
+	/// The order (UE4SSProgram::setup_mods): the folders of UE4SS_MODS_PATHS come FIRST, in their listed order, and
+	/// the UE4SS's own Mods/ LAST; a mod name found twice loads once, from the first folder that has it. So our
+	/// AstraUE wins over an AstraUE in their Mods/ (a 0.2.x leftover), and - ours being listed before their value -
+	/// over one in a folder they listed too. Our folder holds AstraUE ALONE (with its enabled.txt, which UE4SS starts
+	/// from every mods folder), never UE4SS's example mods: a same-named copy of ours would shadow THEIRS
+	/// (BPModLoaderMod, Keybinds, ...), and no mods.txt, so none of their mods is switched on or off by ours. AstraUE's
+	/// require("UEHelpers") resolves from THEIR Mods/shared/ (UE4SS's require path is its own Mods/ only).
+	constexpr const wchar_t *kChainModsDir = L"AstraChainMods";
+
+	/// The largest UE4SS.dll read through for the two names (RE-UE4SS 3.0.1-1195's is 21 MB); a bigger one is unreadable.
+	constexpr uint64_t kChainScanMaxBytes = 256ull * 1024 * 1024;
+
+	/// Looks for "UE4SS_MODS_PATHS" and "ControllingModsTxt", each in ASCII or UTF-16LE, in a file fed to it in
+	/// chunks of any size (a name split across two chunks is found).
+	class MarkerScan
+	{
+	public:
+		void feed(const char *data, size_t n)
+		{
+			std::string buf = tail_;
+			buf.append(data, n);
+			for (int i = 0; i < 4; ++i)
+				if (!found_[i] && buf.find(needle(i)) != std::string::npos)
+					found_[i] = true;
+			const size_t keep = longest() - 1;
+			tail_ = buf.size() > keep ? buf.substr(buf.size() - keep) : buf;
+		}
+		bool mods_paths() const { return found_[0] || found_[1]; }
+		bool controlling() const { return found_[2] || found_[3]; }
+
+		/// 0/1: UE4SS_MODS_PATHS in ASCII / UTF-16LE; 2/3: ControllingModsTxt.
+		static std::string needle(int i)
+		{
+			const char *name = i < 2 ? "UE4SS_MODS_PATHS" : "ControllingModsTxt";
+			std::string s;
+			for (const char *c = name; *c != '\0'; ++c)
+			{
+				s.push_back(*c);
+				if (i % 2 == 1)
+					s.push_back('\0');
+			}
+			return s;
+		}
+
+	private:
+		static size_t longest()
+		{
+			size_t n = 0;
+			for (int i = 0; i < 4; ++i)
+				n = needle(i).size() > n ? needle(i).size() : n;
+			return n;
+		}
+		std::string tail_;
+		bool found_[4] = {false, false, false, false};
+	};
+
+	/// The major number a version string starts with ("3.0.1" -> 3, "v2.5.2" -> 2); -1 when it starts with none.
+	inline int leading_major(const std::wstring &v)
+	{
+		size_t i = 0;
+		while (i < v.size() && config_rules::blank(v[i]))
+			++i;
+		if (i < v.size() && (v[i] == L'v' || v[i] == L'V'))
+			++i;
+		int major = -1;
+		for (; i < v.size() && v[i] >= L'0' && v[i] <= L'9'; ++i)
+		{
+			major = (major < 0 ? 0 : major) * 10 + int(v[i] - L'0');
+			if (major > 9999)
+				return -1;
+		}
+		return major;
+	}
+
+	enum class Chain
+	{
+		None,        // no UE4SS of the player's own (or the start never got to UE4SS)
+		Chained,     // theirs loaded, AstraUE added
+		TooOld,      // theirs does not read UE4SS_MODS_PATHS or start enabled.txt mods from it, or says it is below 3
+		Unreadable,  // theirs could not be read through
+		NoAstraMods, // our profile has no <kChainModsDir>/AstraUE (a package from before chain mode)
+		LoadFailed,  // theirs was chainable and did not load: ours was loaded instead
+	};
+
+	inline const char *chain_name(Chain c)
+	{
+		switch (c)
+		{
+		case Chain::None: return "";
+		case Chain::Chained: return "chained";
+		case Chain::TooOld: return "too-old";
+		case Chain::Unreadable: return "unreadable";
+		case Chain::NoAstraMods: return "no-astra-mods";
+		case Chain::LoadFailed: return "load-failed";
+		}
+		return "?";
+	}
+
+	/// Whether an Astra start loads the player's own UE4SS (Chained: try it) or ours (any other answer). `version_major`:
+	/// leading_major() of its version resource's ProductVersion (else FileVersion), -1 when it has none.
+	inline Chain judge_chain(bool readable, const MarkerScan &scan, int version_major, bool astra_mods_present)
+	{
+		if (!readable)
+			return Chain::Unreadable;
+		if ((version_major >= 0 && version_major < 3) || !scan.mods_paths() || !scan.controlling())
+			return Chain::TooOld;
+		if (!astra_mods_present)
+			return Chain::NoAstraMods;
+		return Chain::Chained;
+	}
+
+	/// UE4SS_MODS_PATHS in chain mode: our AstraUE-only folder FIRST (UE4SS's first listed folder wins a mod name), a
+	/// value the game already had kept whole after it (`had` false or empty: ours alone).
+	inline std::wstring chain_mods_paths(const std::wstring &ours, bool had, const std::wstring &old)
+	{
+		return had && !old.empty() ? ours + L";" + old : ours;
+	}
+
 	/// UTF-16 to UTF-8 (lone surrogates become U+FFFD), for the status and log files.
 	inline std::string utf8(const std::wstring &w)
 	{
@@ -358,16 +501,22 @@ namespace loader_rules
 		std::string error;   // load-failed: what failed, in words
 		bool reshade = false; // our ReShade is loaded
 		bool ue4ss = false;   // UE4SS is loaded
-		bool their_ue4ss = false; // a UE4SS of the player's own is beside the exe (ours was loaded, not theirs)
+		bool their_ue4ss = false; // a UE4SS of the player's own is beside the exe (loaded or not: ue4ss_source)
+		std::string ue4ss_source; // "theirs" (chain mode: theirs + AstraUE) | "ours" | "" (no UE4SS loaded)
+		std::string their_ue4ss_version; // its version resource's ProductVersion (else FileVersion); "" when none
+		std::string their_ue4ss_chain;   // chain_name(): why theirs was or was not used; "" when there is none
 		uint64_t unix_ms = 0;
 		uint32_t pid = 0;
 		std::string exe;     // the game's exe (its name only)
 	};
 
 	/// The status file, one line of JSON: {"schema":1,"reason":...,"armed_by":...,"file":...,"version":...,
-	/// "error":...,"reshade":bool,"ue4ss":bool,"their_ue4ss":bool,"unix_ms":N,"pid":N,"exe":...}. Every key is always
-	/// written. reason "foreign-reshade": the player's own ReShade is beside the exe; "stale-astra": the ReShade there
-	/// is our own 0.2.x one (astra.addon64 beside it) - in both, nothing of ours is loaded.
+	/// "error":...,"reshade":bool,"ue4ss":bool,"their_ue4ss":bool,"ue4ss_source":...,"their_ue4ss_version":...,
+	/// "their_ue4ss_chain":...,"unix_ms":N,"pid":N,"exe":...}. Every key is always written. reason "foreign-reshade":
+	/// the player's own ReShade is beside the exe; "stale-astra": the ReShade there is our own 0.2.x one
+	/// (astra.addon64 beside it) - in both, nothing of ours is loaded. ue4ss_source "theirs": the player's own UE4SS
+	/// with their mods AND AstraUE ("with your mods"); "ours": Astra's UE4SS, their mods not loaded ("ours only" -
+	/// their_ue4ss true + their_ue4ss_chain says why: too-old, unreadable, no-astra-mods, load-failed).
 	inline std::string status_json(const Status &s)
 	{
 		std::string o = "{\"schema\":1";
@@ -379,6 +528,9 @@ namespace loader_rules
 		o += std::string(",\"reshade\":") + (s.reshade ? "true" : "false");
 		o += std::string(",\"ue4ss\":") + (s.ue4ss ? "true" : "false");
 		o += std::string(",\"their_ue4ss\":") + (s.their_ue4ss ? "true" : "false");
+		o += ",\"ue4ss_source\":" + json_string(s.ue4ss_source);
+		o += ",\"their_ue4ss_version\":" + json_string(s.their_ue4ss_version);
+		o += ",\"their_ue4ss_chain\":" + json_string(s.their_ue4ss_chain);
 		o += ",\"unix_ms\":" + std::to_string(s.unix_ms);
 		o += ",\"pid\":" + std::to_string(s.pid);
 		o += ",\"exe\":" + json_string(s.exe);

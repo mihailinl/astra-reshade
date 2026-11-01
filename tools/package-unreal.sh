@@ -58,6 +58,13 @@ z.extractall(sys.argv[2])
 PY
 cp -r "$HERE/runners/unreal/ue4ss-overlay/." "$OUT/ue4ss/"
 cp -r "$HERE/runners/unreal/AstraUE" "$OUT/ue4ss/Mods/AstraUE"
+# ...and AstraUE ALONE (its enabled.txt with it) in the folder the loader's chain mode adds to a UE4SS of the player's
+# own (loader/loader_rules.h::kChainModsDir, which says why it holds nothing else)
+CHAIN_DIR=$(sed -n 's/.*kChainModsDir = L"\(.*\)";.*/\1/p' "$HERE/loader/loader_rules.h")
+[ -n "$CHAIN_DIR" ] || { echo "package-unreal: no kChainModsDir in loader/loader_rules.h"; exit 1; }
+mkdir -p "$OUT/ue4ss/$CHAIN_DIR"
+cp -r "$HERE/runners/unreal/AstraUE" "$OUT/ue4ss/$CHAIN_DIR/AstraUE"
+[ -f "$OUT/ue4ss/$CHAIN_DIR/AstraUE/enabled.txt" ] || { echo "package-unreal: AstraUE has no enabled.txt"; exit 1; }
 # upstream's per-game folders beside UE4SS.dll, all of them verbatim, each with a full UE4SS-settings.ini made from
 # ours (the tool's header says what is taken from theirs, and why a folder's UE4SS_Signatures reaches that game only);
 # it refuses a ue4ss/ with a root-level UE4SS_Signatures, which would reach every game

@@ -140,6 +140,64 @@ static void test_is_reshade()
 	}
 }
 
+static MarkerScan scan_of(const std::string &bytes, size_t chunk)
+{
+	MarkerScan m;
+	for (size_t i = 0; i < bytes.size(); i += chunk)
+		m.feed(bytes.data() + i, bytes.size() - i < chunk ? bytes.size() - i : chunk);
+	return m;
+}
+
+static void test_chain()
+{
+	const std::string both_ascii = std::string(5000, 'x') + "UE4SS_MODS_PATHS" + std::string(3, '\0') + "ControllingModsTxt" + "yy";
+	const std::string both_utf16 = "ab" + MarkerScan::needle(1) + "cd" + MarkerScan::needle(3);
+	// any chunk size finds both, a name split across chunks included
+	for (size_t chunk : {size_t(1), size_t(2), size_t(7), size_t(17), size_t(4096), size_t(1 << 20)})
+	{
+		const MarkerScan a = scan_of(both_ascii, chunk), w = scan_of(both_utf16, chunk);
+		CHECK(a.mods_paths() && a.controlling());
+		CHECK(w.mods_paths() && w.controlling());
+	}
+	CHECK(MarkerScan::needle(1).size() == 32 && MarkerScan::needle(1)[1] == '\0');
+	// one name only, a near miss, nothing
+	const MarkerScan only_env = scan_of("....UE4SS_MODS_PATHS....", 5);
+	CHECK(only_env.mods_paths() && !only_env.controlling());
+	const MarkerScan near = scan_of("UE4SS_MODS_PATH ControllingModsTx", 3);
+	CHECK(!near.mods_paths() && !near.controlling());
+	CHECK(!scan_of("", 1).mods_paths());
+
+	CHECK(leading_major(L"3.0.1") == 3);
+	CHECK(leading_major(L"v2.5.2") == 2);
+	CHECK(leading_major(L" 10.1") == 10);
+	CHECK(leading_major(L"") == -1);
+	CHECK(leading_major(L"beta") == -1);
+	CHECK(leading_major(L"123456") == -1);
+
+	const MarkerScan yes = scan_of(both_ascii, 64), env_only = only_env, none = scan_of("x", 1);
+	// RE-UE4SS has no version resource (-1): the names decide
+	CHECK(judge_chain(true, yes, -1, true) == Chain::Chained);
+	CHECK(judge_chain(true, yes, 3, true) == Chain::Chained);
+	CHECK(judge_chain(true, yes, 4, true) == Chain::Chained);
+	// a version resource below 3 vetoes; the released 3.0.1 (no UE4SS_MODS_PATHS) and the 13 days of 2025-11 that read it
+	// without starting enabled.txt mods from it are too old
+	CHECK(judge_chain(true, yes, 2, true) == Chain::TooOld);
+	CHECK(judge_chain(true, yes, 0, true) == Chain::TooOld);
+	CHECK(judge_chain(true, none, 3, true) == Chain::TooOld);
+	CHECK(judge_chain(true, env_only, -1, true) == Chain::TooOld);
+	CHECK(judge_chain(false, yes, 3, true) == Chain::Unreadable);
+	CHECK(judge_chain(true, yes, 3, false) == Chain::NoAstraMods);
+	CHECK(std::string(chain_name(Chain::None)).empty());
+	CHECK(std::string(chain_name(Chain::Chained)) == "chained");
+	CHECK(std::string(chain_name(Chain::LoadFailed)) == "load-failed");
+
+	// ours first (UE4SS's first listed folder wins a mod name), a value they had kept whole after it
+	CHECK(chain_mods_paths(L"Z:\\p\\ue4ss\\AstraChainMods", false, L"") == L"Z:\\p\\ue4ss\\AstraChainMods");
+	CHECK(chain_mods_paths(L"O", true, L"") == L"O");
+	CHECK(chain_mods_paths(L"O", true, L"C:\\a;D:\\b") == L"O;C:\\a;D:\\b");
+	CHECK(chain_mods_paths(L"O", false, L"stale") == L"O");
+}
+
 static void test_status_json()
 {
 	CHECK(json_string("a\"b\\c\n\x01") == "\"a\\\"b\\\\c\\u000a\\u0001\"");
@@ -155,7 +213,18 @@ static void test_status_json()
 	s.exe = "Game-Win64-Shipping.exe";
 	CHECK(status_json(s) ==
 		"{\"schema\":1,\"reason\":\"foreign-reshade\",\"armed_by\":\"argv\",\"file\":\"dxgi.dll\",\"version\":\"6.8.0\",\"error\":\"\","
-		"\"reshade\":false,\"ue4ss\":false,\"their_ue4ss\":false,\"unix_ms\":1761812345678,\"pid\":42,\"exe\":\"Game-Win64-Shipping.exe\"}\n");
+		"\"reshade\":false,\"ue4ss\":false,\"their_ue4ss\":false,\"ue4ss_source\":\"\",\"their_ue4ss_version\":\"\",\"their_ue4ss_chain\":\"\","
+		"\"unix_ms\":1761812345678,\"pid\":42,\"exe\":\"Game-Win64-Shipping.exe\"}\n");
+	Status c;
+	c.reason = "loaded";
+	c.armed_by = "play-arm";
+	c.reshade = c.ue4ss = c.their_ue4ss = true;
+	c.ue4ss_source = "theirs";
+	c.their_ue4ss_version = "3.0.1";
+	c.their_ue4ss_chain = "chained";
+	const std::string j = status_json(c);
+	CHECK(j.find(",\"ue4ss\":true,\"their_ue4ss\":true,\"ue4ss_source\":\"theirs\",\"their_ue4ss_version\":\"3.0.1\",\"their_ue4ss_chain\":\"chained\",") !=
+		std::string::npos);
 }
 
 int main()
@@ -165,6 +234,7 @@ int main()
 	test_judge_arm();
 	test_restart_arm();
 	test_is_reshade();
+	test_chain();
 	test_status_json();
 	std::printf("loader: %d checks, %d failed\n", g_checks, g_failed);
 	return g_failed == 0 ? 0 : 1;

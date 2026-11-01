@@ -12,6 +12,11 @@
 #   foreign     the player's own ReShade (the real ReShade 6.8.0, as dxgi.dll) beside the exe: nothing loaded, and
 #               astra-loader-status.json says foreign-reshade
 #   noprofile   no SteamAppId and no argv: nothing loaded, nothing written
+#   chain-*     CHAIN MODE: the player's own UE4SS beside the exe, Astra's start - theirs loaded (with our AstraUE-only
+#               folder first in UE4SS_MODS_PATHS, a value they had kept after it) when it can carry AstraUE, else ours;
+#               fakes: a 2025-11-24+ RE-UE4SS (-DFAKE_CHAIN, no version resource, as every real one), the same with a
+#               3.0.1 version resource, with a 2.5.2 one (vetoed), one without the setting's name (the released
+#               3.0.1), one that is not a DLL, one that cannot be read; and our profile without its AstraChainMods/
 #   PROXY_DLL=<a dwmapi.dll>   run the cases against that one instead (UE4SS's own proxy fails "plain": its dialog)
 # No display is given to Wine (DISPLAY/WAYLAND_DISPLAY unset): nothing can appear on the desktop. Needs wine and the
 # xwin CRT/SDK (as build.sh); without them it says so and passes.
@@ -25,17 +30,30 @@ PROXY=${PROXY_DLL:-$HERE/build/dwmapi.dll}
 # our ReShade's file name in the profile, as the loader spells it (loader/loader_rules.h::kOurReShadeFile)
 RS_NAME=$(sed -n 's/.*kOurReShadeFile = L"\(.*\)";.*/\1/p' "$HERE/loader/loader_rules.h")
 [ -n "$RS_NAME" ] || { echo "proxytest: no kOurReShadeFile in loader/loader_rules.h"; exit 1; }
+# chain mode's AstraUE-only folder in the profile's ue4ss/ (loader/loader_rules.h::kChainModsDir)
+CHAIN_DIR=$(sed -n 's/.*kChainModsDir = L"\(.*\)";.*/\1/p' "$HERE/loader/loader_rules.h")
+[ -n "$CHAIN_DIR" ] || { echo "proxytest: no kChainModsDir in loader/loader_rules.h"; exit 1; }
 RESHADE_REAL="$HERE/extern/minecraft-in-death-stranding/third_party/reshade-6.8.0-addon/ReShade64.dll"
 OUT="$HERE/build/proxytest"
 mkdir -p "$OUT/bin"
 CL=(clang-cl --target=x86_64-pc-windows-msvc /nologo /O1 /MT /EHsc /D_CRT_SECURE_NO_WARNINGS -fuse-ld=lld-link -Wno-unused-command-line-argument
 	/imsvc "$X/crt/include" /imsvc "$X/sdk/include/ucrt" /imsvc "$X/sdk/include/um" /imsvc "$X/sdk/include/shared")
+# UE4SS and the games are built against the SHARED UCRT (/MD): the host and the fakes that check what its getenv sees
+CL_MD=("${CL[@]/\/MT/\/MD}")
 LINK=(/link /libpath:"$X/crt/lib/x86_64" /libpath:"$X/sdk/lib/um/x86_64" /libpath:"$X/sdk/lib/ucrt/x86_64")
 (cd "$OUT/bin" &&
 	"${CL[@]}" "$HERE/tests/proxy/host.cpp" /Fe"host.exe" "${LINK[@]}" >/dev/null &&
 	"${CL[@]}" /LD /DFAKE_RESHADE "$HERE/tests/proxy/fake_module.cpp" /Fe"fake_reshade.dll" "${LINK[@]}" >/dev/null &&
 	"${CL[@]}" /LD "$HERE/tests/proxy/fake_module.cpp" /Fe"UE4SS.dll" "${LINK[@]}" >/dev/null &&
-	rm -f ./*.obj ./*.lib ./*.exp)
+	"${CL[@]}" /LD /DFAKE_CHAIN "$HERE/tests/proxy/fake_module.cpp" /Fe"chain.dll" "${LINK[@]}" >/dev/null &&
+	llvm-rc -DFAKE_V1=3 -DFAKE_V2=0 -DFAKE_V3=1 '-DFAKE_VER="3.0.1"' -fo v3.res "$HERE/tests/proxy/fake_version.rc" &&
+	llvm-rc -DFAKE_V1=2 -DFAKE_V2=5 -DFAKE_V3=2 '-DFAKE_VER="2.5.2"' -fo v2.res "$HERE/tests/proxy/fake_version.rc" &&
+	"${CL[@]}" /LD /DFAKE_CHAIN "$HERE/tests/proxy/fake_module.cpp" v3.res /Fe"chain_v3.dll" "${LINK[@]}" >/dev/null &&
+	"${CL[@]}" /LD /DFAKE_CHAIN "$HERE/tests/proxy/fake_module.cpp" v2.res /Fe"chain_v2.dll" "${LINK[@]}" >/dev/null &&
+	"${CL_MD[@]}" "$HERE/tests/proxy/host.cpp" /Fe"host_md.exe" "${LINK[@]}" >/dev/null &&
+	"${CL_MD[@]}" /LD /DFAKE_CRT_GETENV "$HERE/tests/proxy/fake_module.cpp" /Fe"crt.dll" "${LINK[@]}" >/dev/null &&
+	"${CL_MD[@]}" /LD /DFAKE_CHAIN /DFAKE_CRT_GETENV "$HERE/tests/proxy/fake_module.cpp" /Fe"chain_crt.dll" "${LINK[@]}" >/dev/null &&
+	rm -f ./*.obj ./*.lib ./*.exp ./*.res)
 
 # never a dialog on the desktop: no display at all; no menu entries written (winemenubuilder off)
 export WINEPREFIX="$OUT/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d;dwmapi=n,b"
@@ -53,8 +71,9 @@ bad() { echo "proxytest: FAIL $1: $2"; fail=1; }
 
 # a fresh game folder (only the proxy and the exe) and profile (the fakes) per case
 setup() {
-	rm -rf "$T" && mkdir -p "$GAME" "$PROFILE/ue4ss" "$PROFILE/reshade"
-	cp "$OUT/bin/host.exe" "$GAME/" && cp "$PROXY" "$GAME/dwmapi.dll"
+	chmod -R u+rw "$T" 2>/dev/null || true
+	rm -rf "$T" && mkdir -p "$GAME" "$PROFILE/ue4ss/$CHAIN_DIR/AstraUE" "$PROFILE/reshade"
+	cp "$OUT/bin/host.exe" "$OUT/bin/host_md.exe" "$GAME/" && cp "$PROXY" "$GAME/dwmapi.dll"
 	cp "$OUT/bin/UE4SS.dll" "$PROFILE/ue4ss/" && cp "$OUT/bin/fake_reshade.dll" "$PROFILE/reshade/$RS_NAME"
 }
 now_ms() { date +%s%3N; }
@@ -66,7 +85,7 @@ run() {
 	[ "$1" = "--" ] && shift
 	args=("$@")
 	rc=0
-	(cd "$GAME" && env XDG_DATA_HOME="$T/xdg" "${envs[@]}" timeout 60 wine "$GAME/host.exe" "${args[@]}") > "$T/out.txt" 2>/dev/null || rc=$?
+	(cd "$GAME" && env XDG_DATA_HOME="$T/xdg" "${envs[@]}" timeout 60 wine "$GAME/${HOST:-host.exe}" "${args[@]}") > "$T/out.txt" 2>/dev/null || rc=$?
 	tr -d '\r' < "$T/out.txt" > "$T/out.clean" && mv "$T/out.clean" "$T/out.txt"
 }
 has() { grep -qxF "$1" "$T/out.txt"; }
@@ -99,7 +118,7 @@ PY
 expect() {
 	local name=$1 what=$2
 	shift 2
-	if "$@"; then pass "$what"; else bad "$name" "log: $(tail -n 2 "$PROFILE/astra-loader.log" 2>/dev/null | tr '\n' ' ') status: $(cat "$PROFILE/astra-loader-status.json" 2>/dev/null)"; fi
+	if "$@"; then pass "$what"; else bad "$name" "log: $(tail -n 2 "$PROFILE/astra-loader.log" 2>/dev/null | tr '\n' ' ') status: $(cat "$PROFILE/astra-loader-status.json" 2>/dev/null) seen: $(grep '_seen=' "$T/out.txt" | tr '\n' ' ')"; fi
 }
 logged() { grep -qF "$1" "$PROFILE/astra-loader.log" 2>/dev/null; }
 no_status() { [ ! -e "$PROFILE/astra-loader-status.json" ]; }
@@ -186,6 +205,71 @@ expect their-fallthrough "a plain start, their ue4ss/UE4SS.dll there but not loa
 setup; mkdir -p "$GAME/ue4ss"; cp "$OUT/bin/UE4SS.dll" "$GAME/ue4ss/UE4SS.dll"; run SteamAppId=$APPID -- "${ARGV[@]}"
 expect their-armed "Astra's start with the player's own UE4SS beside the exe: OURS from the profile, their_ue4ss in the status" \
 	eval 'loaded their-armed argv && grep -q "^ue4ss_path=Z:.*\\\\4242\\\\ue4ss\\\\UE4SS.dll$" "$T/out.txt" && grep -q "\"their_ue4ss\":true" "$PROFILE/astra-loader-status.json"'
+
+# CHAIN MODE: the player's own UE4SS (ue4ss/UE4SS.dll beside the exe, as RE-UE4SS's experimental zip lays it out)
+# status <source> <their_ue4ss_version> <their_ue4ss_chain>: the status file says loaded, theirs present, and these
+status_is() { python3 - "$PROFILE/astra-loader-status.json" "$@" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+want = {"ue4ss_source": sys.argv[2], "their_ue4ss_version": sys.argv[3], "their_ue4ss_chain": sys.argv[4]}
+assert s["reason"] == "loaded" and s["reshade"] and s["ue4ss"] and s["their_ue4ss"], s
+assert {k: s[k] for k in want} == want, s
+PY
+}
+their_ue4ss_is() { setup; mkdir -p "$GAME/ue4ss"; cp "$OUT/bin/$1" "$GAME/ue4ss/UE4SS.dll"; }
+# theirs loaded from the game folder, after our ReShade, and it saw UE4SS_MODS_PATHS = $1 (exactly)
+theirs_loaded() {
+	has done && has dwm_forwarded=1 && has reshade=1 && has ue4ss=1 && their_path "ue4ss\\\\UE4SS.dll" &&
+		case "$(seen ue4ss)" in *"|mods=$1|reshade_loaded=1") true ;; *) false ;; esac
+}
+# ours loaded from the profile, with today's UE4SS_MODS_PATHS (its Mods/)
+ours_loaded() { loaded "$1" argv && grep -q "^ue4ss_path=Z:.*\\\\4242\\\\ue4ss\\\\UE4SS.dll$" "$T/out.txt"; }
+CHAIN_MODS="${WPROFILE}/ue4ss/$CHAIN_DIR"
+their_ue4ss_is chain.dll; run SteamAppId=$APPID -- "${ARGV[@]}"
+expect chain "Astra's start, the player's own 2025-11-24+ UE4SS (no version resource, as every real one): THEIRS, with our AstraUE folder; status ue4ss_source=theirs" \
+	eval 'theirs_loaded "$CHAIN_MODS" && status_is theirs "" chained && logged "the player'"'"'s own UE4SS"'
+their_ue4ss_is chain_v3.dll; run SteamAppId=$APPID -- "${ARGV[@]}"
+expect chain-v3 "the same with a 3.0.1 version resource: theirs, their_ue4ss_version 3.0.1" \
+	eval 'theirs_loaded "$CHAIN_MODS" && status_is theirs 3.0.1 chained'
+their_ue4ss_is chain_v3.dll; arm $APPID "$(now_ms)"; run SteamAppId=$APPID --
+expect chain-arm "...armed by play-arm.json instead of argv: theirs" \
+	eval 'has ue4ss=1 && their_path "ue4ss\\\\UE4SS.dll" && case "$(seen ue4ss)" in *"|mods="*"$CHAIN_DIR|reshade_loaded=1") true;; *) false;; esac && status_is theirs 3.0.1 chained'
+their_ue4ss_is chain_v2.dll; run SteamAppId=$APPID -- "${ARGV[@]}"
+expect chain-v2 "a UE4SS of theirs whose version resource says 2.5.2 (even naming both): OURS, as before; status ours, 2.5.2, too-old" \
+	eval 'ours_loaded chain-v2 && status_is ours 2.5.2 too-old && logged "(too-old)"'
+their_ue4ss_is UE4SS.dll; run SteamAppId=$APPID -- "${ARGV[@]}"
+expect chain-301 "a UE4SS of theirs without ControllingModsTxt (the released 3.0.1; 2025-11 builds that never start our folder): ours, too-old" \
+	eval 'ours_loaded chain-301 && status_is ours "" too-old'
+setup; run SteamAppId=$APPID -- "${ARGV[@]}"
+expect chain-none "no UE4SS of theirs: ours; status ours, their_ue4ss false, no chain verdict" \
+	eval 'ours_loaded chain-none && python3 -c "import json,sys; s=json.load(open(sys.argv[1])); assert (s[\"ue4ss_source\"], s[\"their_ue4ss\"], s[\"their_ue4ss_version\"], s[\"their_ue4ss_chain\"]) == (\"ours\", False, \"\", \"\"), s" "$PROFILE/astra-loader-status.json"'
+their_ue4ss_is chain.dll; rm -rf "$PROFILE/ue4ss/$CHAIN_DIR"; run SteamAppId=$APPID -- "${ARGV[@]}"
+expect chain-no-astra "theirs can carry AstraUE but our profile has no $CHAIN_DIR/AstraUE (a package from before): ours, no-astra-mods" \
+	eval 'ours_loaded chain-no-astra && status_is ours "" no-astra-mods'
+setup; mkdir -p "$GAME/ue4ss"; printf 'not a PE, but it says UE4SS_MODS_PATHS and ControllingModsTxt' > "$GAME/ue4ss/UE4SS.dll"; run SteamAppId=$APPID -- "${ARGV[@]}"
+expect chain-load-failed "theirs names both but does not load: ours, with OUR Mods only in UE4SS_MODS_PATHS; load-failed" \
+	eval 'ours_loaded chain-load-failed && status_is ours "" load-failed && logged "did not load"'
+their_ue4ss_is chain_v3.dll; chmod 000 "$GAME/ue4ss/UE4SS.dll"; run SteamAppId=$APPID -- "${ARGV[@]}"
+expect chain-unreadable "theirs cannot be read: ours, unreadable" eval 'ours_loaded chain-unreadable && status_is ours "" unreadable'
+chmod 644 "$GAME/ue4ss/UE4SS.dll"
+their_ue4ss_is chain_v3.dll; run SteamAppId=$APPID "UE4SS_MODS_PATHS=C:\\theirs\\Mods;D:\\more" -- "${ARGV[@]}"
+expect chain-env "a UE4SS_MODS_PATHS they had: kept whole, after our folder (ours wins a mod name: UE4SS's first listed folder)" \
+	eval 'theirs_loaded "$CHAIN_MODS;C:\\theirs\\Mods;D:\\more" && status_is theirs 3.0.1 chained'
+their_ue4ss_is chain_v3.dll; run SteamAppId=$APPID --
+expect chain-plain "a plain Steam start with the same UE4SS of theirs: theirs, as their own proxy would - no ReShade, no UE4SS_MODS_PATHS, no status" \
+	eval 'has done && has reshade=0 && has ue4ss=1 && their_path "ue4ss\\\\UE4SS.dll" && [ "$(seen ue4ss)" = "base=<unset>|check=<unset>|mods=<unset>|reshade_loaded=0" ] && no_status'
+
+# what UE4SS really reads: std::getenv from the shared UCRT, whose copy of the environment was made before this DllMain
+# (under Proton/Wine ucrtbase takes it when it loads; the game imports it). Setting only the process's variable never
+# reached it (the live checks of v0.3.0: no "Environment variable 'UE4SS_MODS_PATHS' present" in any UE4SS.log)
+status_is_ours() { python3 -c "import json,sys; s=json.load(open(sys.argv[1])); assert s[\"reason\"]==\"loaded\" and s[\"ue4ss_source\"]==\"ours\", s" "$PROFILE/astra-loader-status.json"; }
+crt_saw() { case "$(seen ue4ss)" in *"|crt_mods=$1") true ;; *) false ;; esac; }
+their_ue4ss_is chain_crt.dll; HOST=host_md.exe run SteamAppId=$APPID -- "${ARGV[@]}"
+expect chain-crt "chain mode in a /MD game: THEIR UE4SS's own getenv (the shared UCRT's) sees our AstraUE folder" \
+	eval 'has ue4ss=1 && their_path "ue4ss\\\\UE4SS.dll" && crt_saw "$CHAIN_MODS" && status_is theirs "" chained'
+setup; cp "$OUT/bin/crt.dll" "$PROFILE/ue4ss/UE4SS.dll"; HOST=host_md.exe run SteamAppId=$APPID -- "${ARGV[@]}"
+expect ours-crt "ours in a /MD game: our UE4SS's own getenv sees its Mods folder" \
+	eval 'has ue4ss=1 && crt_saw "${WPROFILE}/ue4ss/Mods" && status_is_ours'
 
 # a long value the game already had stays whole (ours is put back, or added to, never cut)
 LONG="C:\\$(head -c 1500 /dev/zero | tr '\0' a)"

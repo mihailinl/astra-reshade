@@ -17,9 +17,13 @@
 //       CustomGameConfigs becomes UE4SS's working directory). A ReShade of the player's own beside the exe
 //       (loader_rules::kReShadeNames, judged by its version resource) means neither is loaded: two ReShades cannot
 //       share a process, and the player's is left alone; ${profile}/astra-loader-status.json says so.
+//       CHAIN MODE: when the player has a UE4SS of their own beside the exe that can carry AstraUE (a 2025-11-24+
+//       RE-UE4SS: loader_rules::judge_chain), THEIRS is loaded instead of ours, with UE4SS_MODS_PATHS = the profile's
+//       ue4ss/AstraChainMods (AstraUE alone) before any value they had - their mods and Astra, nothing written into
+//       their folder. Any other UE4SS of theirs: ours, as above.
 // Load order and place are upstream's: from DllMain, on DLL_PROCESS_ATTACH. No hooking, no code patching.
 // It imports kernel32 only (no user32: no dialog can be shown); version.dll is loaded from System32 only to read a
-// candidate file's version resource.
+// candidate file's version resource. The player's UE4SS.dll is read through (never written) for chain mode's two names.
 #include "loader_rules.h"
 #include "../src/steam_env.h"
 #include <windows.h>
@@ -259,6 +263,35 @@ namespace
 		return vi;
 	}
 
+	/// Feeds the whole of `path` to `scan` in 1 MB reads; false when it cannot be opened or read through, or is over
+	/// loader_rules::kChainScanMaxBytes. Read-only, shared with every other reader and writer.
+	bool scan_file(const std::wstring &path, loader_rules::MarkerScan &scan)
+	{
+		const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+			OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+		if (h == INVALID_HANDLE_VALUE)
+			return false;
+		LARGE_INTEGER size{};
+		bool ok = GetFileSizeEx(h, &size) && size.QuadPart > 0 && uint64_t(size.QuadPart) <= loader_rules::kChainScanMaxBytes;
+		if (ok)
+		{
+			std::vector<char> buf(1 << 20);
+			uint64_t left = uint64_t(size.QuadPart);
+			while (ok && left > 0)
+			{
+				DWORD got = 0;
+				ok = ReadFile(h, buf.data(), DWORD(buf.size()), &got, nullptr) && got > 0;
+				if (ok)
+				{
+					scan.feed(buf.data(), got);
+					left -= got < left ? got : left;
+				}
+			}
+		}
+		CloseHandle(h);
+		return ok;
+	}
+
 	/// A variable's whole value, however long (`had` false: it is not set).
 	std::wstring env_full(const wchar_t *name, bool &had)
 	{
@@ -285,6 +318,26 @@ namespace
 	void restore_env(const wchar_t *name, const std::wstring &old, bool had)
 	{
 		SetEnvironmentVariableW(name, had ? old.c_str() : nullptr);
+	}
+
+	/// Puts `name` = `value` into the SHARED UCRT's own copy of the environment too (ucrtbase.dll's _wputenv_s, which
+	/// also sets the process's). UE4SS reads UE4SS_MODS_PATHS with std::getenv from the shared UCRT (it is built /MD),
+	/// and that copy was made before this DllMain - under Proton the builtin ucrtbase takes it when it loads, and the
+	/// game imports it - so a SetEnvironmentVariableW alone never reached UE4SS (v0.3.0's live checks: no
+	/// "Environment variable 'UE4SS_MODS_PATHS' present" in any UE4SS.log). Called right after UE4SS.dll loaded: its
+	/// CRT start-up has run (ucrtbase is initialised), and the thread that reads the variable cannot run before this
+	/// DllMain returns (the loader lock). "" when done, else what failed, in words.
+	std::string crt_setenv(const wchar_t *name, const std::wstring &value)
+	{
+		const HMODULE crt = GetModuleHandleW(L"ucrtbase.dll");
+		if (crt == nullptr)
+			return "ucrtbase.dll is not loaded: the variable is in the process's environment only";
+		using PutFn = int(__cdecl *)(const wchar_t *, const wchar_t *);
+		const auto put = reinterpret_cast<PutFn>(reinterpret_cast<void *>(GetProcAddress(crt, "_wputenv_s")));
+		if (put == nullptr)
+			return "ucrtbase.dll has no _wputenv_s: the variable is in the process's environment only";
+		const int e = put(name, value.c_str());
+		return e == 0 ? std::string() : "ucrtbase.dll's _wputenv_s failed (errno " + std::to_string(e) + ")";
 	}
 
 	bool is_absolute(const std::wstring &p)
@@ -423,7 +476,9 @@ namespace
 		st.armed_by = by_argv ? "argv" : "play-arm";
 		st.pid = GetCurrentProcessId();
 		st.exe = log.exe;
-		st.their_ue4ss = !their_ue4ss(dll_dir, ue4ss_arg, false).empty();
+		// the player's own UE4SS: the game folder's rungs (this start's --ue4ss-path is ours)
+		const std::vector<std::wstring> theirs = their_ue4ss(dll_dir, ue4ss_arg, false);
+		st.their_ue4ss = !theirs.empty();
 		const std::wstring status_path = config_rules::file_in(profile, L"astra-loader-status.json");
 		const auto finish = [&](const std::string &reason)
 		{
@@ -482,26 +537,71 @@ namespace
 		}
 		st.reshade = true;
 
-		// UE4SS: always the profile's (never a UE4SS of the player's own, nor a --ue4ss-path), its Mods/ added
+		// UE4SS. CHAIN MODE first: the player's own, when the first rung their proxy would load can carry AstraUE
+		// (loader_rules::judge_chain) - loaded with our AstraUE-only folder listed first in UE4SS_MODS_PATHS, which it
+		// reads on its own thread after this DllMain, so the variable stays set
 		const std::wstring ue4ss_dll = profile + L"ue4ss" + sep_s + L"UE4SS.dll";
-		const std::wstring mods = dir_of(ue4ss_dll) + L"Mods";
 		std::wstring old_mods;
 		bool had_mods = false;
-		set_env(L"UE4SS_MODS_PATHS", mods, old_mods, had_mods);
-		if (had_mods && !old_mods.empty())
-			SetEnvironmentVariableW(L"UE4SS_MODS_PATHS", (old_mods + L";" + mods).c_str());
+		old_mods = env_full(L"UE4SS_MODS_PATHS", had_mods);
+		std::string chain_note;
+		if (!theirs.empty())
+		{
+			const std::wstring &their_dll = theirs.front();
+			const std::wstring chain_mods = profile + L"ue4ss" + sep_s + loader_rules::kChainModsDir;
+			loader_rules::MarkerScan scan;
+			const bool readable = scan_file(their_dll, scan);
+			const VersionInfo vi = read_version(their_dll);
+			const std::wstring their_version = !vi.ok ? std::wstring() : !vi.product_version.empty() ? vi.product_version : vi.file_version;
+			st.their_ue4ss_version = loader_rules::utf8(their_version);
+			loader_rules::Chain chain = loader_rules::judge_chain(readable, scan, loader_rules::leading_major(their_version),
+				is_dir(chain_mods + sep_s + L"AstraUE"));
+			if (chain == loader_rules::Chain::Chained)
+			{
+				const std::wstring paths = loader_rules::chain_mods_paths(chain_mods, had_mods, old_mods);
+				SetEnvironmentVariableW(L"UE4SS_MODS_PATHS", paths.c_str());
+				if (LoadLibraryW(their_dll.c_str()) != nullptr)
+				{
+					const std::string crt = crt_setenv(L"UE4SS_MODS_PATHS", paths);
+					if (!crt.empty())
+						log.line(crt);
+					st.ue4ss = true;
+					st.ue4ss_source = "theirs";
+					st.their_ue4ss_chain = loader_rules::chain_name(chain);
+					log.line("armed by " + st.armed_by + ": ReShade " + loader_rules::utf8(reshade_dll) + " and the player's own UE4SS " +
+						loader_rules::utf8(their_dll) + (st.their_ue4ss_version.empty() ? "" : " " + st.their_ue4ss_version) +
+						" loaded, their mods and AstraUE (UE4SS_MODS_PATHS " + loader_rules::utf8(paths) + ")");
+					finish("loaded");
+					return;
+				}
+				chain_note = error_text(" did not load", GetLastError());
+				restore_env(L"UE4SS_MODS_PATHS", old_mods, had_mods);
+				chain = loader_rules::Chain::LoadFailed;
+			}
+			st.their_ue4ss_chain = loader_rules::chain_name(chain);
+			chain_note = "; not the player's own UE4SS " + loader_rules::utf8(their_dll) + chain_note + " (" + st.their_ue4ss_chain + ")";
+		}
+
+		// ...else ours: the profile's (never a --ue4ss-path), its Mods/ added after any value the game had
+		const std::wstring mods = dir_of(ue4ss_dll) + L"Mods";
+		const std::wstring our_paths = had_mods && !old_mods.empty() ? old_mods + L";" + mods : mods;
+		SetEnvironmentVariableW(L"UE4SS_MODS_PATHS", our_paths.c_str());
 		const HMODULE ue4ss = LoadLibraryW(ue4ss_dll.c_str());
 		if (ue4ss == nullptr)
 		{
 			st.error = error_text("UE4SS.dll did not load", GetLastError());
 			restore_env(L"UE4SS_MODS_PATHS", old_mods, had_mods);
-			log.line("armed by " + st.armed_by + ": ReShade loaded; " + st.error + " from " + loader_rules::utf8(ue4ss_dll));
+			log.line("armed by " + st.armed_by + ": ReShade loaded; " + st.error + " from " + loader_rules::utf8(ue4ss_dll) + chain_note);
 			finish("load-failed");
 			return;
 		}
+		const std::string crt = crt_setenv(L"UE4SS_MODS_PATHS", our_paths);
+		if (!crt.empty())
+			log.line(crt);
 		st.ue4ss = true;
+		st.ue4ss_source = "ours";
 		log.line("armed by " + st.armed_by + ": ReShade " + loader_rules::utf8(reshade_dll) + " and UE4SS " + loader_rules::utf8(ue4ss_dll) +
-			" loaded (UE4SS_MODS_PATHS " + loader_rules::utf8(mods) + ")" + (st.their_ue4ss ? "; the player's own UE4SS beside the exe was not" : ""));
+			" loaded (UE4SS_MODS_PATHS " + loader_rules::utf8(mods) + ")" + chain_note);
 		finish("loaded");
 	}
 }
