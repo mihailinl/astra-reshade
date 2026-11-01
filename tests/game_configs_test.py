@@ -96,10 +96,39 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as t:
     ours = os.path.join(t, "UE4SS-settings.ini")
     open(ours, "w").write(OURS)
     ue = os.path.join(t, "ue4ss")
-    os.makedirs(os.path.join(ue, "Mods"))
+
+    def stage_our_mods(root, astra=True):
+        """The staged ue4ss/Mods/ the tool copies from: AstraUE, shared/UEHelpers, and an example mod it must not copy."""
+        m = os.path.join(root, "Mods")
+        for rel, text in ((("AstraUE", "Scripts", "main.lua"), "astra"), (("AstraUE", "enabled.txt"), ""),
+                          (("shared", "UEHelpers", "UEHelpers.lua"), "helpers"), (("Keybinds", "Scripts", "main.lua"), "k"),
+                          (("mods.txt",), "Keybinds : 1\r\n")):
+            if rel[0] == "AstraUE" and not astra:
+                continue
+            os.makedirs(os.path.join(m, *rel[:-1]), exist_ok=True)
+            open(os.path.join(m, *rel), "w").write(text)
+    stage_our_mods(ue)
     r = subprocess.run([sys.executable, TOOL, zp, ours, ue], capture_output=True, text=True)
     check(r.returncode != 0 and "collides" in (r.stderr + r.stdout), "a game folder named like one of ours (Mods) stops the build")
     check(os.listdir(ue) == ["Mods"], "...and stages nothing: %s" % os.listdir(ue))
+    # a staged ue4ss/ without AstraUE in its Mods/: refused, nothing staged
+    zp_ok = os.path.join(t, "z-ok.zip")
+    with zipfile.ZipFile(zp_ok, "w") as z:
+        z.writestr("Forked Game/VTableLayout.ini", "x")
+    ue_na = os.path.join(t, "ue4ss-no-astra")
+    stage_our_mods(ue_na, astra=False)
+    r = subprocess.run([sys.executable, TOOL, zp_ok, ours, ue_na], capture_output=True, text=True)
+    check(r.returncode != 0 and "AstraUE" in (r.stderr + r.stdout) and os.listdir(ue_na) == ["Mods"],
+          "a staged ue4ss/ without Mods/AstraUE stops the build and stages nothing")
+    # an upstream game folder with a Mods/ of its own: refused (ours would replace it)
+    zp_m = os.path.join(t, "z-mods.zip")
+    with zipfile.ZipFile(zp_m, "w") as z:
+        z.writestr("Modded Game/Mods/Theirs/Scripts/main.lua", "x")
+    ue_m = os.path.join(t, "ue4ss-mods")
+    stage_our_mods(ue_m)
+    r = subprocess.run([sys.executable, TOOL, zp_m, ours, ue_m], capture_output=True, text=True)
+    check(r.returncode != 0 and "Mods/ of its own" in (r.stderr + r.stdout) and os.listdir(ue_m) == ["Mods"],
+          "an upstream game folder with its own Mods/ stops the build")
     # again without the colliding folder
     zp2 = os.path.join(t, "z2.zip")
     with zipfile.ZipFile(zp) as src, zipfile.ZipFile(zp2, "w") as dst:
@@ -119,7 +148,13 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as t:
     check(gc.parse_ini(open(os.path.join(ue, "Variants", "UE4SS-settings.ini")).read()) == gc.parse_ini(OURS),
           "...and the folder itself gets ours whole")
     f = os.path.join(ue, "Forked Game")
-    check(sorted(os.listdir(f)) == ["Readme.md", "UE4SS-settings.ini", "VTableLayout.ini"], "every file copied: %s" % os.listdir(f))
+    check(sorted(os.listdir(f)) == ["Mods", "Readme.md", "UE4SS-settings.ini", "VTableLayout.ini"], "every file copied: %s" % os.listdir(f))
+    for g in ("Empty", "Forked Game", "Layout Only", "Signed", "Variants"):
+        check(gc.astra_mods_ok(os.path.join(ue, g)), "%s/Mods: AstraUE + shared/UEHelpers + a mods.txt enabling AstraUE alone" % g)
+    check(open(os.path.join(ue, "Signed", "Mods", "AstraUE", "Scripts", "main.lua")).read() == "astra"
+          and open(os.path.join(ue, "Signed", "Mods", "shared", "UEHelpers", "UEHelpers.lua")).read() == "helpers",
+          "...copied from the staged ue4ss/Mods/")
+    check(not os.path.exists(os.path.join(ue, "Signed", "Mods", "Keybinds")), "...and no example mod of UE4SS's with them")
     check(open(os.path.join(f, "VTableLayout.ini")).read() == "[UObject]\nFoo\n", "the layout file is verbatim")
     text = open(os.path.join(f, "UE4SS-settings.ini")).read()
     m = gc.parse_ini(text)
@@ -172,6 +207,15 @@ if os.path.isfile(real) and os.path.isdir(os.path.join(staged, "Borderlands 3"))
     check(os.path.isdir(sat) and all(open(os.path.join(sat, f), "rb").read() == z.read("Satisfactory/UE4SS_Signatures/" + f)
                                     for f in os.listdir(sat)), "Satisfactory's UE4SS_Signatures, verbatim")
     check(not os.path.exists(os.path.join(staged, "UE4SS_Signatures")), "no root-level UE4SS_Signatures in the runner")
+    for pkg in ("astra-gi", "astra-gi-gta3"):
+        root = os.path.join(HERE, "build", pkg, "ue4ss")
+        if os.path.isdir(root):
+            bad = [g for g in sorted(names) if not gc.astra_mods_ok(os.path.join(root, g))]
+            check(not bad, "%s: every staged game folder (%d) holds AstraUE + shared/ + its mods.txt: missing in %s" % (pkg, len(names), bad))
+            bl3_astra = os.path.join(root, "Borderlands 3", "Mods", "AstraUE", "Scripts", "main.lua")
+            check(os.path.isfile(bl3_astra) and open(bl3_astra, "rb").read() ==
+                  open(os.path.join(HERE, "runners", "unreal", "AstraUE", "Scripts", "main.lua"), "rb").read(),
+                  "%s: a game folder's AstraUE is runners/unreal/AstraUE's" % pkg)
     print("game configs: checked the real upstream data too")
 print("game configs: %d checks, %d failed" % (checks, failed))
 sys.exit(1 if failed else 0)

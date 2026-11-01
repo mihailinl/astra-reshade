@@ -62,8 +62,9 @@ anti_cheat = "none"
 # working directory when it matches - its upstream layout files and a full UE4SS-settings.ini made from ours
 # (tools/ue4ss-game-configs.py), every upstream folder verbatim, its UE4SS_Signatures/ included: UE4SS reads those
 # from that game's working directory only, so they never reach another game (only a UE4SS_Signatures/ at the ROOT of
-# ue4ss/ would, and there must never be one here - see below). The loader passes our Mods/ as UE4SS_MODS_PATHS, so
-# AstraUE loads from either working directory. Plus AstraChainMods/AstraUE/**: AstraUE alone, the folder the loader
+# ue4ss/ would, and there must never be one here - see below). Every such game folder also carries its own Mods/
+# (AstraUE, shared/, a mods.txt enabling AstraUE alone): that folder is UE4SS's first mods folder in that game. The
+# loader also passes our Mods/ as UE4SS_MODS_PATHS. Plus AstraChainMods/AstraUE/**: AstraUE alone, the folder the loader
 # adds to a UE4SS of the player's own instead (its chain mode: loader/loader_rules.h::kChainModsDir).
 [[files]]
 from = "ue4ss/**"

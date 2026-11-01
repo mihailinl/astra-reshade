@@ -43,19 +43,21 @@ static void add(const char *key, const wchar_t *var)
 }
 
 #ifdef FAKE_CRT_GETENV
-static HANDLE g_crt_thread = nullptr;
+static bool g_apc_queued = false, g_apc_ran = false;
 static std::string g_crt_mods;
 #endif
 
 extern "C" __declspec(dllexport) const char *fake_seen()
 {
 #ifdef FAKE_CRT_GETENV
-	if (g_crt_thread != nullptr)
+	if (g_apc_queued)
 	{
-		WaitForSingleObject(g_crt_thread, 10000);
-		CloseHandle(g_crt_thread);
-		g_crt_thread = nullptr;
-		g_seen += "|crt_mods=" + g_crt_mods;
+		// early: it ran before the exe's main() (Windows); late: only now, at this alertable wait (Wine)
+		const bool early = g_apc_ran;
+		if (!early)
+			SleepEx(0, TRUE);
+		g_apc_queued = false;
+		g_seen += std::string("|apc=") + (early ? "early" : g_apc_ran ? "late" : "never") + "|crt_mods=" + g_crt_mods;
 	}
 #endif
 	return g_seen.c_str();
@@ -70,12 +72,13 @@ BOOL WINAPI DllMain(HMODULE, DWORD reason, LPVOID)
 		add("mods", L"UE4SS_MODS_PATHS");
 #ifdef FAKE_CRT_GETENV
 		// what UE4SS itself reads: std::getenv from the SHARED UCRT (this fake is built /MD, as UE4SS is), whose copy
-		// of the environment is not the process's - read on a thread, as UE4SS's setup runs after the loader returns
-		g_crt_thread = CreateThread(nullptr, 0, [](LPVOID) -> DWORD {
+		// of the environment is not the process's - on a main-thread APC, as UE4SS's DllMain queues its start-up: on
+		// Windows it runs after every DllMain, before the exe's own CRT start-up
+		g_apc_queued = QueueUserAPC([](ULONG_PTR) {
 			const char *v = std::getenv("UE4SS_MODS_PATHS");
 			g_crt_mods = v != nullptr ? v : "<unset>";
-			return 0;
-		}, nullptr, 0, nullptr);
+			g_apc_ran = true;
+		}, GetCurrentThread(), 0) != 0;
 #endif
 		g_seen += GetModuleHandleW(loader_rules::kOurReShadeFile) != nullptr ? "|reshade_loaded=1" : "|reshade_loaded=0";
 	}

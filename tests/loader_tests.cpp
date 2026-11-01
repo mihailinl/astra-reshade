@@ -176,17 +176,22 @@ static void test_chain()
 
 	const MarkerScan yes = scan_of(both_ascii, 64), env_only = only_env, none = scan_of("x", 1);
 	// RE-UE4SS has no version resource (-1): the names decide
-	CHECK(judge_chain(true, yes, -1, true) == Chain::Chained);
-	CHECK(judge_chain(true, yes, 3, true) == Chain::Chained);
-	CHECK(judge_chain(true, yes, 4, true) == Chain::Chained);
+	CHECK(judge_chain(true, "", yes, -1, true) == Chain::Chained);
+	CHECK(judge_chain(true, "", yes, 3, true) == Chain::Chained);
+	CHECK(judge_chain(true, "", yes, 4, true) == Chain::Chained);
 	// a version resource below 3 vetoes; the released 3.0.1 (no UE4SS_MODS_PATHS) and the 13 days of 2025-11 that read it
 	// without starting enabled.txt mods from it are too old
-	CHECK(judge_chain(true, yes, 2, true) == Chain::TooOld);
-	CHECK(judge_chain(true, yes, 0, true) == Chain::TooOld);
-	CHECK(judge_chain(true, none, 3, true) == Chain::TooOld);
-	CHECK(judge_chain(true, env_only, -1, true) == Chain::TooOld);
-	CHECK(judge_chain(false, yes, 3, true) == Chain::Unreadable);
-	CHECK(judge_chain(true, yes, 3, false) == Chain::NoAstraMods);
+	CHECK(judge_chain(true, "", yes, 2, true) == Chain::TooOld);
+	CHECK(judge_chain(true, "", yes, 0, true) == Chain::TooOld);
+	CHECK(judge_chain(true, "", none, 3, true) == Chain::TooOld);
+	CHECK(judge_chain(true, "", env_only, -1, true) == Chain::TooOld);
+	CHECK(judge_chain(false, "", yes, 3, true) == Chain::Unreadable);
+	CHECK(judge_chain(true, "", yes, 3, false) == Chain::NoAstraMods);
+	// our own 0.2.x UE4SS beside the exe: never chained, whatever it says
+	CHECK(judge_chain(true, kAstraLeftoverUE4SSSha256, yes, -1, true) == Chain::AstraLeftover);
+	CHECK(judge_chain(true, std::string(kAstraLeftoverUE4SSSha256).substr(1) + "0", yes, -1, true) == Chain::Chained);
+	CHECK(std::string(chain_name(Chain::AstraLeftover)) == "astra-leftover");
+	CHECK(std::string(chain_name(Chain::CrtUnreachable)) == "crt-unreachable");
 	CHECK(std::string(chain_name(Chain::None)).empty());
 	CHECK(std::string(chain_name(Chain::Chained)) == "chained");
 	CHECK(std::string(chain_name(Chain::LoadFailed)) == "load-failed");
@@ -196,6 +201,55 @@ static void test_chain()
 	CHECK(chain_mods_paths(L"O", true, L"") == L"O");
 	CHECK(chain_mods_paths(L"O", true, L"C:\\a;D:\\b") == L"O;C:\\a;D:\\b");
 	CHECK(chain_mods_paths(L"O", false, L"stale") == L"O");
+}
+
+static std::string sha_of(const std::string &m, size_t chunk)
+{
+	Sha256 h;
+	for (size_t i = 0; i < m.size(); i += chunk)
+		h.feed(m.data() + i, m.size() - i < chunk ? m.size() - i : chunk);
+	if (m.empty())
+		h.feed("", 0);
+	return h.hex();
+}
+
+static void test_sha256()
+{
+	// FIPS 180-4 / NIST vectors, at any chunk size
+	CHECK(sha_of("", 1) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+	const std::string two_blocks = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"; // 56 bytes: the padding spills
+	for (size_t chunk : {size_t(1), size_t(3), size_t(64), size_t(1000)})
+	{
+		CHECK(sha_of("abc", chunk) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+		CHECK(sha_of(two_blocks, chunk) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+	}
+	CHECK(sha_of(std::string(1000000, 'a'), 4096) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+}
+
+static std::wstring strip(const std::wstring &v, const std::wstring &prof)
+{
+	return strip_astra_mods_paths(v, prof, [](const std::wstring &) { return false; });
+}
+
+static void test_strip_mods_paths()
+{
+	// another profile's plain Mods/, recognised by its layout (the loader asks whether AstraChainMods is beside it)
+	const auto layout = [](const std::wstring &parent) { return parent == L"Y:\\x\\ue4ss"; };
+	CHECK(strip_astra_mods_paths(L"Y:\\x\\ue4ss\\Mods\\;C:\\a\\Mods", L"", layout) == L"C:\\a\\Mods");
+	CHECK(strip_astra_mods_paths(L"Mods", L"", layout) == L"Mods");
+	const std::wstring prof = L"Z:\\data\\astra\\games\\42\\ue4ss";
+	CHECK(strip(L"Z:\\data\\astra\\games\\42\\ue4ss\\AstraChainMods", prof).empty());
+	CHECK(strip(L"Z:/data/astra/games/42/ue4ss/Mods", prof).empty());
+	CHECK(strip(L"z:\\DATA\\Astra\\games\\42\\UE4SS\\Mods\\", prof).empty());
+	// theirs kept, in order, around ours
+	CHECK(strip(L"C:\\a;Z:\\data\\astra\\games\\42\\ue4ss\\Mods;D:\\b", prof) == L"C:\\a;D:\\b");
+	// another profile's chain folder (a --profile elsewhere) still goes; its plain Mods/ is not recognised as ours
+	CHECK(strip(L"Y:\\x\\ue4ss\\AstraChainMods;C:\\a", prof) == L"C:\\a");
+	CHECK(strip(L"Y:\\x\\ue4ss\\Mods", prof) == L"Y:\\x\\ue4ss\\Mods");
+	// a sibling whose name only starts like the profile's ue4ss folder is theirs
+	CHECK(strip(L"Z:\\data\\astra\\games\\42\\ue4ss-theirs\\Mods", prof) == L"Z:\\data\\astra\\games\\42\\ue4ss-theirs\\Mods");
+	CHECK(strip(L"C:\\a;;D:\\b", L"") == L"C:\\a;D:\\b");
+	CHECK(strip(L"C:\\a", L"") == L"C:\\a");
 }
 
 static void test_status_json()
@@ -235,6 +289,8 @@ int main()
 	test_restart_arm();
 	test_is_reshade();
 	test_chain();
+	test_sha256();
+	test_strip_mods_paths();
 	test_status_json();
 	std::printf("loader: %d checks, %d failed\n", g_checks, g_failed);
 	return g_failed == 0 ? 0 : 1;

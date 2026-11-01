@@ -182,13 +182,21 @@ read from their `UE4SS.dll` itself: no RE-UE4SS build has a version resource (2.
 `ControllingModsTxt` (2025-11-24, the same change that made UE4SS start mods from every folder of the variable, not
 only its own `Mods/`). The released 3.0.0/3.0.1 and every 2.x have neither, and are not chained: AstraUE could not
 load in them. A version resource, if a build ever has one, can only veto (a major below 3). Anything else - an older
-UE4SS, a file that cannot be read, a profile without `AstraChainMods/AstraUE`, theirs failing to load - loads ours
-as before (`loader/loader_rules.h::kChainModsDir` and `judge_chain` have the details). UE4SS reads the variable with
-`std::getenv` from the shared UCRT, whose copy of the environment is older than the loader (under Proton ucrtbase takes
-it when it loads): the loader also sets it there (`_wputenv_s`), right after UE4SS.dll loads. v0.3.0 set only the
+UE4SS, a file that cannot be read, a profile without `AstraChainMods/AstraUE`, theirs failing to load, OUR OWN
+UE4SS left beside the exe by a 0.2.4-0.2.11 install (its digest: `astra-leftover`), a value the shared UCRT cannot
+read back (`crt-unreachable`) - loads ours as before (`loader/loader_rules.h::kChainModsDir` and `judge_chain` have the details). UE4SS reads the variable with
+`std::getenv` from the shared UCRT, on a main-thread APC its DllMain queues (after every DllMain; on Windows before
+the exe's own CRT start-up); that copy of the environment is not the process's (under Proton ucrtbase takes it when it
+loads, before the loader): the loader also sets it there (`_wputenv_s`) and reads it back through that `getenv`
+BEFORE loading UE4SS - a value that does not come back exactly is never chained. A start that is not Astra's which
+inherited the variable (the game's own restart) has Astra's folders taken out of it, in both copies, before their
+UE4SS loads (`loader_rules::strip_astra_mods_paths`). v0.3.0 set only the
 process's variable, which UE4SS never saw (no "Environment variable 'UE4SS_MODS_PATHS' present" in any of its live
-UE4SS.logs): AstraUE loaded from our UE4SS's own `Mods/` only, and in a game whose per-game folder becomes UE4SS's
-working directory it depended on UE4SS's own fallback to that folder. A ReShade beside the exe with `astra.addon64`
+UE4SS.logs): AstraUE loaded from our UE4SS's own `Mods/` only, so it NEVER loaded in a game whose per-game folder
+(Borderlands 3, Satisfactory, Lies of P, Grounded, Psychonauts 2, ...) becomes UE4SS's working directory - that
+folder's `Mods/` is UE4SS's first mods folder. Every staged per-game folder now carries its own `Mods/` (AstraUE,
+`shared/` for its `require("UEHelpers")`, a `mods.txt` enabling AstraUE alone; `tools/ue4ss-game-configs.py`), so
+AstraUE loads there whatever reaches UE4SS's environment. A ReShade beside the exe with `astra.addon64`
 next to it is our own 0.2.x one: reason `stale-astra`, nothing loaded. ReShade's name starts with `d3d` because ReShade picks what to hook from its own file name: so named
 it hooks DirectX only (as 0.2.x's `dxgi.dll` did); as `ReShade64.dll` it also hooked OpenGL, and under Proton that hook
 recursed until the game's main thread overflowed its stack (Scarlet Skips, 2026-10-30). The name is no system DLL's,
@@ -197,9 +205,10 @@ so nothing else in the process loads it in place of System32's. A ReShade of the
 in `<profile>/astra-loader.log`; an armed launch also writes `<profile>/astra-loader-status.json`
 (`loader/loader_rules.h::status_json`: `reason` = `loaded` | `foreign-reshade` | `stale-astra` | `load-failed`, `file`, `version`,
 `error`, `reshade`, `ue4ss`, `their_ue4ss`, `ue4ss_source`, `their_ue4ss_version`, `their_ue4ss_chain`, `armed_by`,
-`unix_ms`, `pid`, `exe`). `ue4ss_source` is `"theirs"` (chain mode: "with your mods"), `"ours"` ("Astra only": their
+`unix_ms`, `pid`, `exe`; `reason`'s set is unchanged - the 0.4.1 launcher reads it as an enum). `ue4ss_source` is `"theirs"` (chain mode: "with your mods"), `"ours"` ("Astra only": their
 mods did not load) or `""` (no UE4SS loaded); with `their_ue4ss` true and `"ours"`, `their_ue4ss_chain` says why -
-`too-old`, `unreadable`, `no-astra-mods`, `load-failed` (`chained` when it was theirs, `""` when they have none).
+`too-old`, `unreadable`, `no-astra-mods`, `load-failed`, `astra-leftover`, `crt-unreachable` (`chained` when it was
+theirs, `""` when they have none).
 `their_ue4ss_version` is their UE4SS.dll's version resource, `""` for every RE-UE4SS build so far. `--disable-ue4ss` (upstream's own switch) loads
 nothing. Tested under Wine by `tools/proxytest.sh`; the package through the launcher players already have by
 `tools/oldlaunchertest.sh`.

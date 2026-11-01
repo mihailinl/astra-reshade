@@ -263,13 +263,43 @@ expect chain-plain "a plain Steam start with the same UE4SS of theirs: theirs, a
 # (under Proton/Wine ucrtbase takes it when it loads; the game imports it). Setting only the process's variable never
 # reached it (the live checks of v0.3.0: no "Environment variable 'UE4SS_MODS_PATHS' present" in any UE4SS.log)
 status_is_ours() { python3 -c "import json,sys; s=json.load(open(sys.argv[1])); assert s[\"reason\"]==\"loaded\" and s[\"ue4ss_source\"]==\"ours\", s" "$PROFILE/astra-loader-status.json"; }
-crt_saw() { case "$(seen ue4ss)" in *"|crt_mods=$1") true ;; *) false ;; esac; }
+crt_saw() { case "$(seen ue4ss)" in *"|apc="*"|crt_mods=$1") true ;; *) false ;; esac; }
 their_ue4ss_is chain_crt.dll; HOST=host_md.exe run SteamAppId=$APPID -- "${ARGV[@]}"
 expect chain-crt "chain mode in a /MD game: THEIR UE4SS's own getenv (the shared UCRT's) sees our AstraUE folder" \
 	eval 'has ue4ss=1 && their_path "ue4ss\\\\UE4SS.dll" && crt_saw "$CHAIN_MODS" && status_is theirs "" chained'
 setup; cp "$OUT/bin/crt.dll" "$PROFILE/ue4ss/UE4SS.dll"; HOST=host_md.exe run SteamAppId=$APPID -- "${ARGV[@]}"
 expect ours-crt "ours in a /MD game: our UE4SS's own getenv sees its Mods folder" \
 	eval 'has ue4ss=1 && crt_saw "${WPROFILE}/ue4ss/Mods" && status_is_ours'
+
+# our own 0.2.4-0.2.11 UE4SS left beside the exe (its digest, loader_rules.h::kAstraLeftoverUE4SSSha256): never chained.
+# The real file is the staged package's (tools/package-unreal.sh); without it the case is skipped
+LEFT_SHA=$(sed -n 's/.*kAstraLeftoverUE4SSSha256 = "\([0-9a-f]*\)";.*/\1/p' "$HERE/loader/loader_rules.h")
+LEFT_DLL="$HERE/build/astra-gi/ue4ss/UE4SS.dll"
+if [ -f "$LEFT_DLL" ] && [ "$(sha256sum "$LEFT_DLL" | cut -d' ' -f1)" = "$LEFT_SHA" ]; then
+	setup; mkdir -p "$GAME/ue4ss"; cp "$LEFT_DLL" "$GAME/ue4ss/UE4SS.dll"; run SteamAppId=$APPID -- "${ARGV[@]}"
+	expect chain-leftover "Astra's own 0.2.x UE4SS beside the exe (RE-UE4SS 3.0.1-1164, both names in it): never chained - ours, astra-leftover" \
+		eval 'ours_loaded chain-leftover && status_is ours "" astra-leftover'
+else
+	echo "proxytest: skip chain-leftover (no staged UE4SS.dll with the leftover digest: run tools/package-unreal.sh)"
+fi
+# the read-back: a value the shared UCRT's getenv cannot give back (a pre-existing UE4SS_MODS_PATHS outside the ANSI
+# code page) - theirs would not see our folder, so ours
+their_ue4ss_is chain_crt.dll; HOST=host_md.exe run SteamAppId=$APPID LANG=en_US.UTF-8 "UE4SS_MODS_PATHS=C:\\日本\\Mods" -- "${ARGV[@]}"
+expect chain-crt-unreachable "chain mode whose UE4SS_MODS_PATHS the UCRT's getenv cannot read back: ours, crt-unreachable, reason loaded" \
+	eval 'has ue4ss=1 && grep -q "^ue4ss_path=Z:.*\\\\4242\\\\ue4ss\\\\UE4SS.dll$" "$T/out.txt" && status_is ours "" crt-unreachable && logged "getenv"'
+# a start that is NOT Astra's which inherited our variable (the game's own restart): their UE4SS never sees our folders
+INHERITED="C:\\theirs\\Mods;$CHAIN_MODS;${WPROFILE}/ue4ss/Mods"
+their_ue4ss_is chain_crt.dll; HOST=host_md.exe run SteamAppId=$APPID "UE4SS_MODS_PATHS=$INHERITED" --
+expect plain-strip "a plain start that inherited Astra's UE4SS_MODS_PATHS: theirs sees only their own entry, in both copies" \
+	eval 'has reshade=0 && has ue4ss=1 && case "$(seen ue4ss)" in *"|mods=C:\\theirs\\Mods|"*) true;; *) false;; esac && crt_saw "C:\\theirs\\Mods" && no_status && logged "taken out of an inherited"'
+# ...also another Astra profile's (an armed start's -AstraConfig elsewhere), known by its layout: AstraChainMods beside Mods
+their_ue4ss_is chain_crt.dll; mkdir -p "$T/other/ue4ss/$CHAIN_DIR"
+HOST=host_md.exe run SteamAppId=$APPID "UE4SS_MODS_PATHS=Z:$T/other/ue4ss/Mods;C:\\theirs\\Mods" --
+expect plain-strip-other "...and another Astra profile's Mods/ (AstraChainMods beside it): taken out too" \
+	eval 'has ue4ss=1 && crt_saw "C:\\theirs\\Mods" && case "$(seen ue4ss)" in *"|mods=C:\\theirs\\Mods|"*) true;; *) false;; esac'
+their_ue4ss_is chain_crt.dll; HOST=host_md.exe run SteamAppId=$APPID "UE4SS_MODS_PATHS=$CHAIN_MODS" --
+expect plain-strip-all "...and when it held only ours: unset for theirs" \
+	eval 'has ue4ss=1 && case "$(seen ue4ss)" in *"|mods=<unset>|"*) true;; *) false;; esac && crt_saw "<unset>" && no_status'
 
 # a long value the game already had stays whole (ours is put back, or added to, never cut)
 LONG="C:\\$(head -c 1500 /dev/zero | tr '\0' a)"

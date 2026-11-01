@@ -319,18 +319,21 @@ namespace loader_rules
 	/// signatures included) do not.
 	///
 	/// What "can carry AstraUE" means (RE-UE4SS's UE4SSProgram.cpp, checked at 3.0.1-1164-g5e627997 and -1195-g1ceefac8):
-	///   - it reads UE4SS_MODS_PATHS at setup (std::getenv, in the UE4SSProgram constructor - after our DllMain, on its
-	///     own thread): added 2025-11-11 (bbc39625), so the RELEASED 3.0.0 / 3.0.1 (2024-02) and every 2.x do not.
-	///     getenv is the SHARED UCRT's, whose copy of the environment predates our DllMain: the loader sets the
-	///     variable there too (dwmapi_proxy.cpp's crt_setenv), in both modes;
+	///   - it reads UE4SS_MODS_PATHS at setup (std::getenv, in the UE4SSProgram constructor, run from a main-thread APC
+	///     its DllMain queues - after every DllMain, and on Windows before the exe's own CRT start-up): added 2025-11-11
+	///     (bbc39625), so the RELEASED 3.0.0 / 3.0.1 (2024-02) and every 2.x do not. getenv is the SHARED UCRT's, whose
+	///     copy of the environment is not the process's (under Proton it predates our DllMain): the loader sets the
+	///     variable there too and READS IT BACK through that getenv before loading their UE4SS (dwmapi_proxy.cpp's
+	///     crt_setenv); a value it cannot read back is not chained (CrtUnreachable);
 	///   - it STARTS enabled.txt mods from every mods folder, not only its own Mods/: 2025-11-24 (14c8a4fd, with the
 	///     ControllingModsTxt setting of 4373df38 the same day). Between the two it installed AstraUE and never started it.
 	/// No RE-UE4SS build has a version resource (2.5.2, 3.0.0, 3.0.1, 3.0.1-1164, 3.0.1-1195 checked 2026-11-01: an
 	/// RT_MANIFEST only), so "3.x" cannot be read from one; the file itself says it: both names, in ASCII or UTF-16LE,
 	/// somewhere in UE4SS.dll ("UE4SS_MODS_PATHS" is getenv's argument and in its log line, "ControllingModsTxt" the
 	/// setting's ini key). A version resource, when a build has one, can only veto: a major below 3 is never chained.
-	/// Anything else - an older UE4SS, a file that cannot be read, no AstraUE folder of ours to add - loads OURS as
-	/// before (UE4SS_MODS_PATHS = <profile>/ue4ss/Mods, a value they had kept before it).
+	/// Anything else - an older UE4SS, a file that cannot be read, no AstraUE folder of ours to add, OUR OWN UE4SS left
+	/// beside the exe by a 0.2.4-0.2.11 install (kAstraLeftoverUE4SSSha256) - loads OURS as before
+	/// (UE4SS_MODS_PATHS = <profile>/ue4ss/Mods, a value they had kept before it).
 	///
 	/// The order (UE4SSProgram::setup_mods): the folders of UE4SS_MODS_PATHS come FIRST, in their listed order, and
 	/// the UE4SS's own Mods/ LAST; a mod name found twice loads once, from the first folder that has it. So our
@@ -340,6 +343,83 @@ namespace loader_rules
 	/// (BPModLoaderMod, Keybinds, ...), and no mods.txt, so none of their mods is switched on or off by ours. AstraUE's
 	/// require("UEHelpers") resolves from THEIR Mods/shared/ (UE4SS's require path is its own Mods/ only).
 	constexpr const wchar_t *kChainModsDir = L"AstraChainMods";
+
+	/// The UE4SS.dll Astra's own 0.2.4-0.2.11 installs put beside the exe (ue4ss/UE4SS.dll; RE-UE4SS 3.0.1-1164-g5e627997,
+	/// the one our profile carries too): such a file there is ASTRA's leftover, never the player's, and is not chained.
+	constexpr const char *kAstraLeftoverUE4SSSha256 = "87b494191b7bc9bcfd938f54190c09e9aaa01dc354f6927ba661b0a18bad13ee";
+
+	/// SHA-256 (FIPS 180-4), fed in chunks of any size; hex() once at the end.
+	class Sha256
+	{
+	public:
+		void feed(const char *data, size_t n)
+		{
+			for (size_t i = 0; i < n; ++i)
+			{
+				block_[used_++] = static_cast<unsigned char>(data[i]);
+				if (used_ == 64)
+				{
+					compress();
+					used_ = 0;
+				}
+			}
+			bytes_ += n;
+		}
+		std::string hex()
+		{
+			const uint64_t bits = bytes_ * 8;
+			const char pad = char(0x80);
+			feed(&pad, 1);
+			const char zero = 0;
+			while (used_ != 56)
+				feed(&zero, 1);
+			for (int i = 7; i >= 0; --i)
+			{
+				const char b = char((bits >> (8 * i)) & 0xff);
+				feed(&b, 1);
+			}
+			static const char digits[] = "0123456789abcdef";
+			std::string out;
+			for (const uint32_t w : h_)
+				for (int i = 28; i >= 0; i -= 4)
+					out.push_back(digits[(w >> i) & 15]);
+			return out;
+		}
+
+	private:
+		static uint32_t rotr(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+		void compress()
+		{
+			static const uint32_t k[64] = {0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+				0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1,
+				0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
+				0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354,
+				0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585,
+				0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee,
+				0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+			uint32_t w[64];
+			for (int i = 0; i < 16; ++i)
+				w[i] = uint32_t(block_[4 * i]) << 24 | uint32_t(block_[4 * i + 1]) << 16 | uint32_t(block_[4 * i + 2]) << 8 | block_[4 * i + 3];
+			for (int i = 16; i < 64; ++i)
+			{
+				const uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+				const uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+				w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+			}
+			uint32_t a = h_[0], b = h_[1], c = h_[2], d = h_[3], e = h_[4], f = h_[5], g = h_[6], h = h_[7];
+			for (int i = 0; i < 64; ++i)
+			{
+				const uint32_t t1 = h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + k[i] + w[i];
+				const uint32_t t2 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+				h = g, g = f, f = e, e = d + t1, d = c, c = b, b = a, a = t1 + t2;
+			}
+			h_[0] += a, h_[1] += b, h_[2] += c, h_[3] += d, h_[4] += e, h_[5] += f, h_[6] += g, h_[7] += h;
+		}
+		uint32_t h_[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+		unsigned char block_[64] = {};
+		size_t used_ = 0;
+		uint64_t bytes_ = 0;
+	};
 
 	/// The largest UE4SS.dll read through for the two names (RE-UE4SS 3.0.1-1195's is 21 MB); a bigger one is unreadable.
 	constexpr uint64_t kChainScanMaxBytes = 256ull * 1024 * 1024;
@@ -414,6 +494,8 @@ namespace loader_rules
 		Unreadable,  // theirs could not be read through
 		NoAstraMods, // our profile has no <kChainModsDir>/AstraUE (a package from before chain mode)
 		LoadFailed,  // theirs was chainable and did not load: ours was loaded instead
+		AstraLeftover,  // the file is our own 0.2.x UE4SS (kAstraLeftoverUE4SSSha256), not the player's
+		CrtUnreachable, // the shared UCRT's getenv did not read our UE4SS_MODS_PATHS back: theirs would miss AstraUE
 	};
 
 	inline const char *chain_name(Chain c)
@@ -426,21 +508,81 @@ namespace loader_rules
 		case Chain::Unreadable: return "unreadable";
 		case Chain::NoAstraMods: return "no-astra-mods";
 		case Chain::LoadFailed: return "load-failed";
+		case Chain::AstraLeftover: return "astra-leftover";
+		case Chain::CrtUnreachable: return "crt-unreachable";
 		}
 		return "?";
 	}
 
 	/// Whether an Astra start loads the player's own UE4SS (Chained: try it) or ours (any other answer). `version_major`:
-	/// leading_major() of its version resource's ProductVersion (else FileVersion), -1 when it has none.
-	inline Chain judge_chain(bool readable, const MarkerScan &scan, int version_major, bool astra_mods_present)
+	/// leading_major() of its version resource's ProductVersion (else FileVersion), -1 when it has none. `sha256`: the
+	/// file's digest (lower-case hex). Chained is a verdict to TRY: the loader may still answer CrtUnreachable or
+	/// LoadFailed.
+	inline Chain judge_chain(bool readable, const std::string &sha256, const MarkerScan &scan, int version_major, bool astra_mods_present)
 	{
 		if (!readable)
 			return Chain::Unreadable;
+		if (sha256 == kAstraLeftoverUE4SSSha256)
+			return Chain::AstraLeftover;
 		if ((version_major >= 0 && version_major < 3) || !scan.mods_paths() || !scan.controlling())
 			return Chain::TooOld;
 		if (!astra_mods_present)
 			return Chain::NoAstraMods;
 		return Chain::Chained;
+	}
+
+	namespace detail
+	{
+		/// `p` lower-cased, '/' as '\\', no trailing separators: the form two paths are compared in.
+		inline std::wstring path_key(std::wstring p)
+		{
+			for (wchar_t &c : p)
+			{
+				if (c == L'/')
+					c = L'\\';
+				else if (c >= L'A' && c <= L'Z')
+					c = wchar_t(c - L'A' + L'a');
+			}
+			while (!p.empty() && p.back() == L'\\')
+				p.pop_back();
+			return p;
+		}
+	}
+
+	/// A UE4SS_MODS_PATHS without the folders Astra put there: every entry inside `profile_ue4ss` (the profile's ue4ss
+	/// folder; "" when there is no profile), every one whose last component is kChainModsDir, and every one whose
+	/// parent folder `is_astra_ue4ss(parent)` says is an Astra profile's ue4ss/ (the loader: it holds kChainModsDir -
+	/// the profile of a start armed with a -AstraConfig elsewhere), compared ignoring case and separator kind. For a
+	/// start that is NOT Astra's which inherited our variable from one that was (a game's own restart, a child it
+	/// starts): their UE4SS must never run AstraUE. Their own entries are kept, in order.
+	template <typename IsAstraUe4ss>
+	inline std::wstring strip_astra_mods_paths(const std::wstring &value, const std::wstring &profile_ue4ss, IsAstraUe4ss is_astra_ue4ss)
+	{
+		const std::wstring root = profile_ue4ss.empty() ? std::wstring() : detail::path_key(profile_ue4ss);
+		std::wstring chain = L"\\";
+		chain += detail::path_key(kChainModsDir);
+		std::wstring out;
+		size_t start = 0;
+		for (;;)
+		{
+			const size_t end = value.find(L';', start);
+			const std::wstring entry = value.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
+			const std::wstring key = detail::path_key(entry);
+			std::wstring parent = entry;
+			while (!parent.empty() && (parent.back() == L'\\' || parent.back() == L'/'))
+				parent.pop_back();
+			const size_t cut = parent.find_last_of(L"\\/");
+			parent = cut == std::wstring::npos ? std::wstring() : parent.substr(0, cut);
+			const bool ours = (!root.empty() && (key == root || key.compare(0, root.size() + 1, root + L"\\") == 0)) ||
+				(key.size() >= chain.size() && key.compare(key.size() - chain.size(), chain.size(), chain) == 0) ||
+				key == chain.substr(1) || (!parent.empty() && is_astra_ue4ss(parent));
+			if (!ours && !entry.empty())
+				out += (out.empty() ? L"" : L";") + entry;
+			if (end == std::wstring::npos)
+				break;
+			start = end + 1;
+		}
+		return out;
 	}
 
 	/// UE4SS_MODS_PATHS in chain mode: our AstraUE-only folder FIRST (UE4SS's first listed folder wins a mod name), a
@@ -516,7 +658,8 @@ namespace loader_rules
 	/// the player's own ReShade is beside the exe; "stale-astra": the ReShade there is our own 0.2.x one
 	/// (astra.addon64 beside it) - in both, nothing of ours is loaded. ue4ss_source "theirs": the player's own UE4SS
 	/// with their mods AND AstraUE ("with your mods"); "ours": Astra's UE4SS, their mods not loaded ("ours only" -
-	/// their_ue4ss true + their_ue4ss_chain says why: too-old, unreadable, no-astra-mods, load-failed).
+	/// their_ue4ss true + their_ue4ss_chain says why: too-old, unreadable, no-astra-mods, load-failed, astra-leftover,
+	/// crt-unreachable). `reason`'s set never grows here: the 0.4.1 launcher reads it as an enum.
 	inline std::string status_json(const Status &s)
 	{
 		std::string o = "{\"schema\":1";

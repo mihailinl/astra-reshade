@@ -19,9 +19,15 @@ A game folder's UE4SS_Signatures/ is safe to ship to every game: UE4SS reads its
 directory only (UE4SSProgram.cpp: setup_lua_scan_overrides(m_working_directory, ...), the folder setup_paths picked by
 the game's install-folder name), so it reaches that one game and no other. What would reach EVERY game is a
 UE4SS_Signatures/ at the ROOT of ue4ss/ (the working directory of every game no folder matches): this tool refuses to
-run on a ue4ss/ that has one. Our Mods/ is not copied in: the loader gives UE4SS our profile's Mods/ as
-UE4SS_MODS_PATHS (loader/dwmapi_proxy.cpp). Prints the folders it staged.
+run on a ue4ss/ that has one.
+Each game folder also gets a Mods/ of its own - AstraUE (with its enabled.txt), shared/ (UEHelpers, which AstraUE
+requires) and a mods.txt that enables AstraUE alone - copied from the staged ue4ss/Mods/: in such a game that folder
+is UE4SS's FIRST mods folder (UE4SSProgram.cpp::setup_mod_directory_path, `<working directory>/Mods`), the one
+require() reads shared/ from (LuaMod.cpp: get_mods_directory()), so AstraUE loads there without UE4SS_MODS_PATHS -
+which v0.3.0's loader never got to UE4SS (the shared UCRT's environment; loader/loader_rules.h::kChainModsDir).
+UE4SS's example mods are not copied: they stay off there, as our mods.txt has them. Prints the folders it staged.
 """
+import shutil
 import os
 import re
 import sys
@@ -29,6 +35,10 @@ import zipfile
 
 SETTINGS = "UE4SS-settings.ini"
 TAKEN_SECTIONS = ("EngineVersionOverride", "Hooks")
+# what every game folder's Mods/ must hold (copied from the staged ue4ss/Mods/), and its own mod list: AstraUE alone
+ASTRA_MODS = (("AstraUE", "Scripts", "main.lua"), ("AstraUE", "enabled.txt"), ("shared", "UEHelpers", "UEHelpers.lua"))
+# (UE4SS's example mods are not in that folder): AstraUE alone (UE4SS's example mods are not in that folder)
+MODS_TXT = "; Astra's UE4SS in this game's folder: AstraUE only.\r\nAstraUE : 1\r\n"
 TAKEN_GENERAL = (
     "SecondsToScanBeforeGivingUp",
     "MaxScanAttemptsNormal",
@@ -120,6 +130,15 @@ def merge(ours_text, theirs_text):
     return nl.join(out) + nl
 
 
+def astra_mods_ok(game_dir):
+    """A staged game folder's Mods/: AstraUE + shared/ present, its mods.txt ours, and nothing else in it."""
+    mods = os.path.join(game_dir, "Mods")
+    if not all(os.path.isfile(os.path.join(mods, *n)) for n in ASTRA_MODS) or not os.path.isfile(os.path.join(mods, "mods.txt")):
+        return False
+    with open(os.path.join(mods, "mods.txt"), encoding="utf-8", newline="") as f:
+        return f.read() == MODS_TXT and sorted(os.listdir(mods)) == ["AstraUE", "mods.txt", "shared"]
+
+
 def main(zip_path, ours_path, ue4ss_dir):
     with open(ours_path, encoding="utf-8-sig", newline="") as f:
         ours_text = f.read()
@@ -146,7 +165,13 @@ def main(zip_path, ours_path, ue4ss_dir):
                     sys.exit("upstream's %r/%s: a name the launcher refuses" % (game, "/".join(p)))
         if game.lower() in taken_names:
             sys.exit("upstream's game folder %r collides with %s/%s" % (game, ue4ss_dir, game))
+        if any(p[0].lower() == "mods" for p, _ in entries):
+            sys.exit("upstream's game folder %r has a Mods/ of its own: ours would replace it" % game)
         staged.append((game, entries))
+    our_mods = os.path.join(ue4ss_dir, "Mods")
+    for need in ASTRA_MODS:
+        if not os.path.isfile(os.path.join(our_mods, *need)):
+            sys.exit("%s has no %s: stage UE4SS and AstraUE into it first (tools/package-unreal.sh)" % (our_mods, "/".join(need)))
     # every folder judged before any is written: a refusal above leaves the staged tree as it was
     for game, entries in staged:
         out = os.path.join(ue4ss_dir, game)
@@ -162,6 +187,11 @@ def main(zip_path, ours_path, ue4ss_dir):
                 o.write(z.read(i))
         with open(os.path.join(out, SETTINGS), "w", encoding="utf-8", newline="") as o:
             o.write(merge(ours_text, theirs))
+        mods = os.path.join(out, "Mods")
+        shutil.copytree(os.path.join(our_mods, "AstraUE"), os.path.join(mods, "AstraUE"))
+        shutil.copytree(os.path.join(our_mods, "shared"), os.path.join(mods, "shared"))
+        with open(os.path.join(mods, "mods.txt"), "w", encoding="utf-8", newline="") as o:
+            o.write(MODS_TXT)
     print("ue4ss game configs: %d staged: %s" % (len(staged), ", ".join(g for g, _ in staged)))
 
 
