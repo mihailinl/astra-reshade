@@ -286,8 +286,8 @@ fi
 # a pre-existing UE4SS_MODS_PATHS entry outside the ANSI code page (and with no 8.3 name: it does not exist) - UE4SS
 # could not read it back, so ours, and the variable left as the game had it
 their_ue4ss_is chain_crt.dll; HOST=host_md.exe run SteamAppId=$APPID LC_ALL=en_US.UTF-8 "UE4SS_MODS_PATHS=C:\\日本\\Mods" -- "${ARGV[@]}"
-expect chain-path-not-ascii "chain mode with an entry UE4SS cannot read back: ours, path-not-ascii, reason loaded, their value untouched" \
-	eval 'has ue4ss=1 && grep -q "^ue4ss_path=Z:.*\\\\4242\\\\ue4ss\\\\UE4SS.dll$" "$T/out.txt" && status_is ours "" path-not-ascii && case "$(seen ue4ss)" in *"|mods=C:\\日本\\Mods|"*) true;; *) false;; esac'
+expect chain-path-not-ascii "chain mode with an entry UE4SS cannot read back: ours, path-not-ascii, reason loaded, that entry dropped for ours" \
+	eval 'has ue4ss=1 && grep -q "^ue4ss_path=Z:.*\\\\4242\\\\ue4ss\\\\UE4SS.dll$" "$T/out.txt" && status_is ours "" path-not-ascii && case "$(seen ue4ss)" in *"|mods=<unset>|"*) true;; *) false;; esac'
 # a start that is NOT Astra's which inherited our variable (the game's own restart): their UE4SS never sees our folders
 INHERITED="C:\\theirs\\Mods;$CHAIN_MODS;${WPROFILE}/ue4ss/Mods"
 their_ue4ss_is chain_crt.dll; HOST=host_md.exe run SteamAppId=$APPID "UE4SS_MODS_PATHS=$INHERITED" --
@@ -332,8 +332,13 @@ setup_cyr chain_crt.dll; HOST=host_md8.exe run SteamAppId=$APPID -- "${ARGV[@]}"
 expect chain-cyr-65001 "a Cyrillic profile, ACP 65001, chain: theirs, our folder by its own name (getenv's bytes ARE its UTF-8)" \
 	eval 'acp_is 65001 && has ue4ss=1 && their_path "ue4ss\\\\UE4SS.dll" && crt_saw "$WPROFILE/ue4ss/$CHAIN_DIR" && case "$(seen ue4ss)" in *"|crt_utf8=ok|"*) true;; *) false;; esac && status_is theirs "" chained'
 [ $ru_ok = 1 ] && { setup_cyr chain_crt.dll; HOST=host_md.exe run SteamAppId=$APPID "${RU[@]}" "UE4SS_MODS_PATHS=C:\\Моды" -- "${ARGV[@]}"
-expect chain-cyr-noshort "ACP 1251, an entry of theirs with no 8.3 name (it does not exist): ours, path-not-ascii, their value untouched" \
-	eval 'acp_is 1251 && has ue4ss=1 && in_cyr_profile && status_is ours "" path-not-ascii && case "$(seen ue4ss)" in *"|mods=C:\\Моды|"*) true;; *) false;; esac'; }
+expect chain-cyr-noshort "ACP 1251, an entry of theirs with no 8.3 name (it does not exist): ours, path-not-ascii, that entry dropped for ours" \
+	eval 'acp_is 1251 && has ue4ss=1 && in_cyr_profile && status_is ours "" path-not-ascii && case "$(seen ue4ss)" in *"|mods=<unset>|"*) true;; *) false;; esac'; }
+# ours with an inherited value UE4SS cannot decode under ACP 1251: the bad entry dropped in both copies, theirs kept -
+# our UE4SS would otherwise load no mod at all
+[ $ru_ok = 1 ] && { setup_cyr; HOST=host_md.exe run SteamAppId=$APPID "${RU[@]}" "UE4SS_MODS_PATHS=C:\\Моды;C:\\theirs\\Mods" -- "${ARGV[@]}"
+expect ours-undecodable "ours, ACP 1251, an inherited UE4SS_MODS_PATHS with an entry UE4SS cannot decode: dropped in both copies, the rest kept" \
+	eval 'acp_is 1251 && has ue4ss=1 && in_cyr_profile && status_is_ours && crt_saw "C:\\theirs\\Mods" && case "$(seen ue4ss)" in *"|mods=C:\\theirs\\Mods|"*"|crt_utf8=ok|"*) true;; *) false;; esac && LC_ALL=C grep -aq "could not decode" "$PROFILE/astra-loader.log"'; }
 PROFILE=${SAVED[0]}; WPROFILE=${SAVED[1]}; ARGV=("${SAVED_ARGV[@]}")
 
 # a long value the game already had stays whole (ours is put back, or added to, never cut)

@@ -720,7 +720,29 @@ namespace
 
 		// ...else ours: the profile's (never a --ue4ss-path), with UE4SS_MODS_PATHS NEVER set - our root Mods/ and every
 		// per-game folder's Mods/ carry AstraUE, and a path UE4SS cannot decode (a non-ASCII profile under ACP 1251)
-		// would make it load no mod at all (loader_rules::ue4ss_reads_back)
+		// would make it load no mod at all (loader_rules::ue4ss_reads_back) - which is also why a value the game
+		// already had (the player's, or one inherited) loses every entry UE4SS could not decode, in both copies (an
+		// entry with an 8.3 name that decodes is kept by that name)
+		if (had_mods)
+		{
+			std::wstring kept;
+			std::string dropped;
+			for (const std::wstring &e : loader_rules::split_mods_paths(old_mods))
+			{
+				const std::wstring r = readable_entry(e);
+				if (r.empty())
+					dropped += (dropped.empty() ? "" : ", ") + loader_rules::utf8(e);
+				else
+					kept += (kept.empty() ? L"" : L";") + r;
+			}
+			if (kept != old_mods)
+			{
+				SetEnvironmentVariableW(L"UE4SS_MODS_PATHS", kept.empty() ? nullptr : kept.c_str());
+				const std::string crt = crt_setenv(L"UE4SS_MODS_PATHS", kept);
+				chain_note += "; UE4SS_MODS_PATHS had entries UE4SS could not decode (it would load no mod): " +
+					(dropped.empty() ? std::string("kept by their 8.3 names") : "dropped " + dropped) + (crt.empty() ? "" : " (" + crt + ")");
+			}
+		}
 		const HMODULE ue4ss = LoadLibraryW(ue4ss_dll.c_str());
 		if (ue4ss == nullptr)
 		{

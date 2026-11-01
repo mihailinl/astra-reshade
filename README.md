@@ -191,7 +191,8 @@ bytes: `astra-build`), a path UE4SS could not read back (`path-not-ascii`), a va
 **Non-ASCII paths.** UE4SS decodes the variable's bytes as UTF-8, but `getenv` hands it bytes in the ANSI code page:
 under ACP 1251 a Cyrillic Windows user name (the profile is under APPDATA: `C:\Users\Миша\...`) THROWS in UE4SS's
 setup, and it then loads NO mod at all. v0.3.0 set the variable on every Astra start, so on native Windows with such a
-user name it most likely loaded nothing. So ours never sets it, and chain mode sets it only when every entry reads
+user name it most likely loaded nothing. So ours never sets it - and drops from a value the game already had (the player's, or one inherited) every entry
+UE4SS could not decode, in both copies - and chain mode sets it only when every entry reads
 back as UE4SS needs (`loader_rules::ue4ss_reads_back`: ASCII, or anything under ACP 65001), trying an entry's 8.3
 short name (`GetShortPathNameW`) when it is not; else ours, `path-not-ascii`. UE4SS reads the variable with
 `std::getenv` from the shared UCRT, on a main-thread APC its DllMain queues (after every DllMain; on Windows before
