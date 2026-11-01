@@ -1,5 +1,5 @@
-; Astra's UE4SS: only what Astra needs. UE4SS's own example mods that change the game (its console and cheat
-; manager enablers, the blueprint mod loader) are off - the game stays as it was, plus Astra.
+; Astra's UE4SS: only what Astra needs. UE4SS's own example mods (its console and cheat manager enablers, the
+; blueprint mod loader, its keybinds) are off - the game stays as it was, plus Astra.
 CheatManagerEnablerMod : 0
 ConsoleCommandsMod : 0
 ConsoleEnablerMod : 0
@@ -9,5 +9,5 @@ BPML_GenericFunctions : 0
 BPModLoaderMod : 0
 AstraUE : 1
 
-; Built-in keybinds, do not move up!
-Keybinds : 1
+; UE4SS's built-in keybinds are off too: Ctrl+J dumps every object, Ctrl+H writes an SDK into the game's folder.
+Keybinds : 0

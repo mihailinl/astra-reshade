@@ -321,46 +321,106 @@ namespace
 		SetEnvironmentVariableW(name, had ? old.c_str() : nullptr);
 	}
 
-	/// Puts `name` = `value` ("" removes it) into the SHARED UCRT's own copy of the environment too (ucrtbase.dll's
-	/// _wputenv_s, which also sets the process's), then READS IT BACK through that UCRT's getenv - what UE4SS reads
-	/// UE4SS_MODS_PATHS with (it is built /MD). That copy is not the process's environment: under Proton the builtin
-	/// ucrtbase takes it when it loads, before this DllMain, so SetEnvironmentVariableW alone never reached UE4SS
-	/// (v0.3.0's live checks: no "Environment variable 'UE4SS_MODS_PATHS' present" in any UE4SS.log); on Windows
-	/// UE4SS reads it from a main-thread APC its DllMain queues, which runs after every DllMain but BEFORE the exe's
-	/// own CRT start-up fills the environment. So this runs before UE4SS.dll is loaded, and the read-back - narrow,
-	/// in the ANSI code page, as getenv answers - is the only proof it will see the value. ucrtbase is loaded from
-	/// System32 when the game has not loaded one (UE4SS.dll would load it anyway). "" when the value reads back
-	/// exactly, else what failed, in words.
-	std::string crt_setenv(const wchar_t *name, const std::wstring &value)
+	/// `w` in the ANSI code page, as getenv hands it out; false when it cannot be held there (a character with no
+	/// mapping, or a lone surrogate under ACP 65001). Under ACP 65001 WideCharToMultiByte REFUSES a non-null
+	/// lpUsedDefaultChar (ERROR_INVALID_PARAMETER), so there invalid input is caught by WC_ERR_INVALID_CHARS instead.
+	bool acp_bytes(const std::wstring &w, std::string &out)
+	{
+		out.clear();
+		if (w.empty())
+			return true;
+		const bool utf8_acp = GetACP() == CP_UTF8;
+		const UINT cp = utf8_acp ? CP_UTF8 : CP_ACP;
+		const DWORD flags = utf8_acp ? WC_ERR_INVALID_CHARS : 0;
+		const int n = WideCharToMultiByte(cp, flags, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
+		if (n <= 0)
+			return false;
+		out.assign(size_t(n), '\0');
+		BOOL lossy = FALSE;
+		if (WideCharToMultiByte(cp, flags, w.data(), int(w.size()), &out[0], n, nullptr, utf8_acp ? nullptr : &lossy) != n || lossy)
+			return false;
+		return true;
+	}
+
+	/// ucrtbase.dll's _wputenv_s and getenv: the SHARED UCRT's own copy of the environment, which UE4SS (built /MD)
+	/// reads UE4SS_MODS_PATHS from. ucrtbase is loaded from System32 when the game has not loaded one (UE4SS.dll would
+	/// load it anyway). False, with `why`, when it cannot be had.
+	struct Crt
+	{
+		int(__cdecl *put)(const wchar_t *, const wchar_t *) = nullptr;
+		char *(__cdecl *get)(const char *) = nullptr;
+	};
+	bool shared_crt(Crt &c, std::string &why)
 	{
 		HMODULE crt = GetModuleHandleW(L"ucrtbase.dll");
 		if (crt == nullptr)
 			crt = LoadLibraryW((system_dir() + L"\\ucrtbase.dll").c_str());
 		if (crt == nullptr)
-			return error_text("ucrtbase.dll did not load", GetLastError());
-		using PutFn = int(__cdecl *)(const wchar_t *, const wchar_t *);
-		using GetFn = char *(__cdecl *)(const char *);
-		const auto put = reinterpret_cast<PutFn>(reinterpret_cast<void *>(GetProcAddress(crt, "_wputenv_s")));
-		const auto get = reinterpret_cast<GetFn>(reinterpret_cast<void *>(GetProcAddress(crt, "getenv")));
-		if (put == nullptr || get == nullptr)
-			return "ucrtbase.dll has no _wputenv_s or getenv";
-		const int e = put(name, value.c_str());
+		{
+			why = error_text("ucrtbase.dll did not load", GetLastError());
+			return false;
+		}
+		c.put = reinterpret_cast<int(__cdecl *)(const wchar_t *, const wchar_t *)>(reinterpret_cast<void *>(GetProcAddress(crt, "_wputenv_s")));
+		c.get = reinterpret_cast<char *(__cdecl *)(const char *)>(reinterpret_cast<void *>(GetProcAddress(crt, "getenv")));
+		if (c.put == nullptr || c.get == nullptr)
+		{
+			why = "ucrtbase.dll has no _wputenv_s or getenv";
+			return false;
+		}
+		return true;
+	}
+
+	/// Puts `name` = `value` ("" removes it) into the shared UCRT's copy of the environment (_wputenv_s also sets the
+	/// process's), then READS IT BACK through that UCRT's getenv. That copy is not the process's environment: under
+	/// Proton the builtin ucrtbase takes it when it loads, before this DllMain, so SetEnvironmentVariableW alone never
+	/// reached UE4SS (v0.3.0's live checks: no "Environment variable 'UE4SS_MODS_PATHS' present" in any UE4SS.log); on
+	/// Windows UE4SS reads it from a main-thread APC its DllMain queues, which runs after every DllMain but BEFORE the
+	/// exe's own CRT start-up fills the environment. So this runs before UE4SS.dll is loaded, and the read-back - the
+	/// narrow bytes getenv answers, which UE4SS then decodes as UTF-8 (loader_rules::ue4ss_reads_back) - is the only
+	/// proof UE4SS will get the value. "" when it reads back as UE4SS needs it, else what failed, in words.
+	std::string crt_setenv(const wchar_t *name, const std::wstring &value)
+	{
+		Crt c;
+		std::string why;
+		if (!shared_crt(c, why))
+			return why;
+		const int e = c.put(name, value.c_str());
 		if (e != 0)
 			return "ucrtbase.dll's _wputenv_s failed (errno " + std::to_string(e) + ")";
-		const std::string narrow_name = loader_rules::utf8(name); // an ASCII name
+		const char *got = c.get(loader_rules::utf8(name).c_str()); // an ASCII name
+		if (value.empty())
+			return got == nullptr ? std::string() : "ucrtbase.dll's getenv still has a value";
 		std::string want;
-		if (!value.empty())
-		{
-			const int n = WideCharToMultiByte(CP_ACP, 0, value.data(), int(value.size()), nullptr, 0, nullptr, nullptr);
-			BOOL lossy = FALSE;
-			want.assign(size_t(n > 0 ? n : 0), '\0');
-			if (n <= 0 || WideCharToMultiByte(CP_ACP, 0, value.data(), int(value.size()), &want[0], n, nullptr, &lossy) != n || lossy)
-				return "the value has characters the ANSI code page cannot hold: getenv cannot give it back";
-		}
-		const char *got = get(narrow_name.c_str());
-		if (value.empty() ? got == nullptr : (got != nullptr && want == got))
-			return std::string();
-		return std::string("ucrtbase.dll's getenv reads it back as ") + (got == nullptr ? "unset" : "another value");
+		if (!acp_bytes(value, want))
+			return "the value has characters the ANSI code page cannot hold: getenv cannot give it back";
+		if (got == nullptr || want != got)
+			return std::string("ucrtbase.dll's getenv reads it back as ") + (got == nullptr ? "unset" : "another value");
+		return loader_rules::ue4ss_reads_back(want, value) ? std::string() : "getenv's bytes are not the value's UTF-8, which UE4SS decodes them as";
+	}
+
+	/// Puts a variable back in both copies, as it was (`had` false: removed). No read-back: nothing of ours reads it.
+	void restore_env_everywhere(const wchar_t *name, const std::wstring &old, bool had)
+	{
+		SetEnvironmentVariableW(name, had ? old.c_str() : nullptr);
+		Crt c;
+		std::string why;
+		if (shared_crt(c, why))
+			c.put(name, had ? old.c_str() : L"");
+	}
+
+	/// `entry` as UE4SS can read it back from getenv (loader_rules::ue4ss_reads_back): itself, else its 8.3 short
+	/// name (GetShortPathNameW: the folder must exist, and the volume must make 8.3 names). "" when neither is.
+	std::wstring readable_entry(const std::wstring &entry)
+	{
+		std::string narrow;
+		if (acp_bytes(entry, narrow) && loader_rules::ue4ss_reads_back(narrow, entry))
+			return entry;
+		wchar_t buf[2048];
+		const DWORD n = GetShortPathNameW(entry.c_str(), buf, 2048);
+		if (n == 0 || n >= 2048)
+			return std::wstring();
+		const std::wstring shortened(buf, n);
+		return acp_bytes(shortened, narrow) && loader_rules::ue4ss_reads_back(narrow, shortened) ? shortened : std::wstring();
 	}
 
 	bool is_absolute(const std::wstring &p)
@@ -579,7 +639,8 @@ namespace
 		// UE4SS. CHAIN MODE first: the player's own, when the first rung their proxy would load can carry AstraUE
 		// (loader_rules::judge_chain) - loaded with our AstraUE-only folder listed first in UE4SS_MODS_PATHS, which it
 		// reads from a main-thread APC its DllMain queues (run after every DllMain, this one included), through the
-		// shared UCRT (crt_setenv: set there and read back first), so the variable stays set
+		// shared UCRT (crt_setenv: set there and read back first), so the variable stays set. Their old value is kept,
+		// an entry UE4SS could not decode replaced by its 8.3 name
 		const std::wstring ue4ss_dll = profile + L"ue4ss" + sep_s + L"UE4SS.dll";
 		std::wstring old_mods;
 		bool had_mods = false;
@@ -600,10 +661,36 @@ namespace
 				is_dir(chain_mods + sep_s + L"AstraUE"));
 			if (chain == loader_rules::Chain::Chained)
 			{
-				const std::wstring paths = loader_rules::chain_mods_paths(chain_mods, had_mods, old_mods);
-				SetEnvironmentVariableW(L"UE4SS_MODS_PATHS", paths.c_str());
-				const std::string crt = crt_setenv(L"UE4SS_MODS_PATHS", paths);
-				if (!crt.empty())
+				// every entry as UE4SS can read it back (a non-ASCII path under ACP 1251 makes it load NO mod), else ours
+				std::wstring paths;
+				std::wstring unreadable;
+				std::vector<std::wstring> entries{chain_mods};
+				if (had_mods)
+					for (const std::wstring &e : loader_rules::split_mods_paths(old_mods))
+						entries.push_back(e);
+				for (const std::wstring &e : entries)
+				{
+					const std::wstring r = readable_entry(e);
+					if (r.empty())
+					{
+						unreadable = e;
+						break;
+					}
+					paths += (paths.empty() ? L"" : L";") + r;
+				}
+				std::string crt;
+				if (unreadable.empty())
+				{
+					SetEnvironmentVariableW(L"UE4SS_MODS_PATHS", paths.c_str());
+					crt = crt_setenv(L"UE4SS_MODS_PATHS", paths);
+				}
+				if (!unreadable.empty())
+				{
+					// nothing was set: the variable is still the game's
+					chain_note = ": UE4SS could not read " + loader_rules::utf8(unreadable) + " back from UE4SS_MODS_PATHS (not ASCII, no 8.3 name)";
+					chain = loader_rules::Chain::PathNotAscii;
+				}
+				else if (!crt.empty())
 				{
 					chain_note = ": " + crt;
 					chain = loader_rules::Chain::CrtUnreachable;
@@ -624,24 +711,20 @@ namespace
 					chain_note = error_text(" did not load", GetLastError());
 					chain = loader_rules::Chain::LoadFailed;
 				}
-				restore_env(L"UE4SS_MODS_PATHS", old_mods, had_mods); // ours sets its own value, in both copies
+				if (chain != loader_rules::Chain::PathNotAscii)
+					restore_env_everywhere(L"UE4SS_MODS_PATHS", old_mods, had_mods); // ours leaves it as the game had it
 			}
 			st.their_ue4ss_chain = loader_rules::chain_name(chain);
 			chain_note = "; not the player's own UE4SS " + loader_rules::utf8(their_dll) + chain_note + " (" + st.their_ue4ss_chain + ")";
 		}
 
-		// ...else ours: the profile's (never a --ue4ss-path), its Mods/ added after any value the game had
-		const std::wstring mods = dir_of(ue4ss_dll) + L"Mods";
-		const std::wstring our_paths = had_mods && !old_mods.empty() ? old_mods + L";" + mods : mods;
-		SetEnvironmentVariableW(L"UE4SS_MODS_PATHS", our_paths.c_str());
-		const std::string our_crt = crt_setenv(L"UE4SS_MODS_PATHS", our_paths);
-		if (!our_crt.empty())
-			chain_note += "; UE4SS_MODS_PATHS not in the shared UCRT (" + our_crt + "): AstraUE loads from its own Mods/ only";
+		// ...else ours: the profile's (never a --ue4ss-path), with UE4SS_MODS_PATHS NEVER set - our root Mods/ and every
+		// per-game folder's Mods/ carry AstraUE, and a path UE4SS cannot decode (a non-ASCII profile under ACP 1251)
+		// would make it load no mod at all (loader_rules::ue4ss_reads_back)
 		const HMODULE ue4ss = LoadLibraryW(ue4ss_dll.c_str());
 		if (ue4ss == nullptr)
 		{
 			st.error = error_text("UE4SS.dll did not load", GetLastError());
-			restore_env(L"UE4SS_MODS_PATHS", old_mods, had_mods);
 			log.line("armed by " + st.armed_by + ": ReShade loaded; " + st.error + " from " + loader_rules::utf8(ue4ss_dll) + chain_note);
 			finish("load-failed");
 			return;
@@ -649,7 +732,7 @@ namespace
 		st.ue4ss = true;
 		st.ue4ss_source = "ours";
 		log.line("armed by " + st.armed_by + ": ReShade " + loader_rules::utf8(reshade_dll) + " and UE4SS " + loader_rules::utf8(ue4ss_dll) +
-			" loaded (UE4SS_MODS_PATHS " + loader_rules::utf8(mods) + ")" + chain_note);
+			" loaded" + chain_note);
 		finish("loaded");
 	}
 }

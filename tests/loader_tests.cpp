@@ -4,6 +4,7 @@
 #include "../loader/loader_rules.h"
 #include <cstdio>
 #include <string>
+#include <vector>
 
 static int g_failed = 0, g_checks = 0;
 #define CHECK(x)                                                                                                       \
@@ -188,9 +189,9 @@ static void test_chain()
 	CHECK(judge_chain(false, "", yes, 3, true) == Chain::Unreadable);
 	CHECK(judge_chain(true, "", yes, 3, false) == Chain::NoAstraMods);
 	// our own 0.2.x UE4SS beside the exe: never chained, whatever it says
-	CHECK(judge_chain(true, kAstraLeftoverUE4SSSha256, yes, -1, true) == Chain::AstraLeftover);
-	CHECK(judge_chain(true, std::string(kAstraLeftoverUE4SSSha256).substr(1) + "0", yes, -1, true) == Chain::Chained);
-	CHECK(std::string(chain_name(Chain::AstraLeftover)) == "astra-leftover");
+	CHECK(judge_chain(true, kAstraBuildUE4SSSha256, yes, -1, true) == Chain::AstraBuild);
+	CHECK(judge_chain(true, std::string(kAstraBuildUE4SSSha256).substr(1) + "0", yes, -1, true) == Chain::Chained);
+	CHECK(std::string(chain_name(Chain::AstraBuild)) == "astra-build");
 	CHECK(std::string(chain_name(Chain::CrtUnreachable)) == "crt-unreachable");
 	CHECK(std::string(chain_name(Chain::None)).empty());
 	CHECK(std::string(chain_name(Chain::Chained)) == "chained");
@@ -252,6 +253,24 @@ static void test_strip_mods_paths()
 	CHECK(strip(L"C:\\a", L"") == L"C:\\a");
 }
 
+static void test_reads_back()
+{
+	// ASCII: the same bytes in any code page
+	CHECK(ue4ss_reads_back("C:\\Users\\misha\\Mods", L"C:\\Users\\misha\\Mods"));
+	// a Cyrillic user name under ACP 1251 (what getenv hands UE4SS): not UTF-8 - UE4SS's to_wstring throws
+	CHECK(!ue4ss_reads_back("C:\\Users\\\xCC\xE8\xF8\xE0", L"C:\\Users\\\u041c\u0438\u0448\u0430"));
+	// ...the same under ACP 65001: the bytes ARE its UTF-8
+	CHECK(ue4ss_reads_back("C:\\Users\\\xD0\x9C\xD0\xB8\xD1\x88\xD0\xB0", L"C:\\Users\\\u041c\u0438\u0448\u0430"));
+	// a best-fit or '?' conversion, an empty value, a lone surrogate: never
+	CHECK(!ue4ss_reads_back("C:\\??", L"C:\\\u65e5\u672c"));
+	CHECK(!ue4ss_reads_back("", L""));
+	CHECK(!ue4ss_reads_back("\xEF\xBF\xBD", std::wstring(1, wchar_t(0xDC00))));
+	CHECK(split_mods_paths(L"a;;b;") == std::vector<std::wstring>({L"a", L"b"}));
+	CHECK(split_mods_paths(L"").empty());
+	CHECK(std::string(chain_name(Chain::PathNotAscii)) == "path-not-ascii");
+	CHECK(std::string(chain_name(Chain::AstraBuild)) == "astra-build");
+}
+
 static void test_status_json()
 {
 	CHECK(json_string("a\"b\\c\n\x01") == "\"a\\\"b\\\\c\\u000a\\u0001\"");
@@ -290,6 +309,7 @@ int main()
 	test_is_reshade();
 	test_chain();
 	test_sha256();
+	test_reads_back();
 	test_strip_mods_paths();
 	test_status_json();
 	std::printf("loader: %d checks, %d failed\n", g_checks, g_failed);

@@ -134,7 +134,7 @@ are listed at the top of the effect.
 (`astra-game-launcher`, driven by the Astra daemon's Games section) installs into any Unreal game the user picks:
 
 - into the launcher's **profile** for that game: UE4SS whole (`ue4ss/`, with `AstraUE` in its `Mods/` and our
-  `mods.txt`, `AstraUE` again ALONE in `ue4ss/AstraChainMods/` for a UE4SS of the player's own (chain mode, below),
+  `mods.txt` - AstraUE the one mod on, UE4SS's example mods and its Keybinds off - `AstraUE` again ALONE in `ue4ss/AstraChainMods/` for a UE4SS of the player's own (chain mode, below),
   and UE4SS's own per-game folders from upstream's `zCustomGameConfigs` - the vtable/member layouts of
   games whose engine was changed, Borderlands 3 among them - each with a full `UE4SS-settings.ini` made from ours by
   `tools/ue4ss-game-configs.py`; all of them, verbatim, a folder's `UE4SS_Signatures` included - UE4SS reads those
@@ -160,8 +160,9 @@ that second start is the one the file arms. Any other launch - a plain Steam Pla
 nothing of ours. It never shows a dialog and never ends the game (UE4SS's own proxy showed "Failed to load UE4SS.dll"
 and exited on every plain launch of a game with 0.2.1 installed). When armed it loads `<profile>/reshade/d3d_ReShade64.dll`
 first, with `RESHADE_BASE_PATH_OVERRIDE=<profile>/reshade` and `RESHADE_DISABLE_LOADING_CHECK` set for ReShade's
-DllMain (and unset again after it), then UE4SS - `<profile>/ue4ss/UE4SS.dll` (never a `--ue4ss-path`) with
-`UE4SS_MODS_PATHS=<its folder>/Mods` (after any value the game had), or the player's own (chain mode, below). A start armed by `-AstraConfig` that finds a fresh `play-arm.json` rewrites it as a restart-only arm
+DllMain (and unset again after it), then UE4SS - `<profile>/ue4ss/UE4SS.dll` (never a `--ue4ss-path`), with `UE4SS_MODS_PATHS` NEVER set (left as the
+game had it: our root `Mods/` and every per-game folder's `Mods/` carry AstraUE themselves), or the player's own (chain
+mode, below). A start armed by `-AstraConfig` that finds a fresh `play-arm.json` rewrites it as a restart-only arm
 (`"restart_window_ms"`, 45 s, `loader_rules.h::kRestartWindowMs`) for the game's own restart without our arguments;
 `--ue4ss-path` alone never arms (a player's own UE4SS may use it). On a start that is NOT Astra's, a UE4SS of the
 player's own in the game folder (their `--ue4ss-path`, `override.txt`, `ue4ss/UE4SS.dll`, `UE4SS.dll` - upstream's
@@ -183,16 +184,24 @@ read from their `UE4SS.dll` itself: no RE-UE4SS build has a version resource (2.
 only its own `Mods/`). The released 3.0.0/3.0.1 and every 2.x have neither, and are not chained: AstraUE could not
 load in them. A version resource, if a build ever has one, can only veto (a major below 3). Anything else - an older
 UE4SS, a file that cannot be read, a profile without `AstraChainMods/AstraUE`, theirs failing to load, OUR OWN
-UE4SS left beside the exe by a 0.2.4-0.2.11 install (its digest: `astra-leftover`), a value the shared UCRT cannot
-read back (`crt-unreachable`) - loads ours as before (`loader/loader_rules.h::kChainModsDir` and `judge_chain` have the details). UE4SS reads the variable with
+UE4SS build we ship beside the exe (its digest - a 0.2.4-0.2.11 leftover, or a player's own upstream 1164, the same
+bytes: `astra-build`), a path UE4SS could not read back (`path-not-ascii`), a value the shared UCRT does not give back
+(`crt-unreachable`) - loads ours (`loader/loader_rules.h::kChainModsDir` and `judge_chain` have the details).
+
+**Non-ASCII paths.** UE4SS decodes the variable's bytes as UTF-8, but `getenv` hands it bytes in the ANSI code page:
+under ACP 1251 a Cyrillic Windows user name (the profile is under APPDATA: `C:\Users\Миша\...`) THROWS in UE4SS's
+setup, and it then loads NO mod at all. v0.3.0 set the variable on every Astra start, so on native Windows with such a
+user name it most likely loaded nothing. So ours never sets it, and chain mode sets it only when every entry reads
+back as UE4SS needs (`loader_rules::ue4ss_reads_back`: ASCII, or anything under ACP 65001), trying an entry's 8.3
+short name (`GetShortPathNameW`) when it is not; else ours, `path-not-ascii`. UE4SS reads the variable with
 `std::getenv` from the shared UCRT, on a main-thread APC its DllMain queues (after every DllMain; on Windows before
 the exe's own CRT start-up); that copy of the environment is not the process's (under Proton ucrtbase takes it when it
 loads, before the loader): the loader also sets it there (`_wputenv_s`) and reads it back through that `getenv`
-BEFORE loading UE4SS - a value that does not come back exactly is never chained. A start that is not Astra's which
+BEFORE loading UE4SS - a value that does not come back exactly is never chained (`crt-unreachable`). A start that is not Astra's which
 inherited the variable (the game's own restart) has Astra's folders taken out of it, in both copies, before their
-UE4SS loads (`loader_rules::strip_astra_mods_paths`). v0.3.0 set only the
-process's variable, which UE4SS never saw (no "Environment variable 'UE4SS_MODS_PATHS' present" in any of its live
-UE4SS.logs): AstraUE loaded from our UE4SS's own `Mods/` only, so it NEVER loaded in a game whose per-game folder
+UE4SS loads (`loader_rules::strip_astra_mods_paths`). Under Proton, v0.3.0's variable never reached UE4SS (no
+"Environment variable 'UE4SS_MODS_PATHS' present" in any of its live UE4SS.logs): AstraUE loaded from our UE4SS's
+own `Mods/` only, so it NEVER loaded in a game whose per-game folder
 (Borderlands 3, Satisfactory, Lies of P, Grounded, Psychonauts 2, ...) becomes UE4SS's working directory - that
 folder's `Mods/` is UE4SS's first mods folder. Every staged per-game folder now carries its own `Mods/` (AstraUE,
 `shared/` for its `require("UEHelpers")`, a `mods.txt` enabling AstraUE alone; `tools/ue4ss-game-configs.py`), so
@@ -207,7 +216,7 @@ in `<profile>/astra-loader.log`; an armed launch also writes `<profile>/astra-lo
 `error`, `reshade`, `ue4ss`, `their_ue4ss`, `ue4ss_source`, `their_ue4ss_version`, `their_ue4ss_chain`, `armed_by`,
 `unix_ms`, `pid`, `exe`; `reason`'s set is unchanged - the 0.4.1 launcher reads it as an enum). `ue4ss_source` is `"theirs"` (chain mode: "with your mods"), `"ours"` ("Astra only": their
 mods did not load) or `""` (no UE4SS loaded); with `their_ue4ss` true and `"ours"`, `their_ue4ss_chain` says why -
-`too-old`, `unreadable`, `no-astra-mods`, `load-failed`, `astra-leftover`, `crt-unreachable` (`chained` when it was
+`too-old`, `unreadable`, `no-astra-mods`, `load-failed`, `astra-build`, `path-not-ascii`, `crt-unreachable` (`chained` when it was
 theirs, `""` when they have none).
 `their_ue4ss_version` is their UE4SS.dll's version resource, `""` for every RE-UE4SS build so far. `--disable-ue4ss` (upstream's own switch) loads
 nothing. Tested under Wine by `tools/proxytest.sh`; the package through the launcher players already have by

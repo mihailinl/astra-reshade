@@ -46,6 +46,7 @@ int main()
 	// set or not, whatever its length (a value longer than the buffer still answers its size, never 0)
 	std::printf("after_base_override=%d\n", GetEnvironmentVariableW(L"RESHADE_BASE_PATH_OVERRIDE", nullptr, 0) != 0 ? 1 : 0);
 	std::printf("after_loading_check=%d\n", GetEnvironmentVariableW(L"RESHADE_DISABLE_LOADING_CHECK", nullptr, 0) != 0 ? 1 : 0);
+	std::printf("acp=%u\n", GetACP());
 	std::printf("done\n");
 	std::fflush(stdout);
 	return 0;

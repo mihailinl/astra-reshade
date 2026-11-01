@@ -51,6 +51,7 @@ LINK=(/link /libpath:"$X/crt/lib/x86_64" /libpath:"$X/sdk/lib/um/x86_64" /libpat
 	"${CL[@]}" /LD /DFAKE_CHAIN "$HERE/tests/proxy/fake_module.cpp" v3.res /Fe"chain_v3.dll" "${LINK[@]}" >/dev/null &&
 	"${CL[@]}" /LD /DFAKE_CHAIN "$HERE/tests/proxy/fake_module.cpp" v2.res /Fe"chain_v2.dll" "${LINK[@]}" >/dev/null &&
 	"${CL_MD[@]}" "$HERE/tests/proxy/host.cpp" /Fe"host_md.exe" "${LINK[@]}" >/dev/null &&
+	"${CL_MD[@]}" "$HERE/tests/proxy/host.cpp" /Fe"host_md8.exe" "${LINK[@]}" /manifest:embed /manifestinput:"$HERE/tests/proxy/utf8.manifest" >/dev/null &&
 	"${CL_MD[@]}" /LD /DFAKE_CRT_GETENV "$HERE/tests/proxy/fake_module.cpp" /Fe"crt.dll" "${LINK[@]}" >/dev/null &&
 	"${CL_MD[@]}" /LD /DFAKE_CHAIN /DFAKE_CRT_GETENV "$HERE/tests/proxy/fake_module.cpp" /Fe"chain_crt.dll" "${LINK[@]}" >/dev/null &&
 	rm -f ./*.obj ./*.lib ./*.exp ./*.res)
@@ -73,7 +74,7 @@ bad() { echo "proxytest: FAIL $1: $2"; fail=1; }
 setup() {
 	chmod -R u+rw "$T" 2>/dev/null || true
 	rm -rf "$T" && mkdir -p "$GAME" "$PROFILE/ue4ss/$CHAIN_DIR/AstraUE" "$PROFILE/reshade"
-	cp "$OUT/bin/host.exe" "$OUT/bin/host_md.exe" "$GAME/" && cp "$PROXY" "$GAME/dwmapi.dll"
+	cp "$OUT/bin/host.exe" "$OUT/bin/host_md.exe" "$OUT/bin/host_md8.exe" "$GAME/" && cp "$PROXY" "$GAME/dwmapi.dll"
 	cp "$OUT/bin/UE4SS.dll" "$PROFILE/ue4ss/" && cp "$OUT/bin/fake_reshade.dll" "$PROFILE/reshade/$RS_NAME"
 }
 now_ms() { date +%s%3N; }
@@ -89,7 +90,7 @@ run() {
 	tr -d '\r' < "$T/out.txt" > "$T/out.clean" && mv "$T/out.clean" "$T/out.txt"
 }
 has() { grep -qxF "$1" "$T/out.txt"; }
-seen() { grep "^$1_seen=" "$T/out.txt" | cut -d= -f2-; }
+seen() { grep -a "^$1_seen=" "$T/out.txt" | cut -d= -f2-; } # -a: under ACP 1251 the output holds cp1251 bytes
 # nothing of ours loaded, the exe ran to its end and exited 0, the dwmapi call went through the forward
 vanilla() {
 	local name=$1
@@ -104,7 +105,7 @@ loaded() {
 	has reshade=1 && has ue4ss=1 || { bad "$name" "not both loaded: $(tr '\n' ' ' < "$T/out.txt")"; return 1; }
 	r=$(seen reshade) u=$(seen ue4ss)
 	case "$r" in "base=${WPROFILE}/reshade|check=1|"*) ;; *) bad "$name" "ReShade saw $r"; return 1 ;; esac
-	case "$u" in *"mods=${WPROFILE}/ue4ss/Mods|reshade_loaded=1") ;; *) bad "$name" "UE4SS saw $u (want its Mods folder, ReShade first)"; return 1 ;; esac
+	case "$u" in *"mods=<unset>|reshade_loaded=1") ;; *) bad "$name" "UE4SS saw $u (want no UE4SS_MODS_PATHS - ours never sets it - and ReShade first)"; return 1 ;; esac
 	has after_base_override=0 && has after_loading_check=0 || { bad "$name" "ReShade's variables were left set for the rest of the process"; return 1; }
 	python3 - "$PROFILE/astra-loader-status.json" "$2" <<'PY' || { bad "$name" "status: $(cat "$PROFILE/astra-loader-status.json" 2>/dev/null)"; return 1; }
 import json, sys
@@ -222,7 +223,7 @@ theirs_loaded() {
 	has done && has dwm_forwarded=1 && has reshade=1 && has ue4ss=1 && their_path "ue4ss\\\\UE4SS.dll" &&
 		case "$(seen ue4ss)" in *"|mods=$1|reshade_loaded=1") true ;; *) false ;; esac
 }
-# ours loaded from the profile, with today's UE4SS_MODS_PATHS (its Mods/)
+# ours loaded from the profile, UE4SS_MODS_PATHS not set (ours never sets it)
 ours_loaded() { loaded "$1" argv && grep -q "^ue4ss_path=Z:.*\\\\4242\\\\ue4ss\\\\UE4SS.dll$" "$T/out.txt"; }
 CHAIN_MODS="${WPROFILE}/ue4ss/$CHAIN_DIR"
 their_ue4ss_is chain.dll; run SteamAppId=$APPID -- "${ARGV[@]}"
@@ -247,7 +248,7 @@ their_ue4ss_is chain.dll; rm -rf "$PROFILE/ue4ss/$CHAIN_DIR"; run SteamAppId=$AP
 expect chain-no-astra "theirs can carry AstraUE but our profile has no $CHAIN_DIR/AstraUE (a package from before): ours, no-astra-mods" \
 	eval 'ours_loaded chain-no-astra && status_is ours "" no-astra-mods'
 setup; mkdir -p "$GAME/ue4ss"; printf 'not a PE, but it says UE4SS_MODS_PATHS and ControllingModsTxt' > "$GAME/ue4ss/UE4SS.dll"; run SteamAppId=$APPID -- "${ARGV[@]}"
-expect chain-load-failed "theirs names both but does not load: ours, with OUR Mods only in UE4SS_MODS_PATHS; load-failed" \
+expect chain-load-failed "theirs names both but does not load: ours, UE4SS_MODS_PATHS put back (unset); load-failed" \
 	eval 'ours_loaded chain-load-failed && status_is ours "" load-failed && logged "did not load"'
 their_ue4ss_is chain_v3.dll; chmod 000 "$GAME/ue4ss/UE4SS.dll"; run SteamAppId=$APPID -- "${ARGV[@]}"
 expect chain-unreadable "theirs cannot be read: ours, unreadable" eval 'ours_loaded chain-unreadable && status_is ours "" unreadable'
@@ -268,25 +269,25 @@ their_ue4ss_is chain_crt.dll; HOST=host_md.exe run SteamAppId=$APPID -- "${ARGV[
 expect chain-crt "chain mode in a /MD game: THEIR UE4SS's own getenv (the shared UCRT's) sees our AstraUE folder" \
 	eval 'has ue4ss=1 && their_path "ue4ss\\\\UE4SS.dll" && crt_saw "$CHAIN_MODS" && status_is theirs "" chained'
 setup; cp "$OUT/bin/crt.dll" "$PROFILE/ue4ss/UE4SS.dll"; HOST=host_md.exe run SteamAppId=$APPID -- "${ARGV[@]}"
-expect ours-crt "ours in a /MD game: our UE4SS's own getenv sees its Mods folder" \
-	eval 'has ue4ss=1 && crt_saw "${WPROFILE}/ue4ss/Mods" && status_is_ours'
+expect ours-crt "ours in a /MD game: UE4SS_MODS_PATHS never set, in neither copy (AstraUE comes from our Mods/ data)" \
+	eval 'has ue4ss=1 && crt_saw "<unset>" && status_is_ours'
 
 # our own 0.2.4-0.2.11 UE4SS left beside the exe (its digest, loader_rules.h::kAstraLeftoverUE4SSSha256): never chained.
 # The real file is the staged package's (tools/package-unreal.sh); without it the case is skipped
-LEFT_SHA=$(sed -n 's/.*kAstraLeftoverUE4SSSha256 = "\([0-9a-f]*\)";.*/\1/p' "$HERE/loader/loader_rules.h")
+LEFT_SHA=$(sed -n 's/.*kAstraBuildUE4SSSha256 = "\([0-9a-f]*\)";.*/\1/p' "$HERE/loader/loader_rules.h")
 LEFT_DLL="$HERE/build/astra-gi/ue4ss/UE4SS.dll"
 if [ -f "$LEFT_DLL" ] && [ "$(sha256sum "$LEFT_DLL" | cut -d' ' -f1)" = "$LEFT_SHA" ]; then
 	setup; mkdir -p "$GAME/ue4ss"; cp "$LEFT_DLL" "$GAME/ue4ss/UE4SS.dll"; run SteamAppId=$APPID -- "${ARGV[@]}"
-	expect chain-leftover "Astra's own 0.2.x UE4SS beside the exe (RE-UE4SS 3.0.1-1164, both names in it): never chained - ours, astra-leftover" \
-		eval 'ours_loaded chain-leftover && status_is ours "" astra-leftover'
+	expect chain-astra-build "the UE4SS build Astra ships (RE-UE4SS 3.0.1-1164: an Astra 0.2.x leftover, or the same bytes as the player's) beside the exe: never chained - ours, astra-build" \
+		eval 'ours_loaded chain-astra-build && status_is ours "" astra-build'
 else
-	echo "proxytest: skip chain-leftover (no staged UE4SS.dll with the leftover digest: run tools/package-unreal.sh)"
+	echo "proxytest: skip chain-astra-build (no staged UE4SS.dll with the leftover digest: run tools/package-unreal.sh)"
 fi
-# the read-back: a value the shared UCRT's getenv cannot give back (a pre-existing UE4SS_MODS_PATHS outside the ANSI
-# code page) - theirs would not see our folder, so ours
-their_ue4ss_is chain_crt.dll; HOST=host_md.exe run SteamAppId=$APPID LANG=en_US.UTF-8 "UE4SS_MODS_PATHS=C:\\日本\\Mods" -- "${ARGV[@]}"
-expect chain-crt-unreachable "chain mode whose UE4SS_MODS_PATHS the UCRT's getenv cannot read back: ours, crt-unreachable, reason loaded" \
-	eval 'has ue4ss=1 && grep -q "^ue4ss_path=Z:.*\\\\4242\\\\ue4ss\\\\UE4SS.dll$" "$T/out.txt" && status_is ours "" crt-unreachable && logged "getenv"'
+# a pre-existing UE4SS_MODS_PATHS entry outside the ANSI code page (and with no 8.3 name: it does not exist) - UE4SS
+# could not read it back, so ours, and the variable left as the game had it
+their_ue4ss_is chain_crt.dll; HOST=host_md.exe run SteamAppId=$APPID LC_ALL=en_US.UTF-8 "UE4SS_MODS_PATHS=C:\\日本\\Mods" -- "${ARGV[@]}"
+expect chain-path-not-ascii "chain mode with an entry UE4SS cannot read back: ours, path-not-ascii, reason loaded, their value untouched" \
+	eval 'has ue4ss=1 && grep -q "^ue4ss_path=Z:.*\\\\4242\\\\ue4ss\\\\UE4SS.dll$" "$T/out.txt" && status_is ours "" path-not-ascii && case "$(seen ue4ss)" in *"|mods=C:\\日本\\Mods|"*) true;; *) false;; esac'
 # a start that is NOT Astra's which inherited our variable (the game's own restart): their UE4SS never sees our folders
 INHERITED="C:\\theirs\\Mods;$CHAIN_MODS;${WPROFILE}/ue4ss/Mods"
 their_ue4ss_is chain_crt.dll; HOST=host_md.exe run SteamAppId=$APPID "UE4SS_MODS_PATHS=$INHERITED" --
@@ -301,11 +302,45 @@ their_ue4ss_is chain_crt.dll; HOST=host_md.exe run SteamAppId=$APPID "UE4SS_MODS
 expect plain-strip-all "...and when it held only ours: unset for theirs" \
 	eval 'has ue4ss=1 && case "$(seen ue4ss)" in *"|mods=<unset>|"*) true;; *) false;; esac && crt_saw "<unset>" && no_status'
 
+# A NON-ASCII PROFILE (a Cyrillic Windows user name: the profile is under APPDATA), under ACP 1251 (LANG=ru_RU) and
+# ACP 65001 (host_md8.exe's manifest). UE4SS decodes getenv's bytes as UTF-8 and loads NO mod when they are not: ours
+# never sets the variable; chain mode sets only what reads back - an 8.3 name, or the path itself under 65001
+# ACP 1251 needs a ru_RU.UTF-8 glibc locale (Wine takes its code page from it, and the Unix side must stay UTF-8 for the
+# Cyrillic path to reach Windows whole): built into build/proxytest/locale when this box has none installed
+LOC="$OUT/locale"
+[ -d "$LOC/ru_RU.UTF-8" ] || { mkdir -p "$LOC" && localedef -i ru_RU -f UTF-8 "$LOC/ru_RU.UTF-8" >/dev/null 2>&1; } || true
+RU=(LOCPATH="$LOC" LC_ALL=ru_RU.UTF-8)
+ru_ok=1; [ -d "$LOC/ru_RU.UTF-8" ] || { ru_ok=0; echo "proxytest: skip the ACP 1251 cases (no ru_RU.UTF-8 locale and no localedef)"; }
+SAVED=("$PROFILE" "$WPROFILE"); SAVED_ARGV=("${ARGV[@]}")
+PROFILE="$T/Миша/prof"; WPROFILE="Z:$PROFILE"
+ARGV=(-AstraConfig "$WPROFILE/astra-reshade.ini" --ue4ss-path "$WPROFILE/ue4ss/UE4SS.dll")
+setup_cyr() { setup; mkdir -p "$PROFILE/ue4ss/$CHAIN_DIR/AstraUE" "$PROFILE/reshade"; cp "$OUT/bin/crt.dll" "$PROFILE/ue4ss/UE4SS.dll"
+	cp "$OUT/bin/fake_reshade.dll" "$PROFILE/reshade/$RS_NAME"; [ -z "${1:-}" ] || { mkdir -p "$GAME/ue4ss"; cp "$OUT/bin/$1" "$GAME/ue4ss/UE4SS.dll"; }; }
+in_cyr_profile() { LC_ALL=C grep -aq "^ue4ss_path=Z:.*\\\\prof\\\\ue4ss\\\\UE4SS.dll$" "$T/out.txt"; }
+acp_is() { has "acp=$1"; }
+for H in host_md.exe:1251 host_md8.exe:65001; do
+	HX=${H%:*} ACP=${H#*:}
+	[ "$ACP" = 65001 ] || [ $ru_ok = 1 ] || continue
+	setup_cyr; HOST=$HX run SteamAppId=$APPID "${RU[@]}" -- "${ARGV[@]}"
+	expect ours-cyr-$ACP "a Cyrillic profile, ACP $ACP, ours: UE4SS_MODS_PATHS set in neither copy (AstraUE comes from the data)" \
+		eval 'acp_is $ACP && has ue4ss=1 && in_cyr_profile && crt_saw "<unset>" && case "$(seen ue4ss)" in *"|mods=<unset>|"*) true;; *) false;; esac && status_is_ours'
+done
+[ $ru_ok = 1 ] && { setup_cyr chain_crt.dll; HOST=host_md.exe run SteamAppId=$APPID "${RU[@]}" -- "${ARGV[@]}"
+expect chain-cyr-1251 "a Cyrillic profile, ACP 1251, chain: theirs, our folder by its ASCII 8.3 name - UE4SS's UTF-8 decode of getenv's bytes holds" \
+	eval 'acp_is 1251 && has ue4ss=1 && their_path "ue4ss\\\\UE4SS.dll" && case "$(seen ue4ss)" in *"|crt_utf8=ok|crt_mods="*"~"*) true;; *) false;; esac && status_is theirs "" chained'; }
+setup_cyr chain_crt.dll; HOST=host_md8.exe run SteamAppId=$APPID -- "${ARGV[@]}"
+expect chain-cyr-65001 "a Cyrillic profile, ACP 65001, chain: theirs, our folder by its own name (getenv's bytes ARE its UTF-8)" \
+	eval 'acp_is 65001 && has ue4ss=1 && their_path "ue4ss\\\\UE4SS.dll" && crt_saw "$WPROFILE/ue4ss/$CHAIN_DIR" && case "$(seen ue4ss)" in *"|crt_utf8=ok|"*) true;; *) false;; esac && status_is theirs "" chained'
+[ $ru_ok = 1 ] && { setup_cyr chain_crt.dll; HOST=host_md.exe run SteamAppId=$APPID "${RU[@]}" "UE4SS_MODS_PATHS=C:\\Моды" -- "${ARGV[@]}"
+expect chain-cyr-noshort "ACP 1251, an entry of theirs with no 8.3 name (it does not exist): ours, path-not-ascii, their value untouched" \
+	eval 'acp_is 1251 && has ue4ss=1 && in_cyr_profile && status_is ours "" path-not-ascii && case "$(seen ue4ss)" in *"|mods=C:\\Моды|"*) true;; *) false;; esac'; }
+PROFILE=${SAVED[0]}; WPROFILE=${SAVED[1]}; ARGV=("${SAVED_ARGV[@]}")
+
 # a long value the game already had stays whole (ours is put back, or added to, never cut)
 LONG="C:\\$(head -c 1500 /dev/zero | tr '\0' a)"
 setup; run SteamAppId=$APPID "RESHADE_BASE_PATH_OVERRIDE=$LONG" "UE4SS_MODS_PATHS=$LONG" -- "${ARGV[@]}"
-expect long-env "a 1500-character RESHADE_BASE_PATH_OVERRIDE / UE4SS_MODS_PATHS set before: ours for ReShade then theirs back; theirs;ours for UE4SS" \
-	eval 'has reshade=1 && has after_base_override=1 && case "$(seen reshade)" in "base=${WPROFILE}/reshade|"*) true;; *) false;; esac && case "$(seen ue4ss)" in *"mods=$LONG;${WPROFILE}/ue4ss/Mods|"*) true;; *) false;; esac'
+expect long-env "a 1500-character RESHADE_BASE_PATH_OVERRIDE / UE4SS_MODS_PATHS set before: ours for ReShade then theirs back; theirs untouched for ours" \
+	eval 'has reshade=1 && has after_base_override=1 && case "$(seen reshade)" in "base=${WPROFILE}/reshade|"*) true;; *) false;; esac && case "$(seen ue4ss)" in *"mods=$LONG|"*) true;; *) false;; esac'
 
 
 setup; arm $APPID "$(( $(now_ms) - 16 * 60000 ))"; run SteamAppId=$APPID --

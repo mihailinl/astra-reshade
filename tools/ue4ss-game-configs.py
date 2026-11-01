@@ -25,7 +25,8 @@ requires) and a mods.txt that enables AstraUE alone - copied from the staged ue4
 is UE4SS's FIRST mods folder (UE4SSProgram.cpp::setup_mod_directory_path, `<working directory>/Mods`), the one
 require() reads shared/ from (LuaMod.cpp: get_mods_directory()), so AstraUE loads there without UE4SS_MODS_PATHS -
 which v0.3.0's loader never got to UE4SS (the shared UCRT's environment; loader/loader_rules.h::kChainModsDir).
-UE4SS's example mods are not copied: they stay off there, as our mods.txt has them. Prints the folders it staged.
+UE4SS's example mods are not copied: only AstraUE and what it requires run there, as in our root Mods/ (whose mods.txt
+has every example mod off). Prints the folders it staged.
 """
 import shutil
 import os

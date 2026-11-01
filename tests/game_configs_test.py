@@ -217,5 +217,19 @@ if os.path.isfile(real) and os.path.isdir(os.path.join(staged, "Borderlands 3"))
                   open(os.path.join(HERE, "runners", "unreal", "AstraUE", "Scripts", "main.lua"), "rb").read(),
                   "%s: a game folder's AstraUE is runners/unreal/AstraUE's" % pkg)
     print("game configs: checked the real upstream data too")
+# our root mod list (runners/unreal/ue4ss-overlay): AstraUE is the ONE mod on - UE4SS's examples, Keybinds included
+# (Ctrl+J dumps every object, Ctrl+H writes an SDK into the game's folder), are off, in mods.txt and mods.json alike
+import json
+ov = os.path.join(HERE, "runners", "unreal", "ue4ss-overlay", "Mods")
+on = []
+for line in open(os.path.join(ov, "mods.txt"), encoding="utf-8-sig").read().splitlines():
+    if ";" in line or len(line) <= 4:
+        continue  # UE4SS's own parse: a line with ';' or of 4 characters or fewer is skipped
+    name, _, value = line.replace(" ", "").partition(":")
+    if value.startswith("1"):
+        on.append(name)
+check(on == ["AstraUE"], "our mods.txt enables AstraUE alone: %s" % on)
+on_json = [m["mod_name"] for m in json.load(open(os.path.join(ov, "mods.json"))) if m["mod_enabled"]]
+check(on_json == ["AstraUE"], "our mods.json enables AstraUE alone: %s" % on_json)
 print("game configs: %d checks, %d failed" % (checks, failed))
 sys.exit(1 if failed else 0)

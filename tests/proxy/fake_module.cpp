@@ -57,7 +57,12 @@ extern "C" __declspec(dllexport) const char *fake_seen()
 		if (!early)
 			SleepEx(0, TRUE);
 		g_apc_queued = false;
-		g_seen += std::string("|apc=") + (early ? "early" : g_apc_ran ? "late" : "never") + "|crt_mods=" + g_crt_mods;
+		// what UE4SS does with those bytes next: decode them as UTF-8 (to_wstring's codecvt_utf8_utf16), which throws -
+		// and loads no mod - on bytes of the ANSI code page that are not UTF-8
+		const bool utf8_ok = g_crt_mods == "<unset>" ||
+			MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, g_crt_mods.data(), int(g_crt_mods.size()), nullptr, 0) > 0;
+		g_seen += std::string("|apc=") + (early ? "early" : g_apc_ran ? "late" : "never") + "|crt_utf8=" + (utf8_ok ? "ok" : "bad") +
+			"|crt_mods=" + g_crt_mods;
 	}
 #endif
 	return g_seen.c_str();

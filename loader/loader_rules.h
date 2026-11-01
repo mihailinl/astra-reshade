@@ -21,6 +21,7 @@
 #include "../src/config_rules.h"
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace loader_rules
 {
@@ -324,16 +325,21 @@ namespace loader_rules
 	///     (bbc39625), so the RELEASED 3.0.0 / 3.0.1 (2024-02) and every 2.x do not. getenv is the SHARED UCRT's, whose
 	///     copy of the environment is not the process's (under Proton it predates our DllMain): the loader sets the
 	///     variable there too and READS IT BACK through that getenv before loading their UE4SS (dwmapi_proxy.cpp's
-	///     crt_setenv); a value it cannot read back is not chained (CrtUnreachable);
+	///     crt_setenv); a value it cannot read back is not chained (CrtUnreachable). UE4SS turns getenv's bytes into
+	///     wide text as UTF-8 (String.hpp's to_wstring: codecvt_utf8_utf16) though they are in the ANSI code page: a
+	///     path that is not ASCII (a Cyrillic Windows user name under ACP 1251: C:\Users\Миша\...) THROWS there, and
+	///     UE4SSProgram's constructor catches it and returns - NO mod loads at all. So the variable is set only in chain
+	///     mode, and only when every entry reads back (ue4ss_reads_back; the loader tries an entry's 8.3 short name);
+	///     OURS never sets it (our root Mods/ and every per-game folder's Mods/ carry AstraUE without it);
 	///   - it STARTS enabled.txt mods from every mods folder, not only its own Mods/: 2025-11-24 (14c8a4fd, with the
 	///     ControllingModsTxt setting of 4373df38 the same day). Between the two it installed AstraUE and never started it.
 	/// No RE-UE4SS build has a version resource (2.5.2, 3.0.0, 3.0.1, 3.0.1-1164, 3.0.1-1195 checked 2026-11-01: an
 	/// RT_MANIFEST only), so "3.x" cannot be read from one; the file itself says it: both names, in ASCII or UTF-16LE,
 	/// somewhere in UE4SS.dll ("UE4SS_MODS_PATHS" is getenv's argument and in its log line, "ControllingModsTxt" the
 	/// setting's ini key). A version resource, when a build has one, can only veto: a major below 3 is never chained.
-	/// Anything else - an older UE4SS, a file that cannot be read, no AstraUE folder of ours to add, OUR OWN UE4SS left
-	/// beside the exe by a 0.2.4-0.2.11 install (kAstraLeftoverUE4SSSha256) - loads OURS as before
-	/// (UE4SS_MODS_PATHS = <profile>/ue4ss/Mods, a value they had kept before it).
+	/// Anything else - an older UE4SS, a file that cannot be read, no AstraUE folder of ours to add, the very UE4SS
+	/// build we ship (kAstraBuildUE4SSSha256), a path UE4SS could not read back - loads OURS, with UE4SS_MODS_PATHS
+	/// left as the game had it.
 	///
 	/// The order (UE4SSProgram::setup_mods): the folders of UE4SS_MODS_PATHS come FIRST, in their listed order, and
 	/// the UE4SS's own Mods/ LAST; a mod name found twice loads once, from the first folder that has it. So our
@@ -344,9 +350,10 @@ namespace loader_rules
 	/// require("UEHelpers") resolves from THEIR Mods/shared/ (UE4SS's require path is its own Mods/ only).
 	constexpr const wchar_t *kChainModsDir = L"AstraChainMods";
 
-	/// The UE4SS.dll Astra's own 0.2.4-0.2.11 installs put beside the exe (ue4ss/UE4SS.dll; RE-UE4SS 3.0.1-1164-g5e627997,
-	/// the one our profile carries too): such a file there is ASTRA's leftover, never the player's, and is not chained.
-	constexpr const char *kAstraLeftoverUE4SSSha256 = "87b494191b7bc9bcfd938f54190c09e9aaa01dc354f6927ba661b0a18bad13ee";
+	/// The UE4SS.dll of ASTRA's build (RE-UE4SS 3.0.1-1164-g5e627997, as our profile carries it, and as Astra's own
+	/// 0.2.4-0.2.11 installs put it beside the exe): such a file there is most likely our leftover, and if it is a
+	/// player's own upstream 1164 it is the same bytes as ours - either way ours is loaded, never chained.
+	constexpr const char *kAstraBuildUE4SSSha256 = "87b494191b7bc9bcfd938f54190c09e9aaa01dc354f6927ba661b0a18bad13ee";
 
 	/// SHA-256 (FIPS 180-4), fed in chunks of any size; hex() once at the end.
 	class Sha256
@@ -494,7 +501,8 @@ namespace loader_rules
 		Unreadable,  // theirs could not be read through
 		NoAstraMods, // our profile has no <kChainModsDir>/AstraUE (a package from before chain mode)
 		LoadFailed,  // theirs was chainable and did not load: ours was loaded instead
-		AstraLeftover,  // the file is our own 0.2.x UE4SS (kAstraLeftoverUE4SSSha256), not the player's
+		AstraBuild,     // the file is the UE4SS build we ship (kAstraBuildUE4SSSha256): ours is loaded, the same bytes
+		PathNotAscii,   // a UE4SS_MODS_PATHS entry UE4SS could not read back (ue4ss_reads_back): theirs would load no mod
 		CrtUnreachable, // the shared UCRT's getenv did not read our UE4SS_MODS_PATHS back: theirs would miss AstraUE
 	};
 
@@ -508,8 +516,9 @@ namespace loader_rules
 		case Chain::Unreadable: return "unreadable";
 		case Chain::NoAstraMods: return "no-astra-mods";
 		case Chain::LoadFailed: return "load-failed";
-		case Chain::AstraLeftover: return "astra-leftover";
+		case Chain::AstraBuild: return "astra-build";
 		case Chain::CrtUnreachable: return "crt-unreachable";
+		case Chain::PathNotAscii: return "path-not-ascii";
 		}
 		return "?";
 	}
@@ -522,8 +531,8 @@ namespace loader_rules
 	{
 		if (!readable)
 			return Chain::Unreadable;
-		if (sha256 == kAstraLeftoverUE4SSSha256)
-			return Chain::AstraLeftover;
+		if (sha256 == kAstraBuildUE4SSSha256)
+			return Chain::AstraBuild;
 		if ((version_major >= 0 && version_major < 3) || !scan.mods_paths() || !scan.controlling())
 			return Chain::TooOld;
 		if (!astra_mods_present)
@@ -583,6 +592,45 @@ namespace loader_rules
 			start = end + 1;
 		}
 		return out;
+	}
+
+	inline std::string utf8(const std::wstring &w); // below, with the status file's text helpers
+
+	/// Whether UE4SS gets `wide` back from getenv's bytes `narrow` (`wide` in the ANSI code page): it decodes them as
+	/// UTF-8, so they must be exactly `wide`'s UTF-8 - ASCII under any code page, anything under ACP 65001. A lone
+	/// surrogate never does (utf8() turns it into U+FFFD).
+	inline bool ue4ss_reads_back(const std::string &narrow, const std::wstring &wide)
+	{
+		for (size_t i = 0; i < wide.size(); ++i)
+		{
+			const uint32_t c = uint32_t(wide[i]);
+			if (c >= 0xDC00 && c <= 0xDFFF)
+				return false;
+			if (c >= 0xD800 && c <= 0xDBFF)
+			{
+				if (sizeof(wchar_t) != 2 || i + 1 >= wide.size() || uint32_t(wide[i + 1]) < 0xDC00 || uint32_t(wide[i + 1]) > 0xDFFF)
+					return false;
+				++i;
+			}
+		}
+		return !wide.empty() && narrow == utf8(wide);
+	}
+
+	/// The entries of a ';'-separated list, empty ones dropped (UE4SS's parse_semicolon_separated_string skips them).
+	inline std::vector<std::wstring> split_mods_paths(const std::wstring &value)
+	{
+		std::vector<std::wstring> out;
+		size_t start = 0;
+		for (;;)
+		{
+			const size_t end = value.find(L';', start);
+			const std::wstring e = value.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
+			if (!e.empty())
+				out.push_back(e);
+			if (end == std::wstring::npos)
+				return out;
+			start = end + 1;
+		}
 	}
 
 	/// UE4SS_MODS_PATHS in chain mode: our AstraUE-only folder FIRST (UE4SS's first listed folder wins a mod name), a
@@ -658,8 +706,8 @@ namespace loader_rules
 	/// the player's own ReShade is beside the exe; "stale-astra": the ReShade there is our own 0.2.x one
 	/// (astra.addon64 beside it) - in both, nothing of ours is loaded. ue4ss_source "theirs": the player's own UE4SS
 	/// with their mods AND AstraUE ("with your mods"); "ours": Astra's UE4SS, their mods not loaded ("ours only" -
-	/// their_ue4ss true + their_ue4ss_chain says why: too-old, unreadable, no-astra-mods, load-failed, astra-leftover,
-	/// crt-unreachable). `reason`'s set never grows here: the 0.4.1 launcher reads it as an enum.
+	/// their_ue4ss true + their_ue4ss_chain says why: too-old, unreadable, no-astra-mods, load-failed, astra-build,
+	/// crt-unreachable, path-not-ascii). `reason`'s set never grows here: the 0.4.1 launcher reads it as an enum.
 	inline std::string status_json(const Status &s)
 	{
 		std::string o = "{\"schema\":1";
