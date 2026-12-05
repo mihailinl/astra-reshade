@@ -79,6 +79,8 @@ struct Settings
 	int probe = 0;          // write the camera every 100 ms into cam-now.txt (the FOV measurement)
 	int ground = 1;         // trace the ground under her
 	int ride = 1;           // in V's car she sits in the passenger seat (0: hidden while he drives)
+	int photo_mode = 1;     // in the photo mode she stays on screen, standing still (0: hidden). The game's own photo
+	                        // never has her (it is taken from its render, before ReShade); a Steam or Game Bar shot has
 	int cam_data = 0;       // debug: log GetActiveCameraData's raw floats every 2 s
 	float seat_dx = 0, seat_dy = 0, seat_dz = 0; // debug: her seat moved in the car's frame (right, forward, up)
 	float place_ahead = 0;  // debug: > 0 puts her this far ahead of the camera (on the ground there), once per value
@@ -116,6 +118,7 @@ void read_settings()
 	g_set.seat_dy = ini_float(L"debug", L"SeatY", 0, p);
 	g_set.seat_dz = ini_float(L"debug", L"SeatZ", 0, p);
 	g_set.ride = static_cast<int>(ini_float(L"her", L"Ride", 1, p));
+	g_set.photo_mode = static_cast<int>(ini_float(L"her", L"PhotoMode", 1, p));
 }
 
 // ---- RTTI helpers ----
@@ -457,6 +460,7 @@ struct Bound
 {
 	CClass *cam_cls = nullptr, *player_sys_cls = nullptr, *time_cls = nullptr;
 	CBaseFunction *cam_transform = nullptr, *cam_fov = nullptr, *player_obj = nullptr, *paused = nullptr;
+	CBaseFunction *game_stamp = nullptr, *sim_time = nullptr;
 	CBaseFunction *raycast = nullptr;
 	bool cam_tried = false, player_tried = false, time_tried = false, sq_tried = false;
 } g_b;
@@ -606,7 +610,10 @@ void tick()
 		g_b.time_tried = true;
 		g_b.time_cls = times->GetType();
 		g_b.paused = getter(g_b.time_cls, "IsPausedState", "Bool");
-		logf("time system %s: paused %p", g_b.time_cls ? g_b.time_cls->name.ToString() : "?", g_b.paused);
+		g_b.game_stamp = getter(g_b.time_cls, "GetGameTimeStamp", "Float");
+		g_b.sim_time = getter(g_b.time_cls, "GetSimTime", "EngineTime");
+		logf("time system %s: paused %p stamp %p sim %p", g_b.time_cls ? g_b.time_cls->name.ToString() : "?", g_b.paused,
+			g_b.game_stamp, g_b.sim_time);
 	}
 
 	static const char *const kSq[] = { "gameSpatialQueriesSystem", nullptr };
@@ -690,6 +697,50 @@ void tick()
 	static const char *const kBb[] = { "gameBlackboardSystem", nullptr };
 	bool in_menu_ok = false;
 	const bool in_menu = bb_bool(game_system(kBb), "UI_System", "IsInMenu", in_menu_ok);
+	float game_stamp = 0;
+	uint64_t sim_ticks = 0;
+	if (g_b.game_stamp)
+		call(times, g_b.game_stamp, &game_stamp);
+	if (g_b.sim_time)
+		call(times, g_b.sim_time, &sim_ticks);
+	bool photo_ok = false, popup_ok = false, ft_ok = false, ft2_ok = false;
+	const bool photo = bb_bool(game_system(kBb), "PhotoMode", "IsActive", photo_ok);
+	const bool popup = bb_bool(game_system(kBb), "UIGameData", "Popup_IsShown", popup_ok);
+	const bool ft_load = bb_bool(game_system(kBb), "FastTRavelSystem", "FastTravelLoadingScreenStarted", ft_ok);
+	const bool ft_done = bb_bool(game_system(kBb), "FastTRavelSystem", "FastTravelLoadingScreenFinished", ft2_ok);
+	// the world stands still while frames go on - a loading screen ("press to continue" after a save loads, a fast
+	// travel), the start screen: the simulation clock stops (measured 2026-12-06: GetSimTime frozen on the loading screen,
+	// 10 M ticks a second in play). Neither IsInMenu nor IsPausedState says so there.
+	static uint64_t last_sim = 0;
+	static ULONGLONG sim_moved_at = 0;
+	{
+		const ULONGLONG t = GetTickCount64();
+		if (sim_ticks != last_sim || !sim_moved_at)
+			last_sim = sim_ticks, sim_moved_at = t;
+	}
+	const bool world_still = g_b.sim_time && (sim_ticks == 0 || GetTickCount64() - sim_moved_at > 250); // 0: a session being torn down or made
+	// A LOAD (the world stood still with no menu and no pause to explain it) ends with the clock running ~1 s before the
+	// loading screen lifts off a black frame (seen 2026-12-06: her alone on black, the progress bar still up): she waits
+	// a little after one. A pause menu's stillness gives no wait - the world is there the moment it closes.
+	static ULONGLONG still_since = 0, settle_until = 0;
+	static bool still_was_load = false;
+	{
+		const ULONGLONG t = GetTickCount64();
+		if (world_still)
+		{
+			if (!still_since)
+				still_since = t, still_was_load = false;
+			if (!in_menu && !paused)
+				still_was_load = true;
+		}
+		else if (still_since)
+		{
+			if (still_was_load && t - still_since > 1000)
+				settle_until = t + 1500;
+			still_since = 0;
+		}
+	}
+	const bool settling = GetTickCount64() < settle_until;
 	// in a vehicle: his position is his seat (hidden for now - she does not stand in the road beside the car)
 	bool mounted = false;
 	Handle<IScriptable> vehicle;
@@ -754,10 +805,17 @@ void tick()
 		if (have_player)
 			logf("  player class %s, mounted %d, ground %.2f, in menu %d (%d)", player->GetType()->name.ToString(), mounted, g_ground,
 				in_menu, in_menu_ok);
+		logf("  time stamp %.3f sim %llu still %d settling %d | photo %d (%d) popup %d (%d) ft loading %d (%d) done %d (%d)", game_stamp,
+			static_cast<unsigned long long>(sim_ticks), world_still, settling, photo, photo_ok, popup, popup_ok, ft_load, ft_ok, ft_done,
+			ft2_ok);
 	}
 	if (!bound)
 		return;
-	if (!have_cam || !have_player || paused || (mounted && !seated) || in_menu)
+	// the photo mode stops the world too (and may pause it): she stays, if [her] PhotoMode wants her there
+	const bool photo_shown = photo && g_set.photo_mode;
+	if (photo && !photo_shown)
+		paused = true;
+	if (!have_cam || !have_player || ((paused || in_menu || world_still || settling) && !photo_shown) || (mounted && !seated))
 	{
 		set_visible(0);
 		return;
@@ -848,7 +906,8 @@ void tick()
 			logf("placed ahead %.1f m: (%.2f %.2f %.2f)", g_set.place_ahead, g_her.x, g_her.y, g_her.z);
 		}
 	}
-	if (g_set.follow || !g_her.placed)
+	// in the photo mode the world stands still and so does she, wherever the drone camera flies
+	if (!g_her.placed || (g_set.follow && !photo))
 		astra::follow::step(g_her, p, g_motion, dt, g_ground);
 
 	const double hy = g_her.yaw * astra::follow::PI / 180.0;
