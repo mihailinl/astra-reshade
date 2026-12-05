@@ -28,6 +28,7 @@ struct Addon
 	void (*param)(const char *, float) = nullptr;
 	void (*anchor)(const char *) = nullptr;
 	void (*log)(const char *) = nullptr;
+	void (*on_present)(void (*)(void *), void *) = nullptr;
 	ULONGLONG next_try = 0;
 
 	/// True once the add-on is loaded and its two required functions are found.
@@ -55,6 +56,7 @@ struct Addon
 		get(param, "astra_provider_param");
 		get(anchor, "astra_provider_anchor");
 		get(log, "astra_provider_log");
+		get(on_present, "astra_provider_on_present");
 		if (!camera || !avatar)
 			return false;
 		mod = m;

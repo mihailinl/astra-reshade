@@ -37,6 +37,9 @@ struct Player
 	double x = 0, y = 0, z = 0;
 	double yaw = 0;           // where his body faces
 	double camera_dist = -1;  // the camera's distance from his centre; < 0: unknown
+	// her spot, from his centre: this far behind him (negative: ahead) and this far to his right. A game whose camera
+	// hangs close behind the player (The Witcher 3) wants her beside him, not between him and the lens.
+	double back = BACK, side = SIDE;
 };
 
 /// Her state, owned by the caller, kept between frames.
@@ -121,7 +124,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	else if (p.camera_dist > FIRST_PERSON_LEAVE)
 		s.first_person = false;
 	const double dscale = s.first_person ? FIRST_PERSON_SCALE : 1.0;
-	const double back = BACK * dscale, side = SIDE * dscale, near_enough = NEAR_ENOUGH * dscale,
+	const double back = p.back * dscale, side = p.side * dscale, near_enough = NEAR_ENOUGH * dscale,
 	             stay_radius = STAY_RADIUS * dscale, near_player = NEAR_PLAYER * dscale;
 	const double yr = p.yaw * PI / 180.0;
 	const double fx = std::cos(yr), fy = std::sin(yr);
