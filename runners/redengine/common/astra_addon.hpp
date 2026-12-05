@@ -26,6 +26,7 @@ struct Addon
 	void (*identity)(const char *, const char *) = nullptr;
 	void (*engine)(const char *) = nullptr;
 	void (*param)(const char *, float) = nullptr;
+	void (*anchor)(const char *) = nullptr;
 	void (*log)(const char *) = nullptr;
 	ULONGLONG next_try = 0;
 
@@ -52,6 +53,7 @@ struct Addon
 		get(identity, "astra_provider_identity");
 		get(engine, "astra_provider_engine");
 		get(param, "astra_provider_param");
+		get(anchor, "astra_provider_anchor");
 		get(log, "astra_provider_log");
 		if (!camera || !avatar)
 			return false;

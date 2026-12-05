@@ -19,6 +19,8 @@
 
 #define _CRT_SECURE_NO_WARNINGS
 #include <RED4ext/RED4ext.hpp>
+#include <RED4ext/Scripting/Natives/Generated/ent/EntityID.hpp>
+#include <RED4ext/Scripting/Natives/ScriptGameInstance.hpp>
 #include <RED4ext/Scripting/Natives/Transform.hpp>
 #include <RED4ext/Scripting/Stack.hpp>
 #include <RED4ext/Scripting/Utils.hpp>
@@ -69,13 +71,16 @@ struct Settings
 {
 	int fov_horizontal = 0; // GetActiveCameraFOV spans the height (0) or the width (1)
 	float fov_scale = 1.0f; // a correction factor on the FOV the game reports
-	float near_m = 0.05f;
+	float near_m = 0.02f;   // measured on 2.5: the ground cuts her legs from below 0.02 (0.015: knees, 0.01: waist)
 	float far_m = 0.0f;     // 0: infinite reversed Z
 	int recon = 1;
 	int follow = 1;         // 0: she stands where she was first put
 	float scale = 1.0f;
 	int probe = 0;          // write the camera every 100 ms into cam-now.txt (the FOV measurement)
 	int ground = 1;         // trace the ground under her
+	int ride = 1;           // in V's car she sits in the passenger seat (0: hidden while he drives)
+	int cam_data = 0;       // debug: log GetActiveCameraData's raw floats every 2 s
+	float seat_dx = 0, seat_dy = 0, seat_dz = 0; // debug: her seat moved in the car's frame (right, forward, up)
 	float place_ahead = 0;  // debug: > 0 puts her this far ahead of the camera (on the ground there), once per value
 	ULONGLONG read_at = 0;
 } g_set;
@@ -98,7 +103,7 @@ void read_settings()
 	const std::wstring p = g_dir + L"AstraRED4.ini";
 	g_set.fov_horizontal = static_cast<int>(ini_float(L"camera", L"FovHorizontal", 0, p));
 	g_set.fov_scale = ini_float(L"camera", L"FovScale", 1.0f, p);
-	g_set.near_m = ini_float(L"camera", L"Near", 0.05f, p);
+	g_set.near_m = ini_float(L"camera", L"Near", 0.02f, p);
 	g_set.far_m = ini_float(L"camera", L"Far", 0.0f, p);
 	g_set.recon = static_cast<int>(ini_float(L"debug", L"Recon", 1, p));
 	g_set.follow = static_cast<int>(ini_float(L"her", L"Follow", 1, p));
@@ -106,6 +111,11 @@ void read_settings()
 	g_set.probe = static_cast<int>(ini_float(L"debug", L"Probe", 0, p));
 	g_set.ground = static_cast<int>(ini_float(L"her", L"Ground", 1, p));
 	g_set.place_ahead = ini_float(L"debug", L"PlaceAhead", 0, p);
+	g_set.cam_data = static_cast<int>(ini_float(L"debug", L"CamData", 0, p));
+	g_set.seat_dx = ini_float(L"debug", L"SeatX", 0, p);
+	g_set.seat_dy = ini_float(L"debug", L"SeatY", 0, p);
+	g_set.seat_dz = ini_float(L"debug", L"SeatZ", 0, p);
+	g_set.ride = static_cast<int>(ini_float(L"her", L"Ride", 1, p));
 }
 
 // ---- RTTI helpers ----
@@ -175,6 +185,69 @@ bool has_any(const char *s, const char *const *words)
 		if (strstr(s, *words))
 			return true;
 	return false;
+}
+
+std::vector<std::string> split_list(const std::wstring &w)
+{
+	std::vector<std::string> out;
+	std::string cur;
+	for (wchar_t c : w)
+	{
+		if (c == L',')
+		{
+			if (!cur.empty())
+				out.push_back(cur);
+			cur.clear();
+		}
+		else if (c != L' ')
+			cur.push_back(static_cast<char>(c));
+	}
+	if (!cur.empty())
+		out.push_back(cur);
+	return out;
+}
+
+void recon2()
+{
+	static std::wstring said_words, said_classes;
+	const std::wstring path = g_dir + L"AstraRED4.ini";
+	wchar_t wbuf[2048], cbuf[2048];
+	GetPrivateProfileStringW(L"debug", L"ReconWords", L"", wbuf, 2048, path.c_str());
+	GetPrivateProfileStringW(L"debug", L"ReconClasses", L"", cbuf, 2048, path.c_str());
+	if (said_words == wbuf && said_classes == cbuf)
+		return;
+	said_words = wbuf, said_classes = cbuf;
+	FILE *f = _wfopen((g_dir + L"astra-recon2.txt").c_str(), L"w");
+	if (!f)
+		return;
+	auto rtti = CRTTISystem::Get();
+	const auto words = split_list(wbuf);
+	auto match = [&](const char *s) {
+		if (!s)
+			return false;
+		for (auto &w : words)
+			if (strstr(s, w.c_str()))
+				return true;
+		return false;
+	};
+	if (!words.empty())
+	{
+		fprintf(f, "#### types\n");
+		rtti->types.for_each([&](const CName &n, rtti::IType *&) {
+			if (match(n.ToString()))
+				fprintf(f, "%s\n", n.ToString());
+		});
+		fprintf(f, "#### global functions\n");
+		rtti->funcs.for_each([&](const CName &n, CGlobalFunction *&fn) {
+			if (fn && match(n.ToString()))
+				dump_func(f, fn, false);
+		});
+	}
+	fprintf(f, "#### classes\n");
+	for (auto &c : split_list(cbuf))
+		dump_class(f, c.c_str(), false);
+	fclose(f);
+	logf("recon2 written");
 }
 
 void recon()
@@ -304,6 +377,58 @@ bool invoke(IScriptable *self, CBaseFunction *fn, void *ret, std::initializer_li
 	return ExecuteFunction(self, fn, ret, args);
 }
 
+/// A script function registered globally (a global, or a class's static: VehicleComponent.IsSlotOccupied) found by its
+/// short name AND its parameters' type names - overloads share the short name.
+CBaseFunction *find_global(const char *short_name, std::initializer_list<const char *> param_types)
+{
+	CBaseFunction *found = nullptr;
+	CRTTISystem::Get()->funcs.for_each([&](const CName &, CGlobalFunction *&fn) {
+		if (found || !fn)
+			return;
+		const char *sn = fn->shortName.ToString();
+		if (!sn || std::strcmp(sn, short_name) != 0 || fn->params.size() != param_types.size())
+			return;
+		uint32_t i = 0;
+		for (const char *t : param_types)
+		{
+			const char *pn = fn->params[i++]->type->GetName().ToString();
+			if (!pn || std::strcmp(pn, t) != 0)
+				return;
+		}
+		found = fn;
+	});
+	return found;
+}
+
+/// Is the car's front passenger seat taken (a companion of the quest, a hitchhiker)? Then she is not in the car.
+bool front_passenger_taken(IScriptable *vehicle)
+{
+	static CBaseFunction *slot_fn = nullptr, *occupied_fn = nullptr, *id_fn = nullptr;
+	static bool looked = false;
+	if (!looked)
+	{
+		looked = true;
+		slot_fn = find_global("GetFrontPassengerSlotName", {});
+		occupied_fn = find_global("IsSlotOccupied", { "ScriptGameInstance", "entEntityID", "CName" });
+		id_fn = getter(vehicle->GetType(), "GetEntityID", "entEntityID");
+		logf("passenger seat check: slot name %p, occupied %p, entity id %p", slot_fn, occupied_fn, id_fn);
+	}
+	if (!slot_fn || !occupied_fn || !id_fn)
+		return false;
+	CName slot;
+	StackArgs_t none;
+	if (!ExecuteFunction(static_cast<IScriptable *>(nullptr), slot_fn, &slot, none))
+		return false;
+	ent::EntityID id{};
+	if (!call(vehicle, id_fn, &id))
+		return false;
+	ScriptGameInstance gi;
+	bool taken = false;
+	if (!invoke(nullptr, occupied_fn, &taken, { &gi, &id, &slot }))
+		return false;
+	return taken;
+}
+
 // ---- maths ----
 struct V3
 {
@@ -381,6 +506,44 @@ double trace_ground(IScriptable *sq, double x, double y, double her_z, double hi
 	return best;
 }
 
+// A Bool field of one of the game's script blackboards: GetAllBlackboardDefs().<def>.<field> read from
+// BlackboardSystem.Get(<def>) - e.g. UI_System.IsInMenu. ok=false: something on the way was not there.
+bool bb_bool(IScriptable *bbs, const char *def_name, const char *field, bool &ok)
+{
+	ok = false;
+	if (!bbs)
+		return false;
+	StackArgs_t none;
+	Handle<IScriptable> all;
+	if (!ExecuteGlobalFunction("GetAllBlackboardDefs", &all, none) || !all)
+		return false;
+	CProperty *dp = all->GetType()->GetProperty(def_name);
+	if (!dp)
+		return false;
+	Handle<IScriptable> *def = dp->GetValuePtr<Handle<IScriptable>>(all.GetPtr());
+	if (!def || !*def)
+		return false;
+	CProperty *fp = (*def)->GetType()->GetProperty(field);
+	if (!fp)
+		return false;
+	void *id = fp->GetValuePtr<uint8_t>(def->GetPtr());
+	CBaseFunction *get = bbs->GetType()->GetFunction("Get");
+	Handle<IScriptable> board;
+	if (!get || !invoke(bbs, get, &board, { def }) || !board)
+		return false;
+	CBaseFunction *gb = board->GetType()->GetFunction("GetBool");
+	bool v = false;
+	if (!gb || !invoke(board.GetPtr(), gb, &v, { id }))
+		return false;
+	ok = true;
+	return v;
+}
+
+ULONGLONG now_ms_for_log()
+{
+	return GetTickCount64();
+}
+
 void probe(const Transform &cam, float fov)
 {
 	static ULONGLONG at = 0;
@@ -404,6 +567,15 @@ void tick()
 	{
 		g_recon_done = true;
 		recon();
+	}
+	{
+		static ULONGLONG at = 0;
+		const ULONGLONG now = GetTickCount64();
+		if (now >= at)
+		{
+			at = now + 2000;
+			recon2();
+		}
 	}
 	static const char *const kCam[] = { "gameICameraSystem", "gameCameraSystem", nullptr };
 	static const char *const kPlayer[] = { "cpPlayerSystem", "gameIPlayerSystem", nullptr };
@@ -456,6 +628,9 @@ void tick()
 			g_addon.identity("astra.cyberpunk2077", "Cyberpunk 2077");
 		if (g_addon.engine)
 			g_addon.engine("redengine4");
+		// a core loaded again (hot reload, a new session) starts on her feet: the seat it may have left her in is undone
+		if (g_addon.anchor)
+			g_addon.anchor("feet");
 		logf("add-on bound, provider API version %d", g_addon.version ? g_addon.version() : 0);
 	}
 
@@ -463,6 +638,39 @@ void tick()
 	Transform cam{};
 	float fov = 0;
 	const bool have_cam = fill(cams, g_b.cam_transform, &cam) && call(cams, g_b.cam_fov, &fov) && fov > 1 && fov < 179;
+	if (g_set.cam_data && cams)
+	{
+		static ULONGLONG at = 0;
+		static CBaseFunction *gd = nullptr;
+		static bool tried = false;
+		if (!tried)
+		{
+			tried = true;
+			gd = getter(cams->GetType(), "GetActiveCameraData", "entCameraData");
+			logf("GetActiveCameraData %p", gd);
+		}
+		const ULONGLONG now = GetTickCount64();
+		if (gd && now >= at)
+		{
+			at = now + 2000;
+			alignas(16) struct Raw
+			{
+				uint8_t b[0x90];
+			} raw{};
+			if (call(cams, gd, &raw))
+			{
+				char line[2048];
+				int n = std::snprintf(line, sizeof(line), "camdata:");
+				for (int i = 0; i < 0x90; i += 4)
+				{
+					float fv;
+					std::memcpy(&fv, raw.b + i, 4);
+					n += std::snprintf(line + n, sizeof(line) - n, " %02x:%g", i, fv);
+				}
+				logf("%s", line);
+			}
+		}
+	}
 
 	// the player
 	Handle<IScriptable> player;
@@ -479,14 +687,54 @@ void tick()
 	bool paused = false;
 	if (g_b.paused)
 		call(times, g_b.paused, &paused);
+	static const char *const kBb[] = { "gameBlackboardSystem", nullptr };
+	bool in_menu_ok = false;
+	const bool in_menu = bb_bool(game_system(kBb), "UI_System", "IsInMenu", in_menu_ok);
 	// in a vehicle: his position is his seat (hidden for now - she does not stand in the road beside the car)
 	bool mounted = false;
+	Handle<IScriptable> vehicle;
 	if (have_player)
 	{
-		Handle<IScriptable> vehicle;
 		CBaseFunction *gm = getter(player->GetType(), "GetMountedVehicle", "handle:");
 		if (gm && call(player.GetPtr(), gm, &vehicle) && vehicle)
 			mounted = true;
+	}
+	// her seat: V's seat mirrored across the car's centre line - only when V drives (his seat on the car's left) and
+	// the vehicle is a car (a bike has no seat beside him)
+	bool seated = false;
+	V3 seat{}, vfwd{}, vup{};
+	if (mounted && g_set.ride)
+	{
+		Vector4 vpos{};
+		Quaternion vrot{};
+		CClass *vc = vehicle->GetType();
+		const char *vname = vc->name.ToString();
+		const bool bike = vname && strstr(vname, "Bike");
+		if (!bike && call(vehicle.GetPtr(), getter(vc, "GetWorldPosition", "Vector4"), &vpos) &&
+			call(vehicle.GetPtr(), getter(vc, "GetWorldOrientation", "Quaternion"), &vrot))
+		{
+			const V3 right = rotate(vrot, { 1, 0, 0 }), fwd = rotate(vrot, { 0, 1, 0 }), up = rotate(vrot, { 0, 0, 1 });
+			const V3 d{ ppos.X - vpos.X, ppos.Y - vpos.Y, ppos.Z - vpos.Z };
+			const double lx = d.x * right.x + d.y * right.y + d.z * right.z;
+			const double ly = d.x * fwd.x + d.y * fwd.y + d.z * fwd.z;
+			const double lz = d.x * up.x + d.y * up.y + d.z * up.z;
+			const bool taken = front_passenger_taken(vehicle.GetPtr());
+			if (lx < -0.15 && !taken)
+			{
+				const double mx = -lx + g_set.seat_dx, my = ly + g_set.seat_dy, mz = lz + g_set.seat_dz;
+				seat = { vpos.X + right.x * mx + fwd.x * my + up.x * mz, vpos.Y + right.y * mx + fwd.y * my + up.y * mz,
+					vpos.Z + right.z * mx + fwd.z * my + up.z * mz };
+				vfwd = fwd, vup = up;
+				seated = true;
+			}
+			static ULONGLONG said = 0;
+			if (now_ms_for_log() >= said)
+			{
+				said = now_ms_for_log() + 2000;
+				logf("  vehicle %s: V local (%.2f %.2f %.2f), front passenger seat %s -> %s", vname ? vname : "?", lx, ly, lz,
+					taken ? "taken" : "free", seated ? "she rides beside him" : "no seat for her");
+			}
+		}
 	}
 	if (have_cam && g_set.probe)
 		probe(cam, fov);
@@ -504,16 +752,61 @@ void tick()
 			have_cam, cam.position.X, cam.position.Y, cam.position.Z, f.x, f.y, f.z, fov, have_player, ppos.X, ppos.Y, ppos.Z,
 			paused, bound, g_her.x, g_her.y, g_her.z, g_her.speed);
 		if (have_player)
-			logf("  player class %s, mounted %d, ground %.2f", player->GetType()->name.ToString(), mounted, g_ground);
+			logf("  player class %s, mounted %d, ground %.2f, in menu %d (%d)", player->GetType()->name.ToString(), mounted, g_ground,
+				in_menu, in_menu_ok);
 	}
 	if (!bound)
 		return;
-	if (!have_cam || !have_player || paused || mounted)
+	if (!have_cam || !have_player || paused || (mounted && !seated) || in_menu)
 	{
 		set_visible(0);
 		return;
 	}
 	set_visible(1);
+
+	static bool was_seated = false;
+	if (seated != was_seated)
+	{
+		was_seated = seated;
+		if (g_addon.anchor)
+			g_addon.anchor(seated ? "hips" : "feet");
+		if (g_addon.cue)
+			g_addon.cue(seated ? "play" : "resume", seated ? "seat" : "");
+		if (!seated)
+		{
+			// out of the car: she gets out on her side, a metre beyond her seat, and follows from there
+			const double ox = g_her.x - ppos.X, oy = g_her.y - ppos.Y;
+			const double l = std::hypot(ox, oy);
+			if (l > 1e-3)
+				g_her.x += ox / l * 1.0, g_her.y += oy / l * 1.0;
+			g_her.z = ppos.Z;
+			g_her.v = g_her.vx = g_her.vy = g_her.speed = 0;
+			g_her.going = false, g_her.has_aim = false;
+		}
+		logf(seated ? "she sits in the passenger seat" : "she gets out of the car");
+	}
+	if (seated)
+	{
+		g_her.x = seat.x, g_her.y = seat.y, g_her.z = seat.z;
+		g_her.yaw = std::atan2(vfwd.y, vfwd.x) * 180.0 / astra::follow::PI;
+		double hips[3];
+		float hf[3], hu[3], zero[3] = { 0, 0, 0 };
+		to_gl(seat, hips);
+		to_gl(vfwd, hf);
+		to_gl(vup, hu);
+		g_addon.avatar(hips, hf, hu, zero, 0.0f, 0, g_set.scale);
+		double eye[3];
+		float cf[3], cu[3];
+		to_gl({ cam.position.X, cam.position.Y, cam.position.Z }, eye);
+		to_gl(rotate(cam.orientation, { 0, 1, 0 }), cf);
+		to_gl(rotate(cam.orientation, { 0, 0, 1 }), cu);
+		g_frame++;
+		if (g_addon.camera2)
+			g_addon.camera2(g_frame, eye, cf, cu, fov * g_set.fov_scale, g_set.fov_horizontal, 0.0f, g_set.near_m, g_set.far_m);
+		else
+			g_addon.camera(g_frame, eye, cf, cu, fov * g_set.fov_scale, g_set.fov_horizontal, 0.0f, g_set.near_m);
+		return;
+	}
 
 	// her placement first, then the camera (the API's order)
 	const V3 pfwd = rotate(prot, { 0, 1, 0 });
