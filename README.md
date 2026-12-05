@@ -59,6 +59,7 @@ the path changes may show her once in the wrong colour space (ReShade's one unif
 | `include/astra_provider.h` | the provider API: a C ABI and the pipe's line protocol |
 | `shaders/AstraPassthrough.fx` | the compositing effect |
 | `runners/unreal/` | the Unreal runner: the AstraUE UE4SS mod, the UE4SS mod list, the `astra-gi.toml` manifest Astra's game launcher installs |
+| `runners/redengine/` | the REDengine providers: Cyberpunk 2077 (a RED4ext plugin) and The Witcher 3 (a script mod + `AstraW3.addon64`), their shared follow brain; see its README |
 | `tests/` | `tests/run.sh`: the core in native C++ (incl. the pass finder and pretone's rules over recorded sequences, the tone mapping through a port of Unreal's tonemapper), AstraUE against a stub of UE4SS, the effect through ReShade's own FX compiler and Wine's d3dcompiler, the WebSocket client under Wine |
 | `docs/LIVE-TEST.md` | how to try it in a real game (Scarlet Skips, S.T.A.L.K.E.R. 2) and what proves each piece |
 
