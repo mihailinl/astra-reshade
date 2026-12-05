@@ -44,6 +44,9 @@ struct Player
 	// is: she heads there instead
 	bool has_free_spot = false;
 	double free_x = 0, free_y = 0;
+	// the game's word that where she stands NOW is blocked (inside a parked car, a wall): she leaves for her spot even
+	// while he stands
+	bool her_blocked = false;
 };
 
 /// Her state, owned by the caller, kept between frames.
@@ -130,6 +133,35 @@ inline void nominal_spot(const Her &s, const Player &p, double &x, double &y)
 	y = p.y - fy * p.back * dscale + ry * p.side * dscale;
 }
 
+/// For a game that can only say whether ONE spot is free (a car parked there, a wall): the nearest free spot around him
+/// - her nominal offset turned by ±30°, ±60° ... 180° about him, at its own distance, then nearer, then further - the
+/// first one `is_free(x, y)` accepts. false: none is (she keeps her nominal spot).
+template <class Free>
+inline bool free_spot_around(const Her &s, const Player &p, Free is_free, double &x, double &y)
+{
+	double nx, ny;
+	nominal_spot(s, p, nx, ny);
+	const double ox = nx - p.x, oy = ny - p.y;
+	static const double kTurns[] = { 0, 30, -30, 60, -60, 90, -90, 120, -120, 150, -150, 180 };
+	static const double kScales[] = { 1.0, 0.7, 1.4 };
+	for (double t : kTurns)
+	{
+		const double r = t * PI / 180.0, c = std::cos(r), sn = std::sin(r);
+		for (double sc : kScales)
+		{
+			if (t == 0 && sc == 1.0)
+				continue; // the nominal spot itself: the caller found it blocked
+			const double cx = p.x + (ox * c - oy * sn) * sc, cy = p.y + (ox * sn + oy * c) * sc;
+			if (is_free(cx, cy))
+			{
+				x = cx, y = cy;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 /// One frame of the follow brain. `ground`: the height under her (NaN: the player's).
 inline void step(Her &s, const Player &p, const Motion &m, double dt, double ground = NAN)
 {
@@ -178,6 +210,8 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 				ux = (s.x - p.x) / to_player, uy = (s.y - p.y) / to_player;
 			s.aim_x = p.x + ux * r, s.aim_y = p.y + uy * r, s.has_aim = true;
 		}
+		if (p.her_blocked)
+			s.aim_x = tx, s.aim_y = ty, s.has_aim = true;
 		if (s.has_aim)
 			goal_x = s.aim_x, goal_y = s.aim_y;
 		else
@@ -187,7 +221,9 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 		s.has_aim = false;
 	double dx = goal_x - s.x, dy = goal_y - s.y;
 	double d = std::hypot(dx, dy);
-	if (s.has_aim && d <= near_enough)
+	// stepping out of a blocked place she goes all the way to her free spot: "near enough" would leave her half in a car
+	const double arrive = p.her_blocked ? 0.05 : near_enough;
+	if (s.has_aim && d <= arrive)
 		s.has_aim = false;
 
 	double want;
@@ -196,7 +232,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	else if (s.going)
 		want = std::min(catchup_want(pspeed, d, near_enough), std::max(pspeed * 1.5, CALM_PACE));
 	else
-		want = std::min(catchup_want(pspeed, d, near_enough), std::max(WALK_PACE, s.v - SETTLE * dt));
+		want = std::min(catchup_want(pspeed, d, arrive), std::max(WALK_PACE, s.v - SETTLE * dt));
 	s.v = accel_brake(s.v, want, dt);
 	const double stepd = std::min(s.v * dt, d);
 	double mx = 0, my = 0;

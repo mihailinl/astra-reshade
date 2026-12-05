@@ -15,15 +15,16 @@ ReShade (the add-on build) and `astra.addon64` are installed as for any game (th
 | she hides | menus (`IsInMenu`), pause, a loading screen or the start screen (the simulation clock `GetSimTime` stands while frames go on; after a load she waits 1.5 s more, the clock runs before the screen lifts off black), a car whose front passenger seat is taken, a bike. In the photo mode (`PhotoMode.IsActive`) she stays and stands still (`[her] PhotoMode=0` hides her): the game's own photo never has her, a Steam or Game Bar screenshot does | a frame number that stops (pause, menus, inventory, popups), loading, dialogue or cutscene, free camera, horse (`[her] HideOnHorse`), boat, swimming |
 | she rides | the passenger seat of V's car, `play seat` cue | - |
 | her ground | a raycast under her | the navmesh (`NavigationComputeZ`) |
-| her spot | behind and right of V (first person: the follow brain's FIRST_PERSON_SCALE) | beside Geralt (`[her] Back=0.2`, `Side=1.1`: the camera hangs ~2.5 m behind him); moved off fences and walls by `NavigationCircleTest` / `NavigationFindSafeSpot` |
+| her spot | behind and right of V (first person: the follow brain's FIRST_PERSON_SCALE); moved off parked cars (rays down through the `Vehicle` collision group) and walls (the human navmesh, `FindPointInSphereOnlyHumanNavmesh` - only where V himself stands on it) to the nearest free spot around him (the follow brain's `free_spot_around`); put inside a car, she steps out | beside Geralt (`[her] Back=0.2`, `Side=1.1`: the camera hangs ~2.5 m behind him); moved off fences and walls by `NavigationCircleTest` / `NavigationFindSafeSpot` |
 | settings | `red4ext\plugins\AstraRED4\AstraRED4.ini` | `bin\x64_dx12\AstraW3.ini` |
 
 Both read their ini every 2 s, so the knobs below can be tried in a running game:
 
 - `[camera] Near`, `Far` (0: infinite), `FovScale`; W3 also `FovMode` (0: the probe, 1: `GetFov` as horizontal,
   2: `GetFov` as vertical)
-- `[her] Follow` (0: she stays where she is), `Scale`, `Ground`; Cyberpunk also `Ride`, `PhotoMode`; W3 also `Back`,
-  `Side`, `FreeSpot`, `HideOnHorse`
+- `[her] Follow` (0: she stays where she is), `Scale`, `Ground`, `FreeSpot`; Cyberpunk also `Ride`, `PhotoMode`; W3
+  also `Back`, `Side`, `HideOnHorse`
+- Cyberpunk `[debug] BlockProbe=1`: every 2 s, what stands at her spot (a ray per collision group, the navmesh)
 - `[debug] PlaceAhead=<metres>`: puts her that far ahead of the camera, once per value: with `Follow=0`, the way to
   measure a game's near plane (too small a `Near` and the ground in front eats her feet, then her legs)
 
@@ -59,6 +60,6 @@ stack and buffer.
 - The Witcher 3: the sun (no script getter for its direction: the add-on's light comes from the picture), dialogue
   hiding checked only through the flag, not seen live; her path to her spot is not tested (she may cut through a
   fence on the way); a launcher manifest.
-- Cyberpunk 2077: her spot is not checked against obstacles (she can stand inside a parked car, or on the road in
-  traffic); she draws over the photo mode's panel (the add-on draws at Present, after the game's UI); the start screen
+- Cyberpunk 2077: her way TO her spot is not checked (she may cut through a car); the road is navmesh like the
+  pavement, so she may stand in traffic; she draws over the photo mode's panel (the add-on draws at Present, after the game's UI); the start screen
   before the main menu is covered by the stopped clock in theory, not yet seen; the sun.

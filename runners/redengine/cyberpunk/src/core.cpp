@@ -84,6 +84,8 @@ struct Settings
 	int cam_data = 0;       // debug: log GetActiveCameraData's raw floats every 2 s
 	float seat_dx = 0, seat_dy = 0, seat_dz = 0; // debug: her seat moved in the car's frame (right, forward, up)
 	float place_ahead = 0;  // debug: > 0 puts her this far ahead of the camera (on the ground there), once per value
+	int block_probe = 0;    // debug: log what stands at her spot (rays by collision group, the human navmesh) every 2 s
+	int free_spot = 1;      // her spot moved off parked cars and walls (0: she takes her spot whatever stands there)
 	ULONGLONG read_at = 0;
 } g_set;
 
@@ -118,6 +120,8 @@ void read_settings()
 	g_set.seat_dy = ini_float(L"debug", L"SeatY", 0, p);
 	g_set.seat_dz = ini_float(L"debug", L"SeatZ", 0, p);
 	g_set.ride = static_cast<int>(ini_float(L"her", L"Ride", 1, p));
+	g_set.block_probe = static_cast<int>(ini_float(L"debug", L"BlockProbe", 0, p));
+	g_set.free_spot = static_cast<int>(ini_float(L"her", L"FreeSpot", 1, p));
 	g_set.photo_mode = static_cast<int>(ini_float(L"her", L"PhotoMode", 1, p));
 }
 
@@ -403,6 +407,21 @@ CBaseFunction *find_global(const char *short_name, std::initializer_list<const c
 	return found;
 }
 
+/// A native static of a class (ScriptGameInstance.GetNavigationSystem) - those are not among the global functions.
+CBaseFunction *find_class_static(const char *cls_name, const char *short_name)
+{
+	CClass *cls = CRTTISystem::Get()->GetClass(cls_name);
+	if (!cls)
+		return nullptr;
+	for (auto fn : cls->staticFuncs)
+	{
+		const char *sn = fn ? fn->shortName.ToString() : nullptr;
+		if (sn && std::strcmp(sn, short_name) == 0)
+			return fn;
+	}
+	return nullptr;
+}
+
 /// Is the car's front passenger seat taken (a companion of the quest, a hitchhiker)? Then she is not in the car.
 bool front_passenger_taken(IScriptable *vehicle)
 {
@@ -508,6 +527,126 @@ double trace_ground(IScriptable *sq, double x, double y, double her_z, double hi
 			best = z;
 	}
 	return best;
+}
+
+// ---- her spot: free of parked cars and walls ----
+// The human navmesh's point nearest (x, y, z) within `radius` (the navigation system's
+// FindPointInSphereOnlyHumanNavmesh): false - none there (inside a wall, a building, a fence). ok=false: the query
+// could not be made.
+bool nav_find_point(double x, double y, double z, float radius, Vector4 &pt, bool &ok)
+{
+	ok = false;
+	static CBaseFunction *nav_get = nullptr, *find_pt = nullptr;
+	static bool looked = false;
+	if (!looked)
+	{
+		looked = true;
+		nav_get = find_global("GetNavigationSystem", { "ScriptGameInstance" });
+		if (!nav_get)
+			nav_get = find_class_static("ScriptGameInstance", "GetNavigationSystem");
+		logf("navigation system getter %p", nav_get);
+	}
+	if (!nav_get)
+		return false;
+	ScriptGameInstance gi;
+	Handle<IScriptable> nav;
+	if (!invoke(nullptr, nav_get, &nav, { &gi }) || !nav)
+		return false;
+	if (!find_pt)
+	{
+		CBaseFunction *fn = nav->GetType()->GetFunction("FindPointInSphereOnlyHumanNavmesh");
+		if (fn && fn->params.size() == 4 && fn->returnType &&
+			type_name(fn->returnType->type) == "worldNavigationScriptFindPointResult")
+			find_pt = fn;
+		logf("FindPointInSphereOnlyHumanNavmesh %p (%s)", find_pt, nav->GetType()->name.ToString());
+		if (!find_pt)
+			return false;
+	}
+	Vector4 c{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z), 1.0f };
+	int32_t agent = 0; // NavGenAgentSize::Human
+	bool detail = true;
+	alignas(16) uint8_t res[0x20]{}; // status (worldNavigationRequestStatus, 0: OK) at 0, the point at 0x10
+	if (!invoke(nav.GetPtr(), find_pt, res, { &c, &radius, &agent, &detail }))
+		return false;
+	ok = true;
+	pt = *reinterpret_cast<const Vector4 *>(res + 0x10);
+	return *reinterpret_cast<const int32_t *>(res) == 0;
+}
+
+// A car (any vehicle) standing at (x, y): a ray down through the Vehicle collision group from above a van's roof to her
+// ankles (measured 2026-12-06: a parked car's roof 1.49 m over the road; the navmesh runs on under a car).
+bool car_at(IScriptable *sq, double x, double y, double z)
+{
+	if (!sq || !g_b.raycast)
+		return false;
+	// her centre and four points her shoulders' width around it: one ray at the centre let her stand 6 cm off a door,
+	// half of her inside it
+	static const double kAround[][2] = { { 0, 0 }, { 0.3, 0 }, { -0.3, 0 }, { 0, 0.3 }, { 0, -0.3 } };
+	CName group("Vehicle");
+	for (const auto &o : kAround)
+	{
+		Vector4 a{ static_cast<float>(x + o[0]), static_cast<float>(y + o[1]), static_cast<float>(z + 3.0), 1.0f };
+		Vector4 b{ static_cast<float>(x + o[0]), static_cast<float>(y + o[1]), static_cast<float>(z + 0.15), 1.0f };
+		bool static_only = false, dynamic_only = false, hit = false;
+		alignas(16) uint8_t res[0x80]{};
+		if (invoke(sq, g_b.raycast, &hit, { &a, &b, &group, res, &static_only, &dynamic_only }) && hit)
+			return true;
+	}
+	return false;
+}
+
+// Is the human navmesh under (x, y, z) - within 0.35 m of it? ok=false: no navigation system to ask.
+bool on_navmesh(double x, double y, double z, bool &ok)
+{
+	Vector4 pt{};
+	const bool on = nav_find_point(x, y, z, 1.0f, pt, ok);
+	return ok && on && std::hypot(pt.X - x, pt.Y - y) < 0.35;
+}
+
+// Her spot (x, y) at his height z is free: no car on it, and - `use_nav`: where he stands has the human navmesh, so it
+// speaks - the navmesh under it (a wall, a building, a fence has none). Off the navmesh himself (a roof he jumped
+// onto) every spot around him would be "blocked": there only cars count.
+bool spot_free(IScriptable *sq, double x, double y, double z, bool use_nav)
+{
+	if (car_at(sq, x, y, z))
+		return false;
+	if (!use_nav)
+		return true;
+	bool ok = false;
+	return on_navmesh(x, y, z, ok) || !ok;
+}
+
+// debug: what stands at (x, y) between her feet and her head - a vertical ray per collision group (any hit, static or
+// dynamic), and the human navmesh's nearest point within 0.5 m
+void block_probe(IScriptable *sq, double x, double y, double z)
+{
+	if (!sq || !g_b.raycast)
+		return;
+	char line[1024];
+	int n = std::snprintf(line, sizeof line, "  block probe at (%.2f %.2f %.2f):", x, y, z);
+	static const char *const kGroups[] = { "Vehicle", "Chassis", "Dynamic", "Static", "Terrain", "Destructible", "PlayerBlocker",
+		"Interaction", "AI" };
+	Vector4 a{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z + 1.7), 1.0f };
+	Vector4 b{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z + 0.1), 1.0f };
+	for (const char *gname : kGroups)
+	{
+		CName group(gname);
+		bool static_only = false, dynamic_only = false, hit = false;
+		alignas(16) uint8_t res[0x80]{};
+		if (!invoke(sq, g_b.raycast, &hit, { &a, &b, &group, res, &static_only, &dynamic_only }))
+			n += std::snprintf(line + n, sizeof line - n, " %s:err", gname);
+		else if (hit)
+			n += std::snprintf(line + n, sizeof line - n, " %s:%.2f", gname, reinterpret_cast<const Vector3 *>(res)->Z - z);
+	}
+	Vector4 pt{};
+	bool ok = false;
+	const bool on = nav_find_point(x, y, z, 0.5f, pt, ok);
+	if (!ok)
+		n += std::snprintf(line + n, sizeof line - n, " | navmesh query failed");
+	else
+		n += std::snprintf(line + n, sizeof line - n, " | navmesh %s (%.2f %.2f %.2f) off %.2f", on ? "point" : "none", pt.X, pt.Y, pt.Z,
+			on ? std::hypot(pt.X - x, pt.Y - y) : 0.0);
+	logf("%s", line);
 }
 
 // A Bool field of one of the game's script blackboards: GetAllBlackboardDefs().<def>.<field> read from
@@ -873,6 +1012,15 @@ void tick()
 	p.yaw = std::atan2(pfwd.y, pfwd.x) * 180.0 / astra::follow::PI;
 	p.camera_dist = std::hypot(cam.position.X - ppos.X, cam.position.Y - ppos.Y);
 	g_motion.sample(p.x, p.y, now_ms / 1000.0);
+	if (g_set.block_probe && g_her.placed)
+	{
+		static ULONGLONG at = 0;
+		if (now_ms >= at)
+		{
+			at = now_ms + 2000;
+			block_probe(sq, g_her.x, g_her.y, g_her.z);
+		}
+	}
 	if (g_set.ground && g_her.placed)
 	{
 		static ULONGLONG trace_at = 0;
@@ -905,6 +1053,36 @@ void tick()
 			g_her.v = g_her.vx = g_her.vy = g_her.speed = 0;
 			logf("placed ahead %.1f m: (%.2f %.2f %.2f)", g_set.place_ahead, g_her.x, g_her.y, g_her.z);
 		}
+	}
+	// her spot off parked cars and walls: asked 4 times a second, the answer kept between
+	if (g_set.free_spot && g_her.placed)
+	{
+		static ULONGLONG at = 0;
+		static bool has = false, blocked = false;
+		static double fx = 0, fy = 0;
+		if (now_ms >= at)
+		{
+			at = now_ms + 250;
+			double nx, ny;
+			astra::follow::nominal_spot(g_her, p, nx, ny);
+			bool nav_ok = false;
+			const bool use_nav = on_navmesh(p.x, p.y, p.z, nav_ok);
+			auto is_free = [&](double x, double y) { return spot_free(sq, x, y, p.z, use_nav); };
+			const bool was = has;
+			has = !is_free(nx, ny) && astra::follow::free_spot_around(g_her, p, is_free, fx, fy);
+			if (has && !was)
+				logf("her spot (%.2f %.2f) is blocked (a car, a wall): she takes (%.2f %.2f)", nx, ny, fx, fy);
+			else if (!has && was)
+				logf("her spot is free again");
+			// where she stands now: a car parked on her, a wall she was put in - she steps out even while he stands
+			const bool was_blocked = blocked;
+			blocked = !is_free(g_her.x, g_her.y);
+			if (blocked != was_blocked)
+				logf(blocked ? "she stands in a car or a wall at (%.2f %.2f): she steps out" : "she stands free at (%.2f %.2f)",
+					g_her.x, g_her.y);
+		}
+		p.has_free_spot = has, p.free_x = fx, p.free_y = fy;
+		p.her_blocked = blocked;
 	}
 	// in the photo mode the world stands still and so does she, wherever the drone camera flies
 	if (!g_her.placed || (g_set.follow && !photo))
