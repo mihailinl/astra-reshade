@@ -57,9 +57,9 @@ stack and buffer.
 
 ## Open
 
-- The Witcher 3: the sun (no script getter for its direction: the add-on's light comes from the picture), dialogue
-  hiding checked only through the flag, not seen live; her path to her spot is not tested (she may cut through a
-  fence on the way); a launcher manifest.
+- The Witcher 3: the sun (no script getter for its direction: the add-on's light comes from the picture); her way to
+  her spot is not tested (she may cut through a fence on the way); a launcher manifest. Dialogue hides her (seen live
+  2026-12-06 at the Seven Cats notice board: flag 4 through the whole scene).
 - Cyberpunk 2077: her way TO her spot is not checked (she may cut through a car); the road is navmesh like the
   pavement, so she may stand in traffic; she draws over the photo mode's panel (the add-on draws at Present, after the
   game's UI); the sun.
