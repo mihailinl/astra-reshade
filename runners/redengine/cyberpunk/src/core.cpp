@@ -1,0 +1,615 @@
+// AstraRED4: Astra in Cyberpunk 2077 (REDengine 4) - the game's half, a RED4ext plugin.
+//
+// It is a PROVIDER of the astra-reshade add-on (include/astra_provider.h): every frame of the game's Running state,
+// on the game's main thread, it reads the game's active camera (CameraSystem) and the player (PlayerSystem's local
+// player object), walks Astra beside the player (common/follow.hpp), and hands camera + her placement to
+// astra.addon64, loaded by ReShade in the same process. The add-on does the rest: the link to her engine, her picture,
+// the re-projection onto the presented camera, the depth test against the game's depth buffer.
+//
+// The game is reached only through its RTTI, by NAME (CRTTISystem: classes, their script functions), never through
+// addresses, so a game patch that keeps the script API keeps this working. Every function is checked against the
+// signature it is called with (return type by name, no inputs) before it is called; a mismatch is logged once and
+// that input is simply absent (no camera: she is hidden by the add-on after 0.3 s).
+//
+// Coordinates: REDengine's world is right-handed, Z up, metres (x east, y north). glTF's (the provider API's) is
+// right-handed, Y up: gl = (x, z, -y).
+//
+// AstraRED4.ini beside the plugin (re-read every 2 s, so a running game can be tuned): [camera] FovHorizontal,
+// FovScale, Near, Far; [debug] Recon (dump the RTTI the plugin reads into astra-recon.txt at the first frame).
+
+#define _CRT_SECURE_NO_WARNINGS
+#include <RED4ext/RED4ext.hpp>
+#include <RED4ext/Scripting/Natives/Transform.hpp>
+#include <RED4ext/Scripting/Stack.hpp>
+#include <RED4ext/Scripting/Utils.hpp>
+
+#include "core.h"
+#include "../../common/astra_addon.hpp"
+#include "../../common/follow.hpp"
+
+#include <windows.h>
+
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <initializer_list>
+#include <vector>
+
+namespace
+{
+using namespace RED4ext;
+
+v1::PluginHandle g_handle = nullptr;
+const v1::Sdk *g_sdk = nullptr;
+std::wstring g_dir; // the plugin's folder, with a trailing backslash
+FILE *g_log = nullptr;
+int g_log_lines = 0;
+astra::Addon g_addon;
+
+void logf(const char *fmt, ...)
+{
+	if (!g_log || g_log_lines > 5000)
+		return;
+	char buf[1024];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof buf, fmt, ap);
+	va_end(ap);
+	SYSTEMTIME t;
+	GetLocalTime(&t);
+	fprintf(g_log, "%02d:%02d:%02d.%03d %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, buf);
+	fflush(g_log);
+	g_log_lines++;
+}
+
+// ---- settings (AstraRED4.ini) ----
+struct Settings
+{
+	int fov_horizontal = 0; // GetActiveCameraFOV spans the height (0) or the width (1)
+	float fov_scale = 1.0f; // a correction factor on the FOV the game reports
+	float near_m = 0.05f;
+	float far_m = 0.0f;     // 0: infinite reversed Z
+	int recon = 1;
+	int follow = 1;         // 0: she stands where she was first put
+	float scale = 1.0f;
+	int probe = 0;          // write the camera every 100 ms into cam-now.txt (the FOV measurement)
+	int ground = 1;         // trace the ground under her
+	float place_ahead = 0;  // debug: > 0 puts her this far ahead of the camera (on the ground there), once per value
+	ULONGLONG read_at = 0;
+} g_set;
+
+float ini_float(const wchar_t *sec, const wchar_t *key, float def, const std::wstring &path)
+{
+	wchar_t buf[64];
+	GetPrivateProfileStringW(sec, key, L"", buf, 64, path.c_str());
+	if (!buf[0])
+		return def;
+	return static_cast<float>(_wtof(buf));
+}
+
+void read_settings()
+{
+	const ULONGLONG now = GetTickCount64();
+	if (now < g_set.read_at)
+		return;
+	g_set.read_at = now + 2000;
+	const std::wstring p = g_dir + L"AstraRED4.ini";
+	g_set.fov_horizontal = static_cast<int>(ini_float(L"camera", L"FovHorizontal", 0, p));
+	g_set.fov_scale = ini_float(L"camera", L"FovScale", 1.0f, p);
+	g_set.near_m = ini_float(L"camera", L"Near", 0.05f, p);
+	g_set.far_m = ini_float(L"camera", L"Far", 0.0f, p);
+	g_set.recon = static_cast<int>(ini_float(L"debug", L"Recon", 1, p));
+	g_set.follow = static_cast<int>(ini_float(L"her", L"Follow", 1, p));
+	g_set.scale = ini_float(L"her", L"Scale", 1.0f, p);
+	g_set.probe = static_cast<int>(ini_float(L"debug", L"Probe", 0, p));
+	g_set.ground = static_cast<int>(ini_float(L"her", L"Ground", 1, p));
+	g_set.place_ahead = ini_float(L"debug", L"PlaceAhead", 0, p);
+}
+
+// ---- RTTI helpers ----
+std::string type_name(rtti::IType *t)
+{
+	if (!t)
+		return "void";
+	const char *s = t->GetName().ToString();
+	return s ? s : "?";
+}
+
+void dump_func(FILE *f, CBaseFunction *fn, bool is_static)
+{
+	std::string line = is_static ? "   static " : "   ";
+	line += fn->shortName.ToString() ? fn->shortName.ToString() : "?";
+	line += "(";
+	for (uint32_t i = 0; i < fn->params.size(); i++)
+	{
+		auto p = fn->params[i];
+		if (i)
+			line += ", ";
+		if (p->flags.isOut)
+			line += "out ";
+		line += p->name.ToString() ? p->name.ToString() : "?";
+		line += ": " + type_name(p->type);
+	}
+	line += ") -> ";
+	line += fn->returnType ? type_name(fn->returnType->type) : "void";
+	if (fn->flags.isNative)
+		line += "  [native]";
+	fprintf(f, "%s\n", line.c_str());
+}
+
+void dump_class(FILE *f, const char *name, bool parents)
+{
+	auto rtti = CRTTISystem::Get();
+	CClass *cls = rtti->GetClass(name);
+	if (!cls)
+	{
+		const CName script = rtti->ConvertScriptToNativeName(name);
+		cls = rtti->GetClass(script);
+	}
+	if (!cls)
+	{
+		fprintf(f, "== %s: no such class\n", name);
+		return;
+	}
+	for (CClass *c = cls; c; c = c->parent)
+	{
+		fprintf(f, "== %s\n", c->name.ToString());
+		for (auto p : c->props)
+			fprintf(f, "   prop %s: %s\n", p->name.ToString(), type_name(p->type).c_str());
+		for (auto fn : c->funcs)
+			dump_func(f, fn, false);
+		for (auto fn : c->staticFuncs)
+			dump_func(f, fn, true);
+		if (!parents)
+			break;
+	}
+}
+
+bool has_any(const char *s, const char *const *words)
+{
+	if (!s)
+		return false;
+	for (; *words; words++)
+		if (strstr(s, *words))
+			return true;
+	return false;
+}
+
+void recon()
+{
+	FILE *f = _wfopen((g_dir + L"astra-recon.txt").c_str(), L"w");
+	if (!f)
+		return;
+	auto rtti = CRTTISystem::Get();
+	static const char *const kWords[] = { "Camera", "Weather", "TimeSystem", "PhotoMode", "SpatialQueries", "PlayerSystem",
+		"Sun", "Loading", "Pause", "Braindance", nullptr };
+	fprintf(f, "#### types whose name has a keyword\n");
+	rtti->types.for_each([&](const CName &n, rtti::IType *&) {
+		const char *s = n.ToString();
+		if (has_any(s, kWords))
+			fprintf(f, "%s\n", s);
+	});
+	static const char *const kGlobals[] = { "GetPlayer", "Camera", "IsPaused", "Weather", nullptr };
+	fprintf(f, "#### global functions\n");
+	rtti->funcs.for_each([&](const CName &n, CGlobalFunction *&fn) {
+		const char *s = n.ToString();
+		if (has_any(s, kGlobals) && fn)
+			dump_func(f, fn, false);
+	});
+	fprintf(f, "#### classes\n");
+	static const char *const kClasses[] = { "gameCameraSystem", "gameICameraSystem", "cpPlayerSystem", "gameTimeSystem",
+		"gameWeatherSystem", "gameSpatialQueriesSystem", "entBaseCameraComponent", "gameCameraComponent",
+		"gameFPPCameraComponent", "gameTPPCameraComponent", "worldWeatherScriptInterface", "gamePhotoModeSystem",
+		"gameIGameSystem", "ScriptGameInstance", "gameuiGameSystemUI", "inkISystemRequestsHandler", "gameBlackboardSystem",
+		"worldRuntimeInfo", "vehicleBaseObject", "worldWeatherScriptInterface", "gameIBlackboard", nullptr };
+	for (const char *const *c = kClasses; *c; c++)
+		dump_class(f, *c, false);
+	dump_class(f, "PlayerPuppet", true);
+	fclose(f);
+	logf("recon written");
+}
+
+CClass *find_class(const char *name)
+{
+	auto rtti = CRTTISystem::Get();
+	CClass *c = rtti->GetClass(name);
+	if (!c)
+		c = rtti->GetClass(rtti->ConvertScriptToNativeName(name));
+	return c;
+}
+
+IScriptable *game_system(const char *const *names)
+{
+	auto engine = CGameEngine::Get();
+	if (!engine || !engine->framework || !engine->framework->gameInstance)
+		return nullptr;
+	auto rtti = CRTTISystem::Get();
+	for (; *names; names++)
+	{
+		rtti::IType *t = rtti->GetType(*names);
+		if (!t)
+			continue;
+		IScriptable *s = engine->framework->gameInstance->GetSystem(t);
+		if (s)
+			return s;
+	}
+	return nullptr;
+}
+
+// A function of `cls` (or its parents) with no parameters that returns `ret` (by name, or a prefix ending in ':').
+CBaseFunction *getter(CClass *cls, const char *name, const char *ret)
+{
+	if (!cls)
+		return nullptr;
+	CBaseFunction *fn = cls->GetFunction(name);
+	if (!fn)
+		return nullptr;
+	if (fn->params.size() != 0 || !fn->returnType)
+		return nullptr;
+	const std::string t = type_name(fn->returnType->type);
+	const size_t n = strlen(ret);
+	const bool prefix = n && ret[n - 1] == ':';
+	if (prefix ? t.compare(0, n, ret) != 0 : t != ret)
+		return nullptr;
+	return fn;
+}
+
+template <class T>
+bool call(IScriptable *self, CBaseFunction *fn, T *out)
+{
+	if (!self || !fn)
+		return false;
+	StackArgs_t args;
+	return ExecuteFunction(self, fn, out, args);
+}
+
+// A function of `cls` (or its parents) with ONE parameter of type `arg` it writes into (the native fills the reference:
+// CameraSystem.GetActiveCameraWorldTransform(transform: Transform) -> Bool), returning Bool.
+CBaseFunction *filler(CClass *cls, const char *name, const char *arg)
+{
+	if (!cls)
+		return nullptr;
+	CBaseFunction *fn = cls->GetFunction(name);
+	if (!fn || fn->params.size() != 1 || type_name(fn->params[0]->type) != arg)
+		return nullptr;
+	if (fn->returnType && type_name(fn->returnType->type) != "Bool")
+		return nullptr;
+	return fn;
+}
+
+template <class T>
+bool fill(IScriptable *self, CBaseFunction *fn, T *out)
+{
+	if (!self || !fn)
+		return false;
+	StackArgs_t args;
+	args.emplace_back(fn->params[0]->type, out);
+	bool ok = false;
+	if (!ExecuteFunction(self, fn, fn->returnType ? &ok : nullptr, args))
+		return false;
+	return fn->returnType ? ok : true;
+}
+
+// Call `fn` with arguments given as pointers to values of its parameters' types (out ones are written through).
+bool invoke(IScriptable *self, CBaseFunction *fn, void *ret, std::initializer_list<void *> argv)
+{
+	if (!fn || argv.size() != fn->params.size())
+		return false;
+	StackArgs_t args;
+	uint32_t i = 0;
+	for (void *v : argv)
+		args.emplace_back(fn->params[i++]->type, v);
+	return ExecuteFunction(self, fn, ret, args);
+}
+
+// ---- maths ----
+struct V3
+{
+	double x, y, z;
+};
+
+V3 rotate(const Quaternion &q, V3 v)
+{
+	// v' = v + w t + q x t, t = 2 q x v
+	const double qx = q.i, qy = q.j, qz = q.k, qw = q.r;
+	const double tx = 2 * (qy * v.z - qz * v.y), ty = 2 * (qz * v.x - qx * v.z), tz = 2 * (qx * v.y - qy * v.x);
+	return { v.x + qw * tx + (qy * tz - qz * ty), v.y + qw * ty + (qz * tx - qx * tz), v.z + qw * tz + (qx * ty - qy * tx) };
+}
+
+void to_gl(V3 r, double out[3])
+{
+	out[0] = r.x, out[1] = r.z, out[2] = -r.y;
+}
+void to_gl(V3 r, float out[3])
+{
+	out[0] = static_cast<float>(r.x), out[1] = static_cast<float>(r.z), out[2] = static_cast<float>(-r.y);
+}
+
+// ---- the frame ----
+struct Bound
+{
+	CClass *cam_cls = nullptr, *player_sys_cls = nullptr, *time_cls = nullptr;
+	CBaseFunction *cam_transform = nullptr, *cam_fov = nullptr, *player_obj = nullptr, *paused = nullptr;
+	CBaseFunction *raycast = nullptr;
+	bool cam_tried = false, player_tried = false, time_tried = false, sq_tried = false;
+} g_b;
+
+astra::follow::Her g_her;
+double g_ground = NAN;
+ULONGLONG g_ground_at = 0;
+astra::follow::Motion g_motion;
+unsigned long long g_frame = 0;
+ULONGLONG g_last_tick = 0, g_status_at = 0;
+bool g_identity_sent = false, g_recon_done = false;
+int g_visible = -1;
+
+void set_visible(int v)
+{
+	if (v == g_visible)
+		return;
+	g_visible = v;
+	if (g_addon.visible)
+		g_addon.visible(v);
+	logf("visible %d", v);
+}
+
+// The ground under (x, y): a ray down through the Static collision group, from above the higher of her and his feet
+// to below the lower. A hit higher than a step above his feet is a car roof, a table, a crate - not hers (NaN).
+double trace_ground(IScriptable *sq, double x, double y, double her_z, double his_z)
+{
+	if (!sq || !g_b.raycast)
+		return NAN;
+	Vector4 a{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(std::max(her_z, his_z) + 1.0), 1.0f };
+	Vector4 b{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(std::min(her_z, his_z) - 3.0), 1.0f };
+	static const char *const kGroups[] = { "Static", "Terrain" };
+	double best = NAN;
+	for (const char *gname : kGroups)
+	{
+		CName group(gname);
+		bool static_only = true, dynamic_only = false, hit = false;
+		alignas(16) uint8_t res[0x80]{};
+		if (!invoke(sq, g_b.raycast, &hit, { &a, &b, &group, res, &static_only, &dynamic_only }) || !hit)
+			continue;
+		const float z = reinterpret_cast<const Vector3 *>(res)->Z;
+		if (z > his_z + 0.5)
+			continue;
+		if (std::isnan(best) || z > best)
+			best = z;
+	}
+	return best;
+}
+
+void probe(const Transform &cam, float fov)
+{
+	static ULONGLONG at = 0;
+	const ULONGLONG now = GetTickCount64();
+	if (now < at)
+		return;
+	at = now + 100;
+	FILE *f = _wfopen((g_dir + L"cam-now.txt").c_str(), L"w");
+	if (!f)
+		return;
+	const V3 fw = rotate(cam.orientation, { 0, 1, 0 });
+	fprintf(f, "%llu %.6f %.6f %.6f %.7f %.7f %.7f %.5f\n", static_cast<unsigned long long>(now), cam.position.X, cam.position.Y,
+		cam.position.Z, fw.x, fw.y, fw.z, fov);
+	fclose(f);
+}
+
+void tick()
+{
+	read_settings();
+	if (!g_recon_done && g_set.recon)
+	{
+		g_recon_done = true;
+		recon();
+	}
+	static const char *const kCam[] = { "gameICameraSystem", "gameCameraSystem", nullptr };
+	static const char *const kPlayer[] = { "cpPlayerSystem", "gameIPlayerSystem", nullptr };
+	static const char *const kTime[] = { "gameITimeSystem", "gameTimeSystem", nullptr };
+	IScriptable *cams = game_system(kCam);
+	IScriptable *players = game_system(kPlayer);
+	IScriptable *times = game_system(kTime);
+	if (cams && !g_b.cam_tried)
+	{
+		g_b.cam_tried = true;
+		g_b.cam_cls = cams->GetType();
+		g_b.cam_transform = filler(g_b.cam_cls, "GetActiveCameraWorldTransform", "Transform");
+		g_b.cam_fov = getter(g_b.cam_cls, "GetActiveCameraFOV", "Float");
+		logf("camera system %s: transform %p fov %p", g_b.cam_cls ? g_b.cam_cls->name.ToString() : "?", g_b.cam_transform,
+			g_b.cam_fov);
+	}
+	if (players && !g_b.player_tried)
+	{
+		g_b.player_tried = true;
+		g_b.player_sys_cls = players->GetType();
+		g_b.player_obj = getter(g_b.player_sys_cls, "GetLocalPlayerMainGameObject", "handle:");
+		if (!g_b.player_obj)
+			g_b.player_obj = getter(g_b.player_sys_cls, "GetLocalPlayerControlledGameObject", "handle:");
+		logf("player system %s: object %p", g_b.player_sys_cls ? g_b.player_sys_cls->name.ToString() : "?", g_b.player_obj);
+	}
+	if (times && !g_b.time_tried)
+	{
+		g_b.time_tried = true;
+		g_b.time_cls = times->GetType();
+		g_b.paused = getter(g_b.time_cls, "IsPausedState", "Bool");
+		logf("time system %s: paused %p", g_b.time_cls ? g_b.time_cls->name.ToString() : "?", g_b.paused);
+	}
+
+	static const char *const kSq[] = { "gameSpatialQueriesSystem", nullptr };
+	IScriptable *sq = game_system(kSq);
+	if (sq && !g_b.sq_tried)
+	{
+		g_b.sq_tried = true;
+		CBaseFunction *fn = sq->GetType()->GetFunction("SyncRaycastByCollisionGroup");
+		if (fn && fn->params.size() == 6 && type_name(fn->params[3]->type) == "physicsTraceResult")
+			g_b.raycast = fn;
+		logf("spatial queries %s: raycast %p", sq->GetType()->name.ToString(), g_b.raycast);
+	}
+
+	const bool bound = g_addon.bind();
+	if (bound && !g_identity_sent)
+	{
+		g_identity_sent = true;
+		if (g_addon.identity)
+			g_addon.identity("astra.cyberpunk2077", "Cyberpunk 2077");
+		if (g_addon.engine)
+			g_addon.engine("redengine4");
+		logf("add-on bound, provider API version %d", g_addon.version ? g_addon.version() : 0);
+	}
+
+	// the camera
+	Transform cam{};
+	float fov = 0;
+	const bool have_cam = fill(cams, g_b.cam_transform, &cam) && call(cams, g_b.cam_fov, &fov) && fov > 1 && fov < 179;
+
+	// the player
+	Handle<IScriptable> player;
+	bool have_player = call(players, g_b.player_obj, &player) && player;
+	Vector4 ppos{};
+	Quaternion prot{};
+	if (have_player)
+	{
+		CClass *pc = player->GetType();
+		CBaseFunction *gp = getter(pc, "GetWorldPosition", "Vector4");
+		CBaseFunction *go = getter(pc, "GetWorldOrientation", "Quaternion");
+		have_player = call(player.GetPtr(), gp, &ppos) && call(player.GetPtr(), go, &prot);
+	}
+	bool paused = false;
+	if (g_b.paused)
+		call(times, g_b.paused, &paused);
+	// in a vehicle: his position is his seat (hidden for now - she does not stand in the road beside the car)
+	bool mounted = false;
+	if (have_player)
+	{
+		Handle<IScriptable> vehicle;
+		CBaseFunction *gm = getter(player->GetType(), "GetMountedVehicle", "handle:");
+		if (gm && call(player.GetPtr(), gm, &vehicle) && vehicle)
+			mounted = true;
+	}
+	if (have_cam && g_set.probe)
+		probe(cam, fov);
+
+	const ULONGLONG now_ms = GetTickCount64();
+	const double dt = g_last_tick ? std::min(0.1, (now_ms - g_last_tick) / 1000.0) : 0.016;
+	g_last_tick = now_ms;
+
+	if (now_ms >= g_status_at)
+	{
+		g_status_at = now_ms + 2000;
+		const V3 f = rotate(cam.orientation, { 0, 1, 0 });
+		logf("cam %d (%.2f %.2f %.2f) fwd (%.2f %.2f %.2f) fov %.2f | player %d (%.2f %.2f %.2f) | paused %d | addon %d | "
+		     "her (%.2f %.2f %.2f) v %.2f",
+			have_cam, cam.position.X, cam.position.Y, cam.position.Z, f.x, f.y, f.z, fov, have_player, ppos.X, ppos.Y, ppos.Z,
+			paused, bound, g_her.x, g_her.y, g_her.z, g_her.speed);
+		if (have_player)
+			logf("  player class %s, mounted %d, ground %.2f", player->GetType()->name.ToString(), mounted, g_ground);
+	}
+	if (!bound)
+		return;
+	if (!have_cam || !have_player || paused || mounted)
+	{
+		set_visible(0);
+		return;
+	}
+	set_visible(1);
+
+	// her placement first, then the camera (the API's order)
+	const V3 pfwd = rotate(prot, { 0, 1, 0 });
+	astra::follow::Player p;
+	p.x = ppos.X, p.y = ppos.Y, p.z = ppos.Z;
+	p.yaw = std::atan2(pfwd.y, pfwd.x) * 180.0 / astra::follow::PI;
+	p.camera_dist = std::hypot(cam.position.X - ppos.X, cam.position.Y - ppos.Y);
+	g_motion.sample(p.x, p.y, now_ms / 1000.0);
+	if (g_set.ground && g_her.placed)
+	{
+		static ULONGLONG trace_at = 0;
+		static double tx = 0, ty = 0;
+		const bool moved = std::hypot(g_her.x - tx, g_her.y - ty) > 0.15;
+		if (now_ms >= trace_at || moved)
+		{
+			trace_at = now_ms + 250;
+			tx = g_her.x, ty = g_her.y;
+			const double z = trace_ground(sq, g_her.x, g_her.y, g_her.z, p.z);
+			if (!std::isnan(z))
+				g_ground = z, g_ground_at = now_ms;
+			else if (now_ms - g_ground_at > 1000)
+				g_ground = NAN;
+		}
+	}
+	static float placed_ahead = 0;
+	if (g_set.place_ahead > 0 && g_set.place_ahead != placed_ahead && g_her.placed)
+	{
+		placed_ahead = g_set.place_ahead;
+		const V3 cf = rotate(cam.orientation, { 0, 1, 0 });
+		const double l = std::hypot(cf.x, cf.y);
+		if (l > 1e-3)
+		{
+			g_her.x = cam.position.X + cf.x / l * g_set.place_ahead;
+			g_her.y = cam.position.Y + cf.y / l * g_set.place_ahead;
+			const double z = trace_ground(sq, g_her.x, g_her.y, p.z, p.z);
+			g_her.z = std::isnan(z) ? p.z : z;
+			g_her.yaw = std::atan2(-cf.y, -cf.x) * 180.0 / astra::follow::PI;
+			g_her.v = g_her.vx = g_her.vy = g_her.speed = 0;
+			logf("placed ahead %.1f m: (%.2f %.2f %.2f)", g_set.place_ahead, g_her.x, g_her.y, g_her.z);
+		}
+	}
+	if (g_set.follow || !g_her.placed)
+		astra::follow::step(g_her, p, g_motion, dt, g_ground);
+
+	const double hy = g_her.yaw * astra::follow::PI / 180.0;
+	double feet[3];
+	float hf[3], up[3], vel[3];
+	to_gl({ g_her.x, g_her.y, g_her.z }, feet);
+	to_gl({ std::cos(hy), std::sin(hy), 0 }, hf);
+	to_gl({ 0, 0, 1 }, up);
+	to_gl({ g_her.vx, g_her.vy, 0 }, vel);
+	g_addon.avatar(feet, hf, up, vel, static_cast<float>(g_her.speed), 0, g_set.scale);
+
+	double eye[3];
+	float cf[3], cu[3];
+	to_gl({ cam.position.X, cam.position.Y, cam.position.Z }, eye);
+	to_gl(rotate(cam.orientation, { 0, 1, 0 }), cf);
+	to_gl(rotate(cam.orientation, { 0, 0, 1 }), cu);
+	const float f = fov * g_set.fov_scale;
+	g_frame++;
+	if (g_addon.camera2)
+		g_addon.camera2(g_frame, eye, cf, cu, f, g_set.fov_horizontal, 0.0f, g_set.near_m, g_set.far_m);
+	else
+		g_addon.camera(g_frame, eye, cf, cu, f, g_set.fov_horizontal, 0.0f, g_set.near_m);
+}
+
+std::wstring module_dir()
+{
+	HMODULE self = nullptr;
+	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		reinterpret_cast<LPCWSTR>(&module_dir), &self);
+	wchar_t path[MAX_PATH];
+	const DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
+	std::wstring s(path, n);
+	const size_t slash = s.find_last_of(L"\\/");
+	return slash == std::wstring::npos ? std::wstring() : s.substr(0, slash + 1);
+}
+} // namespace
+
+// ---- the core's entry points (plugin.cpp calls them; a dev build loads this file as a DLL it can swap live) ----
+
+ASTRA_CORE_API void astra_core_init(const wchar_t *dir, int runtime_major, int runtime_minor, int runtime_patch)
+{
+	g_dir = dir && *dir ? dir : module_dir();
+	g_log = _wfopen((g_dir + L"AstraRED4.log").c_str(), L"a");
+	logf("---- AstraRED4 core loaded (game runtime %d.%d.%d)", runtime_major, runtime_minor, runtime_patch);
+}
+
+ASTRA_CORE_API void astra_core_tick()
+{
+	tick();
+}
+
+ASTRA_CORE_API void astra_core_exit()
+{
+	logf("---- AstraRED4 core unloaded");
+	if (g_log)
+		fclose(g_log), g_log = nullptr;
+}

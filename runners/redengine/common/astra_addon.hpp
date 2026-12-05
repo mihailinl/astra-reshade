@@ -1,0 +1,62 @@
+// astra_addon.hpp - a native provider's binding to the astra-reshade add-on (astra.addon64) in the same process.
+//
+// The add-on is loaded by ReShade when the game makes its swap chain, which can be after the provider starts: bind()
+// looks it up again (cheaply, at most once a second) until it is there. Every function is optional except camera and
+// avatar; a missing newer one (an older add-on) is NULL and simply not called. See include/astra_provider.h.
+#pragma once
+
+#include <windows.h>
+
+#include <cstdint>
+#include <type_traits>
+
+namespace astra
+{
+struct Addon
+{
+	HMODULE mod = nullptr;
+	int (*version)(void) = nullptr;
+	void (*camera)(unsigned long long, const double[3], const float[3], const float[3], float, int, float, float) = nullptr;
+	void (*camera2)(unsigned long long, const double[3], const float[3], const float[3], float, int, float, float,
+		float) = nullptr;
+	void (*avatar)(const double[3], const float[3], const float[3], const float[3], float, int, float) = nullptr;
+	void (*visible)(int) = nullptr;
+	void (*light)(const float[3], const float[3], float, float) = nullptr;
+	void (*cue)(const char *, const char *) = nullptr;
+	void (*identity)(const char *, const char *) = nullptr;
+	void (*engine)(const char *) = nullptr;
+	void (*param)(const char *, float) = nullptr;
+	void (*log)(const char *) = nullptr;
+	ULONGLONG next_try = 0;
+
+	/// True once the add-on is loaded and its two required functions are found.
+	bool bind()
+	{
+		if (mod)
+			return true;
+		const ULONGLONG now = GetTickCount64();
+		if (now < next_try)
+			return false;
+		next_try = now + 1000;
+		HMODULE m = GetModuleHandleW(L"astra.addon64");
+		if (!m)
+			return false;
+		auto get = [m](auto &fn, const char *name) { fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(GetProcAddress(m, name)); };
+		get(version, "astra_provider_version");
+		get(camera, "astra_provider_camera");
+		get(camera2, "astra_provider_camera2");
+		get(avatar, "astra_provider_avatar");
+		get(visible, "astra_provider_visible");
+		get(light, "astra_provider_light");
+		get(cue, "astra_provider_cue");
+		get(identity, "astra_provider_identity");
+		get(engine, "astra_provider_engine");
+		get(param, "astra_provider_param");
+		get(log, "astra_provider_log");
+		if (!camera || !avatar)
+			return false;
+		mod = m;
+		return true;
+	}
+};
+} // namespace astra
