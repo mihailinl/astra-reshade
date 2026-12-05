@@ -50,6 +50,8 @@ enum Slot
 	kHer = 28,
 	kGround = 31,
 	kCamComp = 33, // the camera component: nearPlane (enum), custom near, fov
+	kSpot = 36,    // her nominal spot (written by us)
+	kSpotAnswer = 38, // the spot the answer is about, free?, the nearest free spot, found?
 	kSeqEnd = 63,
 };
 enum Flag
@@ -60,6 +62,8 @@ enum Flag
 	kFreeCam = 8,
 	kHorse = 16,
 	kBoat = 32,
+	kSwim = 64,    // swimming or diving: she has no swim, and on the lake bed she would only be a shape under the water
+	kIndoors = 128,
 };
 
 HMODULE g_self = nullptr;
@@ -108,6 +112,7 @@ struct Settings
 	// her spot beside Geralt: W3's camera hangs ~2.5 m behind him, so the follow brain's default (1.4 m behind) put her
 	// almost at the lens, filling the bottom of the screen (shots w3-016/017, 2026-12-06)
 	float back = 0.2f, side = 1.1f;
+	int free_spot = 1; // her spot moved off fences and walls by the game's navmesh
 	float place_ahead = 0; // debug: > 0 puts her this far ahead of the camera, once per value
 	ULONGLONG read_at = 0;
 } g_set;
@@ -138,6 +143,7 @@ void read_settings()
 	g_set.hide_on_horse = static_cast<int>(ini_float(L"her", L"HideOnHorse", 1, p));
 	g_set.back = ini_float(L"her", L"Back", 0.2f, p);
 	g_set.side = ini_float(L"her", L"Side", 1.1f, p);
+	g_set.free_spot = static_cast<int>(ini_float(L"her", L"FreeSpot", 1, p));
 	g_set.place_ahead = ini_float(L"debug", L"PlaceAhead", 0, p);
 }
 
@@ -365,7 +371,7 @@ void frame()
 	if (stalled && now_ms - g_seq_moved_at > 5000)
 		g_want_scan = true; // a stale copy left by a load, or a long pause: look whether a live one is elsewhere
 	const int flags = static_cast<int>(s[kFlags]);
-	const bool hidden = stalled || (flags & (kPaused | kLoading | kScene | kFreeCam | kBoat)) ||
+	const bool hidden = stalled || (flags & (kPaused | kLoading | kScene | kFreeCam | kBoat | kSwim)) ||
 		((flags & kHorse) && g_set.hide_on_horse);
 
 	{
@@ -374,10 +380,11 @@ void frame()
 		{
 			said = now_ms + 2000;
 			logf("cam (%.2f %.2f %.2f) fwd (%.2f %.2f %.2f) fov %.2f probe %.3f %.3f %g | player (%.2f %.2f %.2f) | flags %d "
-				 "seq %g%s | her (%.2f %.2f %.2f) ground %.2f | camera component: nearPlane %g, custom near %.3f, fov %.1f",
+				 "seq %g%s | her (%.2f %.2f %.2f) ground %.2f | camera component: nearPlane %g, custom near %.3f, fov %.1f | her spot %s",
 				s[kCamPos], s[kCamPos + 1], s[kCamPos + 2], s[kCamFwd], s[kCamFwd + 1], s[kCamFwd + 2], s[kFov], s[kProbe],
 				s[kProbe + 1], s[kProbe + 2], s[kPos], s[kPos + 1], s[kPos + 2], flags, s[kSeq], stalled ? " (stalled)" : "",
-				g_her.x, g_her.y, g_her.z, g_ground, s[kCamComp], s[kCamComp + 1], s[kCamComp + 2]);
+				g_her.x, g_her.y, g_her.z, g_ground, s[kCamComp], s[kCamComp + 1], s[kCamComp + 2],
+				s[kSpotAnswer + 2] > 0.5f ? "free" : s[kSpotAnswer + 5] > 0.5f ? "blocked, moved to a free one" : "blocked, none free near");
 		}
 	}
 	if (hidden)
@@ -420,8 +427,21 @@ void frame()
 			logf("placed ahead %.1f m: (%.2f %.2f)", g_set.place_ahead, g_her.x, g_her.y);
 		}
 	}
+	// her spot: the game's word on whether it is free (a fence, a wall), about the spot we wrote last frame
+	double nx, ny;
+	astra::follow::nominal_spot(g_her, p, nx, ny);
+	if (g_set.free_spot && s[kSpotAnswer + 2] < 0.5f && s[kSpotAnswer + 5] > 0.5f &&
+		std::hypot(s[kSpotAnswer] - nx, s[kSpotAnswer + 1] - ny) < 0.5)
+	{
+		p.has_free_spot = true;
+		p.free_x = s[kSpotAnswer + 3], p.free_y = s[kSpotAnswer + 4];
+	}
 	if (g_set.follow || !g_her.placed)
 		astra::follow::step(g_her, p, g_motion, dt, g_ground);
+	{
+		const float v[2] = { static_cast<float>(nx), static_cast<float>(ny) };
+		safe_write(b + kSpot, v, sizeof v);
+	}
 	write_her(b, static_cast<float>(g_her.x), static_cast<float>(g_her.y), static_cast<float>(g_her.z));
 
 	// her placement first, then the camera (the API's order)

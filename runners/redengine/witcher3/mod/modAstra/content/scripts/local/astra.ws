@@ -6,11 +6,14 @@
 //  [0..3]   the marker 1234.5, -8765.25, 31337, -2718.75     [4]  the frame's number (first)   [63] the same (last)
 //  [5..7]   camera position (world: metres, Z up)           [8..10] its forward   [11..13] its up   [14] GetFov()
 //  [15..17] the player's position   [18..20] his forward    [21..23] his velocity (m/s)
-//  [24]     flags: 1 paused, 2 loading screen, 4 dialogue or cutscene, 8 free camera, 16 on a horse, 32 in a boat
+//  [24]     flags: 1 paused, 2 loading screen, 4 dialogue or cutscene, 8 free camera, 16 on a horse, 32 in a boat,
+//           64 swimming or diving, 128 indoors
 //  [25..27] the camera's own projection of (camera + 10 forward + right + up): x, y in -1..1 (y down), 1 if it worked
 //  [28..30] where she stands (written by the provider)      [31] the navmesh height there   [32] 1 if found
 //  [33]     the game camera's CCameraComponent.nearPlane (the engine's enum, as a number; -1: no component)
 //  [34]     its customClippingPlanes.nearPlaneDistance   [35] its fov
+//  [36..37] her nominal spot beside Geralt (written by the provider)   the answer: [38..39] the spot it is about,
+//  [40]     1 if that spot is free (no fence, wall, tree within 0.35 m), [41..42] the nearest free spot, [43] 1 if found
 
 @addField(CR4Player)
 var astraOut : array<float>;
@@ -48,6 +51,7 @@ var astraOut : array<float>;
 	var x, y, z, seq, flags : float;
 	var mac : CMovingAgentComponent;
 	var cc : CCameraComponent;
+	var spot, safe : Vector;
 
 	if (astraOut.Size() != 64)
 	{
@@ -137,6 +141,14 @@ var astraOut : array<float>;
 	{
 		flags += 32.0;
 	}
+	if (IsSwimming() || IsDiving())
+	{
+		flags += 64.0;
+	}
+	if (IsInInterior())
+	{
+		flags += 128.0;
+	}
 	astraOut[24] = flags;
 
 	cc = (CCameraComponent)theGame.GetGameCamera().GetComponentByClassName('CCameraComponent');
@@ -163,6 +175,30 @@ var astraOut : array<float>;
 		else
 		{
 			astraOut[32] = 0.0;
+		}
+	}
+	if (astraOut[36] != 0.0 || astraOut[37] != 0.0)
+	{
+		spot = Vector(astraOut[36], astraOut[37], p.Z, 1.0);
+		astraOut[38] = spot.X;
+		astraOut[39] = spot.Y;
+		if (theGame.GetWorld().NavigationCircleTest(spot, 0.35))
+		{
+			astraOut[40] = 1.0;
+		}
+		else
+		{
+			astraOut[40] = 0.0;
+			if (theGame.GetWorld().NavigationFindSafeSpot(spot, 0.35, 3.0, safe))
+			{
+				astraOut[41] = safe.X;
+				astraOut[42] = safe.Y;
+				astraOut[43] = 1.0;
+			}
+			else
+			{
+				astraOut[43] = 0.0;
+			}
 		}
 	}
 	astraOut[63] = seq;

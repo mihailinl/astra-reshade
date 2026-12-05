@@ -40,6 +40,10 @@ struct Player
 	// her spot, from his centre: this far behind him (negative: ahead) and this far to his right. A game whose camera
 	// hangs close behind the player (The Witcher 3) wants her beside him, not between him and the lens.
 	double back = BACK, side = SIDE;
+	// the game's word that her nominal spot (nominal_spot) is blocked - a fence, a wall - and where the nearest free one
+	// is: she heads there instead
+	bool has_free_spot = false;
+	double free_x = 0, free_y = 0;
 };
 
 /// Her state, owned by the caller, kept between frames.
@@ -114,6 +118,18 @@ inline double accel_brake(double v, double want, double dt)
 	return std::max(want, v - BRAKE * dt);
 }
 
+/// Her spot beside him as the follow brain computes it (before the game's free-spot word): a caller that asks the game
+/// whether the spot is free asks about this one.
+inline void nominal_spot(const Her &s, const Player &p, double &x, double &y)
+{
+	const double dscale = s.first_person ? FIRST_PERSON_SCALE : 1.0;
+	const double yr = p.yaw * PI / 180.0;
+	const double fx = std::cos(yr), fy = std::sin(yr);
+	const double rx = fy, ry = -fx; // right-handed, Z up: the right of (fx, fy)
+	x = p.x - fx * p.back * dscale + rx * p.side * dscale;
+	y = p.y - fy * p.back * dscale + ry * p.side * dscale;
+}
+
 /// One frame of the follow brain. `ground`: the height under her (NaN: the player's).
 inline void step(Her &s, const Player &p, const Motion &m, double dt, double ground = NAN)
 {
@@ -128,8 +144,10 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	             stay_radius = STAY_RADIUS * dscale, near_player = NEAR_PLAYER * dscale;
 	const double yr = p.yaw * PI / 180.0;
 	const double fx = std::cos(yr), fy = std::sin(yr);
-	const double rx = fy, ry = -fx; // right-handed, Z up: the right of (fx, fy)
-	const double tx = p.x - fx * back + rx * side, ty = p.y - fy * back + ry * side;
+	double tx, ty;
+	nominal_spot(s, p, tx, ty);
+	if (p.has_free_spot)
+		tx = p.free_x, ty = p.free_y;
 	const double gz = std::isnan(ground) ? p.z : ground;
 	const double pspeed = m.speed();
 	const double to_spot = std::hypot(tx - s.x, ty - s.y);
