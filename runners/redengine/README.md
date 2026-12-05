@@ -61,5 +61,5 @@ stack and buffer.
   hiding checked only through the flag, not seen live; her path to her spot is not tested (she may cut through a
   fence on the way); a launcher manifest.
 - Cyberpunk 2077: her way TO her spot is not checked (she may cut through a car); the road is navmesh like the
-  pavement, so she may stand in traffic; she draws over the photo mode's panel (the add-on draws at Present, after the game's UI); the start screen
-  before the main menu is covered by the stopped clock in theory, not yet seen; the sun.
+  pavement, so she may stand in traffic; she draws over the photo mode's panel (the add-on draws at Present, after the
+  game's UI); the sun.
