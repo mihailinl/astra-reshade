@@ -43,8 +43,9 @@ texture FogParamsTex { Width = 1; Height = 1; Format = RGBA16F; };
 sampler sFogParams { Texture = FogParamsTex; MinFilter = POINT; MagFilter = POINT; };
 texture FogPrevTex { Width = 1; Height = 1; Format = RGBA16F; };
 sampler sFogPrev { Texture = FogPrevTex; MinFilter = POINT; MagFilter = POINT; };
-// the game's picture (as shown: sRGB) at quarter size, then 1/32 (the light around her) and its mean (its grade)
-texture AstraLightTex { Width = BUFFER_WIDTH / 4; Height = BUFFER_HEIGHT / 4; Format = RGBA8; };
+// the game's picture (as shown: sRGB) at quarter size with its depth (alpha, metres: whose light it is - light_near),
+// then 1/32 (the light around her where nothing is near her) and its mean (its grade)
+texture AstraLightTex { Width = BUFFER_WIDTH / 4; Height = BUFFER_HEIGHT / 4; Format = RGBA16F; };
 sampler sAstraLight { Texture = AstraLightTex; AddressU = CLAMP; AddressV = CLAMP; };
 texture AstraLightBlurTex { Width = BUFFER_WIDTH / 32; Height = BUFFER_HEIGHT / 32; Format = RGBA16F; };
 sampler sAstraLightBlur { Texture = AstraLightBlurTex; AddressU = CLAMP; AddressV = CLAMP; };
@@ -520,10 +521,34 @@ float3 light_tint(float3 L, float lum, float3 M)
 	return t;
 }
 
+/// The game's light on her at this point of her (z: her depth there, metres): its picture around and below the point,
+/// from the surfaces at about her depth - the ground she stands on, a wall beside her - never what is far behind her.
+/// The picture right behind her was taken for her light before: a car passing 10 m behind her darkened her in its own
+/// shape (Cyberpunk, 2026-12-06). 5 x 7 taps over 1.2 m across and from 0.4 m above to 1.9 m below the point at her
+/// depth (her feet's ground is below every point of her), each weighed by how near its surface is to her (half per
+/// metre); where none is (she stands against the sky), the coarse light of the whole picture there.
+float3 light_near(float2 uv, float z)
+{
+	const float per_m = 1.0 / max(z * 2.0 * AstraWarpTan.x, 1e-3); // uv of the picture's height per metre at her depth
+	const float sx = min(0.3 * per_m, 0.05) * BUFFER_HEIGHT * BUFFER_RCP_WIDTH, sy = min(0.383 * per_m, 0.08);
+	float3 sum = 0.0;
+	float wsum = 0.0;
+	[unroll] for (int y = -1; y <= 5; ++y)
+		[unroll] for (int x = -2; x <= 2; ++x)
+		{
+			const float4 t = tex2Dlod(sAstraLight, float4(uv + float2(x * sx, y * sy), 0, 0));
+			const float w = exp2(-abs(t.a - z));
+			sum += t.rgb * w;
+			wsum += w;
+		}
+	const float k = 0.05; // the coarse light's weight: a single tap 4 m off her depth already outweighs it
+	return (sum + tex2Dlod(sAstraLightBlur, float4(uv, 0, 0)).rgb * k) / (wsum + k);
+}
+
 /// Her own shading stays; the game's local light darkens and tints her a little, its grade colours her, its fog too.
 float3 relight(float3 c, float2 uv, float z)
 {
-	const float3 L = tex2Dlod(sAstraLightBlur, float4(uv, 0, 0)).rgb;
+	const float3 L = light_near(uv, z);
 	const float lum = luma(L);
 	const float gain = clamp(lum / LightReference, 0.42, max(LightGainMax, 1.0)); // the darkening is never capped
 	const float3 M = tex2Dfetch(sAstraLightMean, int2(0, 0)).rgb;
@@ -637,7 +662,7 @@ float4 PS_FogKeep(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 
 float4 PS_Light(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
-	return float4(host_display(tex2D(ReShade::BackBuffer, uv).rgb), 1.0);
+	return float4(host_display(tex2D(ReShade::BackBuffer, uv).rgb), min(game_depth(uv), 60000.0)); // (half float's range)
 }
 
 /// The light around her: 8 x 8 cells of the quarter picture per texel (16 bilinear taps of 2 x 2).
