@@ -1,0 +1,136 @@
+# Astra in Cyberpunk 2077: her GLITCHES — a GAME PACK (astra-companion docs/animation-packs.md
+# §5 (b)). It switches on by itself while Cyberpunk holds her, above whatever pack her character
+# wears, and off when the game lets go. On the desktop and in every other game she keeps the smoke.
+#
+# The owner liked her picture lagging under a loaded GPU (2026-12-06: «очень прикольный эффект
+# глитча от лагов … чтобы было что-то наподобие капри, что периодически глитчит и при телепортации
+# не взрыв дыма, а глитч»), and not a drawn glitch with colours of its own (2026-12-07: «глитч был
+# из её цветов… оставляла после себя артефакты и что-то типо гостинга»), nor a lag alone («почти
+# незаметный… просто просадка фпс»). So in Night City:
+#
+# - she vanishes in a glitch where she stood (`teleport_out`) and arrives in one (`teleport_in`);
+# - a change of character glitches her away and the new one in the same way (`change_cover`);
+# - and, resting, she glitches now and then — for a moment every several seconds.
+#
+# The glitch is the engine's `kind = "glitch"` (astra-companion config-manifest §2.6e), made of her
+# own picture only: it lags (`lag` — the add-on turns the old picture with the game's camera), a
+# ghost of her last picture stays where she was (`echo`), and pieces of it are left behind, out of
+# place (`mosh`). The rows are the engine's built-in set's, carried here too so the pack plays the
+# same over any pack her character wears; a row named like one below it wins (`lay_game_axis`).
+#
+# Install: zip this folder's CONTENTS (animpack.toml at the archive's root) into
+# `astra.cyberpunk2077-glitch.astrapack` and drop it into
+# `<Astra user root>/inbox/packs/astra.cyberpunk2077/` (README, "Install by hand").
+
+[animpack]
+name    = "Cyberpunk 2077: glitches"
+kind    = "vrm"
+uid     = "astra.cyberpunk2077/glitch"
+version = "0.3.1"
+owner   = "integration:astra.cyberpunk2077"
+games   = ["astra.cyberpunk2077"]
+
+# ── The glitches ──────────────────────────────────────────────────────────────
+# Gone in 0.12 s — the follower's VANISH (`common/follow.hpp`), the time the game holds her there.
+[effects.glitch_out]
+kind = "glitch"
+fade_in = 0.0
+fade_out = 0.05
+
+[effects.glitch_out.glitch]
+fps = 15.0
+lag = [0.04, 0.08]
+echo = 0.6
+mosh = 0.35
+blocks = 9.0
+dissolve = [0.0, 1.0]
+dissolve_time = 0.12
+
+# Back in 0.3 s at her new place, glitching 0.75 s in all.
+[effects.glitch_in]
+kind = "glitch"
+fade_in = 0.0
+fade_out = 0.2
+
+# One burst as she arrives, 0.75 s, then she is left as she is: the game says the teleport is over
+# a whole second after (the follower's PUFF_DONE, timed for a smoke cloud to drift away), and a
+# glitch that long was «слегка долговата» (the owner, 2026-12-07).
+[effects.glitch_in.glitch]
+fps = 12.0
+lag = [0.04, 0.1]
+echo = 0.5
+mosh = 0.3
+blocks = 9.0
+dissolve = [1.0, 0.0]
+dissolve_time = 0.3
+burst = [0.75, 0.75]
+
+# A change of character: gone in the change's cover (0.12 s), back glitching as it lets go.
+[effects.glitch_dress]
+kind = "glitch"
+fade_in = 0.0
+fade_out = 0.5
+
+[effects.glitch_dress.glitch]
+fps = 15.0
+lag = [0.04, 0.1]
+echo = 0.6
+mosh = 0.35
+blocks = 9.0
+dissolve = [0.0, 1.0]
+dissolve_time = 0.12
+
+# Now and then: a glitch of 0.35–0.9 s every 5–12 s, for as long as she rests.
+[effects.glitch_flicker]
+kind = "glitch"
+fade_in = 0.0
+fade_out = 0.0
+
+[effects.glitch_flicker.glitch]
+fps = 10.0
+lag = [0.05, 0.15]
+echo = 0.55
+mosh = 0.18
+blocks = 10.0
+burst = [0.35, 0.9]
+every = [5.0, 12.0]
+
+# ── What her interaction graph plays here ─────────────────────────────────────
+# The pack below has the states and the edges into them (`none` → `teleport_out` on
+# `teleport_out`, …); `replace` swaps what a state plays, so each restates its own way out.
+[interactions.teleport_out]
+merge = "replace"
+clip = "glitch_out"
+
+[[interactions.teleport_out.transitions]]
+on = "teleport_in"
+to = "teleport_in"
+
+[[interactions.teleport_out.transitions]]
+on = "teleport_done"
+to = "none"
+
+[interactions.teleport_in]
+merge = "replace"
+clip = "glitch_in"
+
+[[interactions.teleport_in.transitions]]
+on = "teleport_done"
+to = "none"
+
+[[interactions.teleport_in.transitions]]
+on = "teleport_out"
+to = "teleport_out"
+
+[interactions.dress_poof]
+merge = "replace"
+clip = "glitch_dress"
+
+[[interactions.dress_poof.transitions]]
+on = "changed"
+to = "none"
+
+# Resting, she glitches now and then; `extend` keeps every way out of it the pack below has.
+[interactions.none]
+merge = "extend"
+clip = "glitch_flicker"
