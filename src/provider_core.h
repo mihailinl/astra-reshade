@@ -319,6 +319,18 @@ namespace provider
 			return m_anchor;
 		}
 
+		/// Something carries her and the air with her (a car's seat): kept until changed, sent with every placement.
+		void set_carried(bool on)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			m_carried = on;
+		}
+		bool carried()
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			return m_carried;
+		}
+
 		/// Sets (a number) or hands back (NaN) an extra parameter. Refused: a bad name, speed/airborne (they come
 		/// with the placement), an infinity, or a 17th name.
 		bool set_param(const char *name, float value)
@@ -374,6 +386,7 @@ namespace provider
 		std::vector<Cue> m_cues;
 		std::string m_integration, m_game, m_engine;
 		std::string m_anchor = "feet";
+		bool m_carried = false;
 		std::vector<Param> m_params;
 		PresentCallback m_present;
 	};

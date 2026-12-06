@@ -81,6 +81,7 @@ struct Recorder : lines::Sink
 		calls.push_back("anchor");
 		a = p;
 	}
+	void carried(int on) override { calls.push_back(on ? "carried1" : "carried0"); }
 	void param(const char *n, float v) override
 	{
 		calls.push_back("param");
@@ -147,6 +148,9 @@ static void test_lines()
 	CHECK(!parse(r, "A 1 2 3 0 0 1 0 1 0 0.5 0 0 1.4 1"));
 	CHECK(parse(r, "N hips") && r.calls.back() == "anchor" && r.a == "hips");
 	CHECK(!parse(r, "N") && !parse(r, "N hips feet"));
+	CHECK(parse(r, "B 1") && r.calls.back() == "carried1");
+	CHECK(parse(r, "B 0") && r.calls.back() == "carried0");
+	CHECK(!parse(r, "B") && !parse(r, "B 2") && !parse(r, "B 1 1"));
 	CHECK(parse(r, "K seated 1") && r.calls.back() == "param" && r.a == "seated" && near(r.value, 1));
 	CHECK(parse(r, "K vspeed -2.5") && near(r.value, -2.5));
 	CHECK(parse(r, "K vspeed null") && r.value != r.value); // NaN: hand it back to the set's default
@@ -308,6 +312,12 @@ static void test_provider()
 	CHECK(st.set_anchor("hips") && st.anchor() == "hips");
 	CHECK(!st.set_anchor("hi\"ps") && !st.set_anchor("9lives") && st.anchor() == "hips");
 	CHECK(st.set_anchor(nullptr) && st.anchor() == "feet");
+	// carried (a car's seat): kept until changed
+	CHECK(!st.carried());
+	st.set_carried(true);
+	CHECK(st.carried());
+	st.set_carried(false);
+	CHECK(!st.carried());
 	// the game's engine, as declared: a name or nothing, kept until changed
 	CHECK(st.engine().empty() && st.set_engine("unreal") && st.engine() == "unreal");
 	CHECK(!st.set_engine("un\"real") && st.engine() == "unreal" && st.set_engine("") && st.engine().empty());

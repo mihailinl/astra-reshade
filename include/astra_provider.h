@@ -25,6 +25,7 @@
  *                                                     astra_provider_camera (with <far>: astra_provider_camera2)
  *   A <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <vx> <vy> <vz> <speed> <0|1> <scale>    astra_provider_avatar
  *   N <point>                                                                             astra_provider_anchor
+ *   B <0|1>                                                                               astra_provider_carried
  *   K <name> <value|null>                                                                 astra_provider_param
  *   V <0|1>                                                                               astra_provider_visible
  *   L <tx> <ty> <tz> <r> <g> <b> <intensity> <visible>                                    astra_provider_light
@@ -44,8 +45,9 @@ extern "C" {
 
 /* 1: camera, avatar, visible, light, cue, identity.
  * 2: + camera2 (the far plane), anchor, param, log, on_present.
- * 3: + engine. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
-#define ASTRA_PROVIDER_VERSION 3
+ * 3: + engine.
+ * 4: + carried. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
+#define ASTRA_PROVIDER_VERSION 4
 
 #ifdef ASTRA_PROVIDER_EXPORTS
 #define ASTRA_PROVIDER_API __declspec(dllexport)
@@ -81,6 +83,11 @@ ASTRA_PROVIDER_API void astra_provider_avatar(const double pos[3], const float f
 /* Which point of her `pos` names (astra_provider_avatar): "feet" (the default), or a VRM humanoid bone - "hips"
  * with the seat point puts her pelvis on a seat. Kept until changed; NULL or "" = "feet". Version 2. */
 ASTRA_PROVIDER_API void astra_provider_anchor(const char *point);
+
+/* Something carries her - a car she sits in, a lift, a moving platform - and the air around her moves with it: her
+ * placement's motion is then not her travel through the air, and her hair and clothes feel none of it (in a car they
+ * streamed as if she ran beside it). Kept until changed; 0 (the default) = she moves through still air. Version 4. */
+ASTRA_PROVIDER_API void astra_provider_carried(int carried);
 
 /* One more animator parameter for her animation set, beside speed and airborne: a RAW fact (a number; a bool
  * as 1/0), never a decision - what it means is her set's call. name: [A-Za-z_][A-Za-z0-9_]*, <= 32 characters.

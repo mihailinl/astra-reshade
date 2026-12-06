@@ -167,6 +167,13 @@ extern "C" void astra_provider_anchor(const char *point)
 	s.set_anchor(point);
 }
 
+extern "C" void astra_provider_carried(int carried)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	s.set_carried(carried != 0);
+}
+
 extern "C" void astra_provider_param(const char *name, float value)
 {
 	provider::State &s = provider::state();

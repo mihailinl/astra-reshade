@@ -121,6 +121,12 @@ namespace lines
 				return false;
 			sink.anchor(f.f[1]);
 			return true;
+		case 'B':
+			// B <0|1>
+			if (f.n != 2 || (std::strcmp(f.f[1], "0") != 0 && std::strcmp(f.f[1], "1") != 0))
+				return false;
+			sink.carried(f.f[1][0] == '1');
+			return true;
 		case 'K':
 		{
 			// K <name> <value|null>

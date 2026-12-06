@@ -116,7 +116,8 @@ pick, no copy before clears, no `r.RDG.TransientAllocator=0`. `DebugView` can be
 ### 3. Astra in the game
 
 Start Astra with the companion on (she is on the desktop). Within a second or two of the game's link she leaves
-the desktop (her window closes) and appears in the game, standing behind and to the right of the player.
+the desktop (her window closes) and appears in the game in a puff of smoke, in front of the player at a side (30° off
+where he looks, 3.3 m), and turns to him.
 
 - `astra-reshade.log`: `link: hello sent (game "ScarletSkips"...)`, `engine: {"t":"hello",...,"shm":"/dev/shm/astra-frame",...}`,
   `layer: the engine's frames are at /dev/shm/astra-frame`, `layer: connected to the engine's frames (6 slots, ...)`;
@@ -357,8 +358,8 @@ the prefix's `user.reg`, with the game closed).
 **Not installed now** (only its shader caches are left in `/mnt/data/SteamLibrary`): reinstall it (~175 GB)
 first. Same steps; the exe folder is `Stalker2/Binaries/Win64/` (beside `Stalker2-Win64-Shipping.exe`), the Proton
 prefix is `compatdata/1643320`. Differences to expect:
-- it is first person: her spot (behind the player) is behind the camera. Turn around to see her, or put her in
-  front: in `ue4ss/Mods/AstraUE/Scripts/main.lua` set `M.BACK = -200.0` and restart the game;
+- it is first person: she appears in front of the camera at a side and walks beside the player, not behind him (the
+  follow brain's own spot; `M.APPEAR_AHEAD` / `M.APPEAR_SIDE` in `ue4ss/Mods/AstraUE/Scripts/main.lua`);
 - it runs DLSS/FSR/TSR by default: step 2's depth check matters most here (render scale for `Depth buffer part used`);
 - a large world: watch for `link: origin ...` lines (her floating origin moving) — she must not jump when one appears.
 - its own camera manager subclass: AstraUE reads the final camera cache, so this should not matter; if her

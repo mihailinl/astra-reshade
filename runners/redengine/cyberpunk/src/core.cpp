@@ -33,6 +33,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -86,14 +87,29 @@ struct Settings
 	int cam_data = 0;       // debug: log GetActiveCameraData's raw floats every 2 s
 	float seat_dx = 0, seat_dy = 0, seat_dz = 0; // debug: her seat moved in the car's frame (right, forward, up)
 	float place_ahead = 0;  // debug: > 0 puts her this far ahead of the camera (on the ground there), once per value
+	float set_hour = -1;    // debug: >= 0 sets the game's clock to the next such hour, once per value (the sun at any hour)
 	int block_probe = 0;    // debug: log what stands at her spot (rays by collision group, the human navmesh) every 2 s
 	int free_spot = 1;      // her spot moved off parked cars and walls (0: she takes her spot whatever stands there)
 	int paths = 1;          // her way around a car, a fence, a wall (V's trail, a corner) instead of through it
-	// the sun from the game's clock (common/sun.hpp): its path's numbers fitted to V's own shadow
+	// the follow brain's numbers (common/follow.hpp: the Unity foundation's [Follow]): her personal space, how far V
+	// may walk off before she comes along, how far she strolls while he stands (Night City's streets: 4, not 5), her
+	// top speed
+	float keep = 1.6f, follow_start = 3.5f, roam_radius = 4.0f, max_speed = 7.0f;
+	// the camera handed over at the game's Present instead of at the tick: the camera of the tick this many ticks before
+	// the newest (-1: off, the tick hands it over and the add-on picks one by its age). 0, measured 2026-12-06: ticks and
+	// Presents alternate 1:1 and the Present comes 1-12 ms after its tick, whose camera IS the presented frame's - with it
+	// she held still against a parked truck while the view swayed (0.9 px rms, 2 px at most); the add-on's pick by age
+	// (one tick-gap old) took the previous tick's camera or this one's by chance: 9 px rms, jumps of 30-80 px
+	int present = 0;
+	int present_timing = 0; // debug: log how ticks and Presents interleave (every 10 s)
+	// the sun from the game's clock (common/sun.hpp): its path fitted to the game's own sun disc, seen live 2026-12-06 at
+	// 8:32, 12:25 and 17:02: within 3 degrees all day (34/15 was 8 off at 17:00); no astronomical path fits all three exactly
 	int sun = 1;            // 0: no sun is sent (her light from the picture, no shadow)
-	astra::sun::Path sun_path{ 34, 15, 0, 12 };
+	astra::sun::Path sun_path{ 42, 24, 0, 12 };
 	int moon_shadow = 0;    // Night City's nights are lit by the city, not the moon: no moon shadow
 	float sun_hour = -1;    // debug: >= 0 is the clock the sun is computed for, whatever the game's says
+	int sun_lit = 0;        // debug: 1 counts her in the sun's light wherever she stands (the sun view is sent: its
+	                        // direction can be seen against the game's sun in the sky, under a roof too)
 	ULONGLONG read_at = 0;
 } g_set;
 
@@ -123,6 +139,7 @@ void read_settings()
 	g_set.probe = static_cast<int>(ini_float(L"debug", L"Probe", 0, p));
 	g_set.ground = static_cast<int>(ini_float(L"her", L"Ground", 1, p));
 	g_set.place_ahead = ini_float(L"debug", L"PlaceAhead", 0, p);
+	g_set.set_hour = ini_float(L"debug", L"SetHour", -1, p);
 	g_set.cam_data = static_cast<int>(ini_float(L"debug", L"CamData", 0, p));
 	g_set.seat_dx = ini_float(L"debug", L"SeatX", 0, p);
 	g_set.seat_dy = ini_float(L"debug", L"SeatY", 0, p);
@@ -131,13 +148,20 @@ void read_settings()
 	g_set.block_probe = static_cast<int>(ini_float(L"debug", L"BlockProbe", 0, p));
 	g_set.free_spot = static_cast<int>(ini_float(L"her", L"FreeSpot", 1, p));
 	g_set.paths = static_cast<int>(ini_float(L"her", L"Paths", 1, p));
+	g_set.keep = ini_float(L"her", L"KeepDistance", 1.6f, p);
+	g_set.follow_start = ini_float(L"her", L"FollowStart", 3.5f, p);
+	g_set.roam_radius = ini_float(L"her", L"RoamRadius", 4.0f, p);
+	g_set.max_speed = ini_float(L"her", L"MaxSpeed", 7.0f, p);
+	g_set.present = static_cast<int>(ini_float(L"camera", L"Present", 0, p));
+	g_set.present_timing = static_cast<int>(ini_float(L"debug", L"PresentTiming", 0, p));
 	g_set.sun = static_cast<int>(ini_float(L"sun", L"Sun", 1, p));
-	g_set.sun_path.lat = ini_float(L"sun", L"Latitude", 34, p);
-	g_set.sun_path.decl = ini_float(L"sun", L"Declination", 15, p);
+	g_set.sun_path.lat = ini_float(L"sun", L"Latitude", 42, p);
+	g_set.sun_path.decl = ini_float(L"sun", L"Declination", 24, p);
 	g_set.sun_path.yaw = ini_float(L"sun", L"Yaw", 0, p);
 	g_set.sun_path.noon = ini_float(L"sun", L"Noon", 12, p);
 	g_set.moon_shadow = static_cast<int>(ini_float(L"sun", L"MoonShadow", 0, p));
 	g_set.sun_hour = ini_float(L"sun", L"Hour", -1, p);
+	g_set.sun_lit = static_cast<int>(ini_float(L"sun", L"Lit", 0, p));
 	g_set.photo_mode = static_cast<int>(ini_float(L"her", L"PhotoMode", 1, p));
 }
 
@@ -501,14 +525,160 @@ struct Bound
 } g_b;
 
 astra::follow::Her g_her;
+astra::follow::PuffsSeen g_puffs; // her teleport's puffs the engine was told of
 double g_ground = NAN;
 ULONGLONG g_ground_at = 0;
 astra::follow::Motion g_motion;
 astra::follow::Trail g_trail; // where V walked: a way around for her
-unsigned long long g_frame = 0;
-ULONGLONG g_last_tick = 0, g_status_at = 0;
+ULONGLONG g_status_at = 0;
+// The tick's clock (seconds) last tick: the game's simulation time, else the performance counter (tick_clock).
+double g_last_clock = -1;
+bool g_last_clock_sim = false;
 bool g_identity_sent = false, g_recon_done = false;
 int g_visible = -1;
+
+// ---- the camera at presentation ([camera] Present) ----
+// The tick runs on the game's main thread; the frame whose camera it read is presented later, on the render thread.
+// The add-on's own pick (the newest camera at least one tick-gap old) depends on WHEN in the gap the Present lands, so
+// a Present near the gap's edge got the camera of one tick or of the next by chance: she shook against the world while
+// the camera turned (the owner, 2026-12-06). With [camera] Present = k the tick only keeps its camera, and the Present
+// callback hands over the one k ticks before the newest, so every Present gets a camera by COUNT.
+struct TickCam
+{
+	unsigned long long tick = 0;
+	LONGLONG at = 0; // QueryPerformanceCounter
+	double eye[3] = {};
+	float fwd[3] = {}, up[3] = {}, fov = 0, near_m = 0, far_m = 0;
+	int fov_horizontal = 0;
+};
+constexpr int kTickCams = 8;
+SRWLOCK g_cam_lock = SRWLOCK_INIT;
+TickCam g_tick_cams[kTickCams];
+unsigned long long g_tick_n = 0;            // ticks that kept a camera (under g_cam_lock)
+std::atomic<int> g_present_k{ -1 };         // the mode the Present callback works in
+std::atomic<unsigned long long> g_cam_frame{ 0 }; // the provider's camera frame counter, either thread
+bool g_present_on = false;                  // the callback is registered (main thread)
+LONGLONG g_qpf = 0;
+// what the callback saw since the last report (main thread reads and resets)
+std::atomic<long long> g_pt_presents{ 0 }, g_pt_ticks[4] = {}, g_pt_phase_sum{ 0 }, g_pt_phase_min{ 1LL << 40 }, g_pt_phase_max{ 0 },
+	g_pt_sent{ 0 }, g_pt_stale{ 0 };
+unsigned long long g_pt_last_n = 0; // render thread only
+
+void on_present(void *)
+{
+	LARGE_INTEGER q;
+	QueryPerformanceCounter(&q);
+	TickCam c;
+	unsigned long long n;
+	LONGLONG newest_at = 0;
+	const int k = g_present_k.load();
+	bool have = false;
+	AcquireSRWLockShared(&g_cam_lock);
+	n = g_tick_n;
+	if (n)
+		newest_at = g_tick_cams[(n - 1) % kTickCams].at;
+	if (k >= 0 && k < kTickCams - 1 && n > static_cast<unsigned long long>(k))
+	{
+		c = g_tick_cams[(n - 1 - k) % kTickCams];
+		have = true;
+	}
+	ReleaseSRWLockShared(&g_cam_lock);
+	const unsigned long long since = n - g_pt_last_n;
+	g_pt_last_n = n;
+	g_pt_presents++;
+	g_pt_ticks[since > 3 ? 3 : since]++;
+	if (n && g_qpf)
+	{
+		const long long us = (q.QuadPart - newest_at) * 1000000 / g_qpf;
+		g_pt_phase_sum += us;
+		long long v = g_pt_phase_min.load();
+		while (us < v && !g_pt_phase_min.compare_exchange_weak(v, us)) {}
+		v = g_pt_phase_max.load();
+		while (us > v && !g_pt_phase_max.compare_exchange_weak(v, us)) {}
+	}
+	if (!have || !g_addon.camera2)
+		return;
+	// a camera from before a pause or a load is no frame's: the add-on hides her when cameras stop
+	if (g_qpf && (q.QuadPart - c.at) * 1000 / g_qpf > 250)
+	{
+		g_pt_stale++;
+		return;
+	}
+	g_addon.camera2(++g_cam_frame, c.eye, c.fwd, c.up, c.fov, c.fov_horizontal, 0.0f, c.near_m, c.far_m);
+	g_pt_sent++;
+}
+
+/// The callback on (Present >= 0, or the timing log) or off, as the settings say (main thread).
+void present_mode(bool bound)
+{
+	g_present_k = g_set.present;
+	const bool want = bound && g_addon.on_present && (g_set.present >= 0 || g_set.present_timing);
+	if (want == g_present_on)
+		return;
+	if (!g_qpf)
+	{
+		LARGE_INTEGER f;
+		QueryPerformanceFrequency(&f);
+		g_qpf = f.QuadPart;
+	}
+	g_addon.on_present(want ? &on_present : nullptr, nullptr);
+	g_present_on = want;
+	logf(want ? "the Present callback is on: the camera %s" : "the Present callback is off: the tick hands the camera over",
+		g_set.present >= 0 ? "of the tick before the newest by [camera] Present" : "still from the tick (timing only)");
+}
+
+/// The game's camera for this tick: handed over now, or kept for the Present callback ([camera] Present).
+void send_camera(const double eye[3], const float fwd[3], const float up[3], float fov)
+{
+	if (g_present_on && g_set.present >= 0)
+	{
+		LARGE_INTEGER q;
+		QueryPerformanceCounter(&q);
+		AcquireSRWLockExclusive(&g_cam_lock);
+		TickCam &c = g_tick_cams[g_tick_n % kTickCams];
+		c.tick = g_tick_n;
+		c.at = q.QuadPart;
+		std::copy(eye, eye + 3, c.eye);
+		std::copy(fwd, fwd + 3, c.fwd);
+		std::copy(up, up + 3, c.up);
+		c.fov = fov, c.fov_horizontal = g_set.fov_horizontal, c.near_m = g_set.near_m, c.far_m = g_set.far_m;
+		g_tick_n++;
+		ReleaseSRWLockExclusive(&g_cam_lock);
+		return;
+	}
+	if (g_present_on)
+	{
+		// timing only: the tick's moment is still what the Present phase is measured from
+		LARGE_INTEGER q;
+		QueryPerformanceCounter(&q);
+		AcquireSRWLockExclusive(&g_cam_lock);
+		g_tick_cams[g_tick_n % kTickCams].at = q.QuadPart;
+		g_tick_n++;
+		ReleaseSRWLockExclusive(&g_cam_lock);
+	}
+	if (g_addon.camera2)
+		g_addon.camera2(++g_cam_frame, eye, fwd, up, fov, g_set.fov_horizontal, 0.0f, g_set.near_m, g_set.far_m);
+	else
+		g_addon.camera(++g_cam_frame, eye, fwd, up, fov, g_set.fov_horizontal, 0.0f, g_set.near_m);
+}
+
+/// Every 10 s while the callback is on: how ticks and Presents interleave.
+void present_report()
+{
+	static ULONGLONG at = 0;
+	const ULONGLONG now = GetTickCount64();
+	if (!g_present_on || !g_set.present_timing || now < at)
+		return;
+	at = now + 10000;
+	const long long n = g_pt_presents.exchange(0);
+	if (!n)
+		return;
+	const long long t0 = g_pt_ticks[0].exchange(0), t1 = g_pt_ticks[1].exchange(0), t2 = g_pt_ticks[2].exchange(0), t3 = g_pt_ticks[3].exchange(0);
+	const long long sum = g_pt_phase_sum.exchange(0), mn = g_pt_phase_min.exchange(1LL << 40), mx = g_pt_phase_max.exchange(0);
+	logf("presents %lld in 10 s: ticks between two presents 0:%lld 1:%lld 2:%lld 3+:%lld | the present comes %.1f ms after the newest "
+	     "tick (%.1f..%.1f) | cameras handed over %lld, stale %lld (Present %d)",
+		n, t0, t1, t2, t3, sum / 1000.0 / n, mn / 1000.0, mx / 1000.0, g_pt_sent.exchange(0), g_pt_stale.exchange(0), g_set.present);
+}
 
 void set_visible(int v)
 {
@@ -817,6 +987,17 @@ void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z)
 	if (g_set.sun_hour < 0 && !(g_b.game_time && call(times, g_b.game_time, &secs)))
 		return;
 	const double hour = g_set.sun_hour >= 0 ? g_set.sun_hour : (secs % 86400u) / 3600.0;
+	static float hour_set = -1;
+	if (g_set.set_hour >= 0 && g_set.set_hour < 24 && g_set.set_hour != hour_set && g_b.game_time)
+	{
+		hour_set = g_set.set_hour;
+		if (!secs) call(times, g_b.game_time, &secs);
+		CBaseFunction *set = times->GetType()->GetFunction("SetGameTimeBySeconds");
+		const uint32_t day = secs - secs % 86400u, at = uint32_t(g_set.set_hour * 3600.0f);
+		int32_t to = int32_t(day + at + (day + at <= secs ? 86400u : 0u));
+		const bool ok = set && set->params.size() == 1 && invoke(times, set, nullptr, { &to });
+		logf("the game's clock set to %.2f h (%d s): %s", g_set.set_hour, to, ok ? "done" : "FAILED");
+	}
 	static ULONGLONG ray_at = 0, said = 0;
 	static double in_sun = -1;
 	const ULONGLONG now = GetTickCount64();
@@ -824,7 +1005,7 @@ void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z)
 	if (now >= ray_at)
 	{
 		ray_at = now + 250;
-		in_sun = in_light(sq, x, y, z + 1.2, l.toward);
+		in_sun = g_set.sun_lit ? 1.0 : in_light(sq, x, y, z + 1.2, l.toward);
 	}
 	if (in_sun >= 0)
 		l.visible *= static_cast<float>(in_sun);
@@ -834,7 +1015,7 @@ void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z)
 	if (now >= said)
 	{
 		said = now + 2000;
-		logf("  %s at %.2f h: azimuth %.0f (from +y, toward +x), %.0f up | in its light %.0f -> intensity %.2f, shadow %.2f",
+		logf("  %s at %.2f h: azimuth %.1f (from +y, toward +x), %.1f up | in its light %.0f -> intensity %.2f, shadow %.2f",
 			l.moon ? "the moon" : "the sun", hour, std::atan2(l.toward[0], l.toward[1]) * 180.0 / astra::sun::PI,
 			std::asin(std::clamp(l.toward[2], -1.0, 1.0)) * 180.0 / astra::sun::PI, in_sun, l.intensity, l.visible);
 	}
@@ -908,6 +1089,30 @@ struct TickTimer
 		g_tick_worst_ms = std::max(g_tick_worst_ms, double(q1.QuadPart - q0.QuadPart) * 1000.0 / double(qf.QuadPart));
 	}
 };
+
+/// The performance counter, in seconds.
+double qpc_seconds()
+{
+	static const double freq = [] {
+		LARGE_INTEGER f;
+		QueryPerformanceFrequency(&f);
+		return double(f.QuadPart);
+	}();
+	LARGE_INTEGER c;
+	QueryPerformanceCounter(&c);
+	return double(c.QuadPart) / freq;
+}
+
+/// The clock her steps and his samples are timed by (seconds): the game's own simulation time while it is read (10 M
+/// ticks a second, in step with V and the world - slowed with it, still while it stands still), else the performance
+/// counter. Never GetTickCount64: it moves in 15.6 ms steps, so at 60-100 frames a second a tick read 0, 16 or 31 ms,
+/// her step jumped between none and double, and she shook as she walked - the more the faster (the owner, 2026-12-06:
+/// «заметно трясется при беге … даже когда я стою а она просто ходит вокруг меня»). `sim`: which one it is.
+double tick_clock(uint64_t sim_ticks, bool &sim)
+{
+	sim = g_b.sim_time && sim_ticks != 0;
+	return sim ? double(sim_ticks) / 1e7 : qpc_seconds();
+}
 
 void tick()
 {
@@ -985,8 +1190,12 @@ void tick()
 		// a core loaded again (hot reload, a new session) starts on her feet: the seat it may have left her in is undone
 		if (g_addon.anchor)
 			g_addon.anchor("feet");
+		if (g_addon.carried)
+			g_addon.carried(0);
 		logf("add-on bound, provider API version %d", g_addon.version ? g_addon.version() : 0);
 	}
+	present_mode(bound);
+	present_report();
 
 	// the camera
 	Transform cam{};
@@ -1138,17 +1347,43 @@ void tick()
 		probe(cam, fov);
 
 	const ULONGLONG now_ms = GetTickCount64();
-	const double dt = g_last_tick ? std::min(0.1, (now_ms - g_last_tick) / 1000.0) : 0.016;
-	g_last_tick = now_ms;
+	bool clock_sim = false;
+	const double clock = tick_clock(sim_ticks, clock_sim);
+	// a clock that changed kind (the simulation time read, or lost) starts over: the two count from different origins
+	const double dt =
+		g_last_clock >= 0 && clock_sim == g_last_clock_sim ? std::clamp(clock - g_last_clock, 0.0, 0.1) : 1.0 / 60;
+	g_last_clock = clock, g_last_clock_sim = clock_sim;
+	// how even her steps are, every 10 s, beside what GetTickCount64 would have read (the shake of 2026-12-06)
+	{
+		static ULONGLONG said = 0, t_prev = 0;
+		static int n = 0, t_zero = 0;
+		static double lo = 1, hi = 0, t_hi = 0;
+		if (t_prev)
+		{
+			++n;
+			t_zero += now_ms == t_prev;
+			t_hi = std::max(t_hi, double(now_ms - t_prev));
+			lo = std::min(lo, dt), hi = std::max(hi, dt);
+		}
+		t_prev = now_ms;
+		if (now_ms >= said && n)
+		{
+			said = now_ms + 10000;
+			logf("  her clock (%s): %d ticks, steps %.1f-%.1f ms; GetTickCount64 read 0 ms in %d of them, up to %.0f ms",
+				clock_sim ? "game sim time" : "performance counter", n, lo * 1000, hi * 1000, t_zero, t_hi);
+			n = t_zero = 0, lo = 1, hi = 0, t_hi = 0;
+		}
+	}
 
 	if (now_ms >= g_status_at)
 	{
 		g_status_at = now_ms + 2000;
 		const V3 f = rotate(cam.orientation, { 0, 1, 0 });
-		logf("cam %d (%.2f %.2f %.2f) fwd (%.2f %.2f %.2f) fov %.2f | player %d (%.2f %.2f %.2f) | paused %d | addon %d | "
-		     "her (%.2f %.2f %.2f) v %.2f | slowest tick %.2f ms",
+		logf("cam %d (%.2f %.2f %.2f) fwd (%.3f %.3f %.3f) fov %.2f | player %d (%.2f %.2f %.2f) | paused %d | addon %d | "
+		     "her (%.2f %.2f %.2f) v %.2f %s | slowest tick %.2f ms",
 			have_cam, cam.position.X, cam.position.Y, cam.position.Z, f.x, f.y, f.z, fov, have_player, ppos.X, ppos.Y, ppos.Z,
-			paused, bound, g_her.x, g_her.y, g_her.z, g_her.speed, g_tick_worst_ms);
+			paused, bound, g_her.x, g_her.y, g_her.z, g_her.speed,
+			g_her.mode == astra::follow::Mode::Follow ? "follow" : g_her.mode == astra::follow::Mode::Roam ? "roam" : "idle", g_tick_worst_ms);
 		g_tick_worst_ms = 0;
 		if (have_player)
 			logf("  player class %s, mounted %d, ground %.2f, in menu %d (%d)", player->GetType()->name.ToString(), mounted, g_ground,
@@ -1176,6 +1411,9 @@ void tick()
 		was_seated = seated;
 		if (g_addon.anchor)
 			g_addon.anchor(seated ? "hips" : "feet");
+		// in the car the air rides with her: her hair does not stream with the car (the owner, 2026-12-06)
+		if (g_addon.carried)
+			g_addon.carried(seated ? 1 : 0);
 		if (g_addon.cue)
 			g_addon.cue(seated ? "play" : "resume", seated ? "seat" : "");
 		if (!seated)
@@ -1186,8 +1424,7 @@ void tick()
 			if (l > 1e-3)
 				g_her.x += ox / l * 1.0, g_her.y += oy / l * 1.0;
 			g_her.z = ppos.Z;
-			g_her.v = g_her.vx = g_her.vy = g_her.speed = 0;
-			g_her.going = false, g_her.has_aim = false;
+			astra::follow::halt(g_her);
 		}
 		logf(seated ? "she sits in the passenger seat" : "she gets out of the car");
 	}
@@ -1207,11 +1444,7 @@ void tick()
 		to_gl({ cam.position.X, cam.position.Y, cam.position.Z }, eye);
 		to_gl(rotate(cam.orientation, { 0, 1, 0 }), cf);
 		to_gl(rotate(cam.orientation, { 0, 0, 1 }), cu);
-		g_frame++;
-		if (g_addon.camera2)
-			g_addon.camera2(g_frame, eye, cf, cu, fov * g_set.fov_scale, g_set.fov_horizontal, 0.0f, g_set.near_m, g_set.far_m);
-		else
-			g_addon.camera(g_frame, eye, cf, cu, fov * g_set.fov_scale, g_set.fov_horizontal, 0.0f, g_set.near_m);
+		send_camera(eye, cf, cu, fov * g_set.fov_scale);
 		return;
 	}
 
@@ -1221,7 +1454,8 @@ void tick()
 	p.x = ppos.X, p.y = ppos.Y, p.z = ppos.Z;
 	p.yaw = std::atan2(pfwd.y, pfwd.x) * 180.0 / astra::follow::PI;
 	p.camera_dist = std::hypot(cam.position.X - ppos.X, cam.position.Y - ppos.Y);
-	g_motion.sample(p.x, p.y, now_ms / 1000.0);
+	p.keep = g_set.keep, p.follow_start = g_set.follow_start, p.roam_radius = g_set.roam_radius, p.max_speed = g_set.max_speed;
+	g_motion.sample(p.x, p.y, clock);
 	if (g_set.block_probe && g_her.placed)
 	{
 		static ULONGLONG at = 0;
@@ -1260,7 +1494,7 @@ void tick()
 			const double z = trace_ground(sq, g_her.x, g_her.y, p.z, p.z);
 			g_her.z = std::isnan(z) ? p.z : z;
 			g_her.yaw = std::atan2(-cf.y, -cf.x) * 180.0 / astra::follow::PI;
-			g_her.v = g_her.vx = g_her.vy = g_her.speed = 0;
+			astra::follow::halt(g_her);
 			logf("placed ahead %.1f m: (%.2f %.2f %.2f)", g_set.place_ahead, g_her.x, g_her.y, g_her.z);
 		}
 	}
@@ -1270,6 +1504,12 @@ void tick()
 		static ULONGLONG at = 0;
 		static bool has = false, blocked = false, out_blocked = false;
 		static double fx = 0, fy = 0;
+		// put elsewhere (a teleport) since the last answer: that answer is of the place she left - asked again now. Kept,
+		// it said "blocked, no way out" at her new place for up to 250 ms, and every frame of it put her elsewhere once
+		// more (the owner, 2026-12-06: «дым и она сама туда сюда телепортируются 1-2 раза дополнительно»)
+		static int asked_at = -1;
+		if (g_her.teleports != asked_at)
+			at = 0, asked_at = g_her.teleports;
 		if (now_ms >= at)
 		{
 			at = now_ms + 250;
@@ -1371,6 +1611,12 @@ void tick()
 	// in the photo mode the world stands still and so does she, wherever the drone camera flies
 	if (!g_her.placed || (g_set.follow && !photo))
 		astra::follow::step(g_her, p, g_motion, dt, g_ground);
+	// her teleport in a puff of smoke: her animation set throws it (astra-companion's teleport_* rows)
+	astra::follow::raise_puffs(g_her, g_puffs, [](const char *token) {
+		if (g_addon.cue)
+			g_addon.cue("trigger", token);
+		logf("her teleport: %s at (%.2f %.2f %.2f)", token, g_her.x, g_her.y, g_her.z);
+	});
 
 	send_sun(sq, times, g_her.x, g_her.y, g_her.z);
 
@@ -1388,12 +1634,7 @@ void tick()
 	to_gl({ cam.position.X, cam.position.Y, cam.position.Z }, eye);
 	to_gl(rotate(cam.orientation, { 0, 1, 0 }), cf);
 	to_gl(rotate(cam.orientation, { 0, 0, 1 }), cu);
-	const float f = fov * g_set.fov_scale;
-	g_frame++;
-	if (g_addon.camera2)
-		g_addon.camera2(g_frame, eye, cf, cu, f, g_set.fov_horizontal, 0.0f, g_set.near_m, g_set.far_m);
-	else
-		g_addon.camera(g_frame, eye, cf, cu, f, g_set.fov_horizontal, 0.0f, g_set.near_m);
+	send_camera(eye, cf, cu, fov * g_set.fov_scale);
 }
 
 std::wstring module_dir()
@@ -1425,6 +1666,12 @@ ASTRA_CORE_API void astra_core_tick()
 
 ASTRA_CORE_API void astra_core_exit()
 {
+	if (g_present_on && g_addon.on_present)
+	{
+		g_addon.on_present(nullptr, nullptr);
+		g_present_on = false;
+		Sleep(50); // a Present already inside the callback finishes before this DLL goes
+	}
 	logf("---- AstraRED4 core unloaded");
 	if (g_log)
 		fclose(g_log), g_log = nullptr;

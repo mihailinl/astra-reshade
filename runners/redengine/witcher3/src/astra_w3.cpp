@@ -118,7 +118,8 @@ struct Settings
 	int hide_on_horse = 1;
 	// her spot beside Geralt: W3's camera hangs ~2.5 m behind him, so the follow brain's default (1.4 m behind) put her
 	// almost at the lens, filling the bottom of the screen (shots w3-016/017, 2026-12-06)
-	float back = 0.2f, side = 1.1f;
+	float back = 0.2f, side = 1.1f; // where she appears beside Geralt (the camera hangs ~2.5 m behind him)
+	float keep = 1.6f, follow_start = 3.5f, roam_radius = 5.0f, max_speed = 7.0f; // the follow brain's numbers
 	int free_spot = 1; // her spot moved off fences and walls by the game's navmesh
 	int paths = 1;     // her way around a fence (Geralt's trail, a corner) instead of through it
 	// the sun from the game's clock (common/sun.hpp): its path's numbers fitted to Geralt's own shadow
@@ -156,6 +157,10 @@ void read_settings()
 	g_set.hide_on_horse = static_cast<int>(ini_float(L"her", L"HideOnHorse", 1, p));
 	g_set.back = ini_float(L"her", L"Back", 0.2f, p);
 	g_set.side = ini_float(L"her", L"Side", 1.1f, p);
+	g_set.keep = ini_float(L"her", L"KeepDistance", 1.6f, p);
+	g_set.follow_start = ini_float(L"her", L"FollowStart", 3.5f, p);
+	g_set.roam_radius = ini_float(L"her", L"RoamRadius", 5.0f, p);
+	g_set.max_speed = ini_float(L"her", L"MaxSpeed", 7.0f, p);
 	g_set.free_spot = static_cast<int>(ini_float(L"her", L"FreeSpot", 1, p));
 	g_set.paths = static_cast<int>(ini_float(L"her", L"Paths", 1, p));
 	g_set.sun = static_cast<int>(ini_float(L"sun", L"Sun", 1, p));
@@ -332,6 +337,7 @@ void scanner()
 
 // ---- the frame (the present thread) ----
 astra::follow::Her g_her;
+astra::follow::PuffsSeen g_puffs; // her teleport's puffs the engine was told of
 astra::follow::Motion g_motion;
 float g_last[kLen];
 bool g_have_last = false;
@@ -424,6 +430,7 @@ void frame()
 	p.yaw = std::atan2(s[kFwd + 1], s[kFwd]) * 180.0 / astra::follow::PI;
 	p.camera_dist = std::hypot(s[kCamPos] - p.x, s[kCamPos + 1] - p.y);
 	p.back = g_set.back, p.side = g_set.side;
+	p.keep = g_set.keep, p.follow_start = g_set.follow_start, p.roam_radius = g_set.roam_radius, p.max_speed = g_set.max_speed;
 	g_motion.sample(p.x, p.y, t);
 
 	// the ground under her: the script's navmesh answer for the spot we wrote last frame
@@ -443,7 +450,7 @@ void frame()
 			g_her.y = s[kCamPos + 1] + s[kCamFwd + 1] / l * g_set.place_ahead;
 			g_her.z = p.z;
 			g_her.yaw = std::atan2(-s[kCamFwd + 1], -s[kCamFwd]) * 180.0 / astra::follow::PI;
-			g_her.v = g_her.vx = g_her.vy = g_her.speed = 0;
+			astra::follow::halt(g_her);
 			g_ground = NAN;
 			logf("placed ahead %.1f m: (%.2f %.2f)", g_set.place_ahead, g_her.x, g_her.y);
 		}
@@ -496,6 +503,12 @@ void frame()
 		stuck_since = -1;
 	if (g_set.follow || !g_her.placed)
 		astra::follow::step(g_her, p, g_motion, dt, g_ground);
+	// her teleport in a puff of smoke: her animation set throws it (astra-companion's teleport_* rows)
+	astra::follow::raise_puffs(g_her, g_puffs, [](const char *token) {
+		if (g_addon.cue)
+			g_addon.cue("trigger", token);
+		logf("her teleport: %s at (%.2f %.2f %.2f)", token, g_her.x, g_her.y, g_her.z);
+	});
 	{
 		const float v[2] = { static_cast<float>(nx), static_cast<float>(ny) };
 		safe_write(b + kSpot, v, sizeof v);

@@ -53,71 +53,355 @@ do
 end
 
 -------------------------------------------------------------------------------- the follow brain
+-- Astra's companion brain (runners/redengine/common/follow.hpp, the Unity foundation's Follower.cs) in UE centimetres.
+-- The owner, 2026-12-06: her following in every game is this brain, not a spot 1.4 m behind him that turned with his
+-- body; her running natural (no sprint from a stand); her teleport in a puff of smoke where she vanishes and appears.
+local function fresh_her() return { placed = false, x = 0, y = 0, z = 0, yaw = 0 } end
+local function dist(her, p) return math.sqrt((her.x - p.x) ^ 2 + (her.y - p.y) ^ 2) end
+local function adiff(a, b) return math.abs((a - b + 540) % 360 - 180) end
+--- Runs fn with her strolls off (M.ROAM_RADIUS 0): a test of what she does while he stands, strolls aside.
+local function no_roam(fn)
+    local r = M.ROAM_RADIUS
+    M.ROAM_RADIUS = 0
+    local ok, err = pcall(fn)
+    M.ROAM_RADIUS = r
+    if not ok then error(err, 0) end
+end
+--- UE's right axis for a yaw (FRotationMatrix's Y with no pitch or roll), spelled here, not borrowed from main.lua.
+local function ue_right(yaw) return -math.sin(math.rad(yaw)), math.cos(math.rad(yaw)) end
+
 do
-    local her = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }
-    local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+    -- the first time she is put near him, in her puff: in front of him at his RIGHT, 40 degrees off where he looks, 2.55 m
+    -- (a first-person player sees her arrive), facing him
+    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
     M.follow(her, p, 1 / 60)
-    check(her.placed and near(her.x, -M.BACK) and near(her.y, M.SIDE), "she starts at her spot: behind and to the right")
-    -- the player runs along +X at 4 m/s for 3 s
-    local max_lag, speeds = 0, 0
-    for i = 1, 180 do
-        p.x, p.vx = p.x + 400 / 60, 400
-        M.follow(her, p, 1 / 60)
-        if i > 60 then
-            local lag = math.sqrt((her.x - (p.x - M.BACK)) ^ 2 + (her.y - M.SIDE) ^ 2)
-            if lag > max_lag then max_lag = lag end
-            speeds = speeds + her.speed
-        end
-    end
-    check(max_lag < 200, "running: she keeps within 2 m of her spot (" .. string.format("%.0f", max_lag) .. " cm)")
-    check(near(speeds / 120, 4.0, 0.5), "running: her pace is the player's (" .. string.format("%.2f", speeds / 120) .. " m/s)")
-    check(near(her.yaw, 0, 5), "running: she faces the way she runs")
-    -- he stops: she settles, her pace goes to 0
-    p.vx = 0
-    for _ = 1, 120 do M.follow(her, p, 1 / 60) end
-    check(her.speed == 0, "stopped: her pace is 0")
-    -- he turns on the spot: she stays where she is
-    local hx, hy = her.x, her.y
-    for i = 1, 60 do
-        p.yaw = i * 3
-        M.follow(her, p, 1 / 60)
-    end
-    check(near(her.x, hx, 1) and near(her.y, hy, 1), "turning on the spot: she stays put")
-    -- he falls off a ledge and lands 10 m below: she follows (put there, not floating)
-    p.falling = true
-    p.z = -500
-    M.follow(her, p, 1 / 60)
-    check(near(her.z, 0, 1), "while he falls she keeps her ground")
-    p.falling = false
-    p.z = -1000
-    local before = her.teleports
-    M.follow(her, p, 1 / 60)
-    check(her.teleports == before + 1 and near(her.z, -1000), "a floor apart: she is put at her spot")
-    -- far away (a fast travel): put there
-    p.x = p.x + 100000
-    M.follow(her, p, 1 / 60)
-    check(near(her.x, p.x - M.BACK * math.cos(math.rad(p.yaw)) - M.SIDE * math.sin(math.rad(p.yaw)), 1), "fast travel: she is put at her spot")
+    local rx, ry = ue_right(0)
+    check(her.placed and (her.x - p.x) * rx + (her.y - p.y) * ry > 100, string.format("she appears at his right - UE's right axis, +Y for yaw 0 (%.0f, %.0f)", her.x, her.y))
+    check(near(her.x, M.APPEAR_AHEAD) and near(her.y, M.APPEAR_SIDE) and near(math.deg(math.atan(her.y, her.x)), 29.5, 0.5) and near(dist(her, p), 333, 1),
+        "she appears in front of him at a side: 40 degrees off his look, 2.55 m")
+    check(her.puffs_in == 1 and her.puffs_out == 0 and her.puffs_done == 0, "she appears in a puff (teleport_in; no teleport_out: she was nowhere)")
+    check(adiff(her.yaw, math.deg(math.atan(p.y - her.y, p.x - her.x))) < 0.01, "she appears facing him")
+    -- UE is left-handed: he looks along +Y (yaw 90), his right is -X
+    local her2, p2 = fresh_her(), { x = 1000, y = 0, z = 0, yaw = 90, vx = 0, vy = 0, falling = false }
+    M.follow(her2, p2, 1 / 60)
+    rx, ry = ue_right(90)
+    check(near(her2.x, 1000 - M.APPEAR_SIDE) and near(her2.y, M.APPEAR_AHEAD) and (her2.x - p2.x) * rx + (her2.y - p2.y) * ry > 100,
+        string.format("he looks along +Y: she appears at his right, -X (%.0f, %.0f)", her2.x, her2.y))
+    -- the puff in is let go PUFF_DONE later
+    for _ = 1, math.ceil(M.PUFF_DONE * 60) + 1 do M.follow(her, p, 1 / 60) end
+    check(her.puffs_done == 1 and her.puffs_out == 0, "her first puff is let go (teleport_done) PUFF_DONE later")
 end
 
--------------------------------------------------------------------------------- 0.2.5: a linear ramp, not a fixed-tau filter (B)
 do
-    -- the old exponential filter's settle time was ~3*tau (~500 ms) REGARDLESS of the target; a linear
-    -- accel/brake ramp's settle time scales with how far `want` actually changed.
-    local v, frames_to_95 = 0, nil
-    for i = 1, 60 do
-        v = M.accel_brake(v, M.WALK_PACE, 1 / 60)
-        if frames_to_95 == nil and v >= M.WALK_PACE * 0.95 then frames_to_95 = i end
+    -- he walks along +X at 150 cm/s for 20 s: she comes along BESIDE him on his right, a little ahead or a little behind
+    -- - never in his back - never nearer than KEEP, at his pace
+    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 150, vy = 0, falling = false }
+    M.follow(her, p, 1 / 60)
+    local closest, lo_ang, hi_ang, lo_side, sum, n, stops = math.huge, 180, -180, math.huge, 0, 0, 0
+    local rx, ry = ue_right(0)
+    for i = 1, 20 * 60 do
+        p.x = p.x + 150 / 60
+        M.follow(her, p, 1 / 60)
+        closest = math.min(closest, dist(her, p))
+        if i > 10 * 60 then
+            local a = math.deg(math.atan(her.y - p.y, her.x - p.x)) -- off his heading: 0 ahead, 90 at his right, 180 behind
+            lo_ang, hi_ang = math.min(lo_ang, a), math.max(hi_ang, a)
+            lo_side = math.min(lo_side, (her.x - p.x) * rx + (her.y - p.y) * ry)
+            sum, n = sum + her.speed, n + 1
+            if her.speed < 0.75 then stops = stops + 1 end
+        end
     end
-    check(frames_to_95 ~= nil and frames_to_95 <= 9,
-        string.format("accel ramp: reaches 95%% of her walk pace within 150 ms (took %s frames)", tostring(frames_to_95)))
-    -- a bigger target settles in proportionally MORE time, not the same ~500 ms either way
-    local v2, frames_big = 0, nil
-    for i = 1, 60 do
-        v2 = M.accel_brake(v2, 300, 1 / 60)
-        if frames_big == nil and v2 >= 300 * 0.95 then frames_big = i end
+    check(closest >= M.KEEP - 1, string.format("walking with him: never nearer than KEEP (closest %.0f cm)", closest))
+    check(lo_side > M.KEEP * 0.7, string.format("walking with him: on his right, the side she appeared on (%.0f cm to his right at least)", lo_side))
+    check(lo_ang >= 40 and hi_ang <= 125, string.format("walking with him: beside him, never in his back (%.0f..%.0f degrees off his heading)", lo_ang, hi_ang))
+    check(near(sum / n, 1.5, 0.15) and stops == 0, string.format("walking with him: at his pace, no stop-and-go (%.2f m/s on average, %d slow frames)", sum / n, stops))
+    -- he turns round and walks back along -X: she ends up beside him again (on the side she is now on), not behind him
+    p.yaw = 180
+    for i = 1, 15 * 60 do
+        p.x = p.x - 150 / 60
+        M.follow(her, p, 1 / 60)
     end
-    check(frames_big ~= nil and frames_big > frames_to_95,
-        "accel ramp: a bigger target takes longer to settle (scales with distance, not a fixed time)")
+    local a = math.abs(math.deg(math.atan(her.y - p.y, -(her.x - p.x))))
+    check(a >= 40 and a <= 125 and dist(her, p) >= M.KEEP - 1, string.format("he turns round: beside him again (%.0f degrees off his heading, %.0f cm)", a, dist(her, p)))
+end
+
+do
+    -- her GAIT (the owner, 2026-12-06: «вместо того чтобы плавно разгоняться когда отстаёт, она делает это очень быстро
+    -- ... слишком большую скорость развивает»): he sprints off at 400 cm/s from a stand - she speeds up at most ACCEL_TOP,
+    -- the change ramping in, never more than CATCH_UP_TOP faster than him, and is beside him in the end
+    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+    M.follow(her, p, 1 / 60)
+    for _ = 1, 60 do M.follow(her, p, 1 / 60) end
+    local worst_acc, worst_jerk, fastest, last_v, last_a, at_07 = 0, 0, 0, her.v, 0, nil
+    local set_off
+    for i = 1, 12 * 60 do
+        p.x = p.x + 400 / 60
+        M.follow(her, p, 1 / 60)
+        local a = (her.v - last_v) * 60
+        worst_acc = math.max(worst_acc, a)
+        if a > 0 then worst_jerk = math.max(worst_jerk, (a - last_a) * 60) end
+        fastest = math.max(fastest, her.v)
+        if set_off == nil and her.v > 0 then set_off = i end
+        if set_off and i == set_off + 42 then at_07 = her.v end
+        last_v, last_a = her.v, a
+    end
+    check(worst_acc <= M.ACCEL_TOP + 1e-6, string.format("sprint after him: she speeds up at most ACCEL_TOP (%.0f cm/s^2)", worst_acc))
+    check(worst_jerk <= M.JERK_UP + 1e-3, string.format("sprint after him: her speeding up comes in gently, at most JERK_UP (%.0f cm/s^3)", worst_jerk))
+    check(at_07 ~= nil and at_07 <= 0.7 * M.ACCEL_TOP, string.format("sprint after him: 0.7 s after she sets off she is not running yet (%.0f cm/s; Unity's old law: 700)", at_07 or -1))
+    check(fastest <= 400 + M.CATCH_UP_TOP, string.format("sprint after him: never more than CATCH_UP_TOP faster than him (fastest %.0f cm/s)", fastest))
+    check(dist(her, p) < 350, string.format("sprint after him: beside him in the end (%.0f cm)", dist(her, p)))
+
+    -- he stops dead: she slows at most BRAKE, comes to a stand near him (not in him) and turns to him (strolls aside)
+    local worst_brake = 0
+    last_v = her.v
+    no_roam(function()
+        for _ = 1, 6 * 60 do
+            M.follow(her, p, 1 / 60)
+            worst_brake = math.max(worst_brake, (last_v - her.v) * 60)
+            last_v = her.v
+        end
+    end)
+    check(worst_brake <= M.BRAKE + 1e-6, string.format("he stops: she slows at most BRAKE (%.0f cm/s^2)", worst_brake))
+    check(her.speed == 0 and her.mode == "idle" and dist(her, p) >= M.KEEP - 1, string.format("he stops: she stands near him (%s, %.0f cm)", her.mode, dist(her, p)))
+    check(adiff(her.yaw, math.deg(math.atan(p.y - her.y, p.x - her.x))) <= 12, "he stops: she turns to him")
+
+    -- the top-speed rule: a vehicle at 900 cm/s - she is a little faster than MAX_SPEED (at most 1.25x), never more
+    local fastest2 = 0
+    p.vx = 900
+    for _ = 1, 10 * 60 do
+        p.x = p.x + 900 / 60
+        M.follow(her, p, 1 / 60)
+        fastest2 = math.max(fastest2, her.v)
+    end
+    check(fastest2 <= M.MAX_SPEED * 1.25 + 1e-6 and fastest2 > M.MAX_SPEED, string.format("a vehicle: her top speed is 1.25 x MAX_SPEED (%.0f cm/s)", fastest2))
+end
+
+do
+    -- M.gait alone: toward 400 cm/s ahead, then a stop, then a right angle at speed
+    local s = { v = 0, acc = 0, heading = 0, yaw = 0 }
+    local worst_up, worst_down, over = 0, 0, 0
+    for _ = 1, 6 * 60 do
+        local v0 = s.v
+        M.gait(s, 400, 0, 1 / 60)
+        worst_up, over = math.max(worst_up, (s.v - v0) * 60), math.max(over, s.v - 400)
+    end
+    check(worst_up <= M.ACCEL_TOP + 1e-6 and over <= 1e-9 and near(s.v, 400, 0.5), string.format("gait: up at most ACCEL_TOP, never past the speed she wants (%.0f cm/s^2, %.1f)", worst_up, s.v))
+    local stood
+    for i = 1, 4 * 60 do
+        local v0 = s.v
+        M.gait(s, 0, 0, 1 / 60)
+        worst_down = math.max(worst_down, (v0 - s.v) * 60)
+        if stood == nil and s.v == 0 then stood = i / 60 end
+    end
+    -- (the ramp's exponential tail - SPEED_TAU - ends at STOP_SNAP: without it she still crept 0.65 cm/s 4 s after the
+    -- stop, never standing)
+    local tail = M.SPEED_TAU * math.log(400 / M.STOP_SNAP) + 0.5
+    check(worst_down <= M.BRAKE + 1e-6 and stood ~= nil and stood < tail, string.format("gait: down at most BRAKE, to a stand (%.0f cm/s^2, stands after %s s, by %.1f)", worst_down, tostring(stood), tail))
+    s = { v = 400, acc = 0, heading = 0, yaw = 0 }
+    local worst_turn = 0
+    for _ = 1, 120 do
+        local h0, v0 = s.heading, s.v
+        M.gait(s, 0, 400, 1 / 60)
+        worst_turn = math.max(worst_turn, math.abs(s.heading - h0) * 60 / math.min(M.TURN_MAX, M.LATERAL / math.max(v0, 0.1)))
+    end
+    check(worst_turn <= 1 + 1e-9 and near(s.heading, math.pi / 2, 1e-6), string.format("gait: a turn at speed is an arc, at most LATERAL / speed (%.2f of it)", worst_turn))
+end
+
+do
+    -- he stands and turns his view round: she stays where she is and keeps facing him (his body turning with a
+    -- first-person view moves nothing of hers); strolls aside
+    no_roam(function()
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+        M.follow(her, p, 1 / 60)
+        for _ = 1, 120 do M.follow(her, p, 1 / 60) end
+        local hx, hy, hyaw = her.x, her.y, her.yaw
+        for i = 1, 240 do
+            p.yaw = i * 1.5
+            M.follow(her, p, 1 / 60)
+        end
+        for _ = 1, 60 do M.follow(her, p, 1 / 60) end
+        check(near(her.x, hx, 1e-6) and near(her.y, hy, 1e-6), "he turns round on the spot: she stays where she is")
+        check(adiff(her.yaw, hyaw) < 1 and adiff(her.yaw, math.deg(math.atan(p.y - her.y, p.x - her.x))) < 3, "he turns round on the spot: she keeps facing him, no spin")
+    end)
+end
+
+do
+    -- far from him while he stands (past her leash): she walks up along her own bearing - at most WALK_UP_TOP, a jog,
+    -- never a sprint - and stops about where she would walk beside him; a view turn then leaves her be
+    no_roam(function()
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+        M.follow(her, p, 1 / 60)
+        her.x, her.y, her.yaw, her.heading = 0, -900, 90, math.rad(90) -- facing him (she sets off the way she faces)
+        local fastest = 0
+        for _ = 1, 8 * 60 do
+            M.follow(her, p, 1 / 60)
+            fastest = math.max(fastest, her.v)
+        end
+        local d = dist(her, p)
+        check(fastest <= M.WALK_UP_TOP + 1e-6 and fastest > M.WALK_UP, string.format("far while he stands: she walks up, a jog at most (fastest %.0f cm/s)", fastest))
+        check(near(her.x, 0, 1) and her.y < 0 and d >= M.KEEP and d <= (M.KEEP + (M.FOLLOW_START - M.KEEP) * 0.7) + 50 + 5 and her.speed == 0,
+            string.format("far while he stands: she stops on her own bearing, beside-walking distance from him (%.0f cm, at %.0f/%.0f)", d, her.x, her.y))
+        local cx, cy = her.x, her.y
+        for i = 1, 120 do
+            p.yaw = -3 * i
+            M.follow(her, p, 1 / 60)
+        end
+        check(near(her.x, cx, 1e-6) and near(her.y, cy, 1e-6), "back near him, then a view turn: she stays")
+    end)
+end
+
+do
+    -- her personal space: inside KEEP she never takes a step toward him, whatever she is doing - she stands about,
+    -- strolls, or he walks into her (a slow walk toward her, a jittery 36-66 cm/s)
+    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+    M.follow(her, p, 1 / 60)
+    her.x, her.y = 60, 10 -- right in front of his face
+    local worst = 0
+    local function step()
+        local x0, y0 = her.x, her.y
+        local d0 = math.sqrt((x0 - p.x) ^ 2 + (y0 - p.y) ^ 2)
+        M.follow(her, p, 1 / 60)
+        if d0 < M.KEEP and d0 > 1e-3 then
+            worst = math.max(worst, ((her.x - x0) * (p.x - x0) + (her.y - y0) * (p.y - y0)) / d0)
+        end
+    end
+    for _ = 1, 30 * 60 do step() end
+    check(worst <= 1e-9, string.format("inside KEEP she never steps toward him, standing about or strolling (worst %.4f cm)", worst))
+    her.x, her.y = 600, 30
+    for i = 1, 20 * 60 do
+        local v = 51 + 15 * math.sin(i * 0.7)
+        p.x = p.x + v / 60
+        step()
+    end
+    check(worst <= 1e-9, string.format("he walks into her: she never steps toward him (worst %.4f cm)", worst))
+end
+
+do
+    -- he stands for a minute: she strolls now and then (more often where he looks), never further than her leash, never
+    -- nearer than KEEP, at a stroll's pace - and turns back to him in between
+    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+    M.follow(her, p, 1 / 60)
+    local strolls, last, closest, furthest, fastest, faced = 0, "idle", math.huge, 0, 0, 0
+    for _ = 1, 60 * 60 do
+        M.follow(her, p, 1 / 60)
+        if her.mode == "roam" and last ~= "roam" then strolls = strolls + 1 end
+        last = her.mode
+        closest, furthest, fastest = math.min(closest, dist(her, p)), math.max(furthest, dist(her, p)), math.max(fastest, her.speed)
+        if her.mode == "idle" and adiff(her.yaw, math.deg(math.atan(p.y - her.y, p.x - her.x))) < 3 then faced = faced + 1 end
+    end
+    check(strolls >= 3, string.format("he stands: she strolls now and then (%d strolls in a minute)", strolls))
+    check(closest >= M.KEEP - 1 and furthest <= M.ROAM_RADIUS + 1, string.format("he stands: her strolls stay between KEEP and ROAM_RADIUS (%.0f..%.0f cm)", closest, furthest))
+    check(fastest <= 1.9 + 1e-6, string.format("he stands: she strolls, never runs (fastest %.2f m/s)", fastest))
+    check(faced > 20 * 60, string.format("he stands: between strolls she faces him (%.0f s of a minute)", faced / 60))
+end
+
+do
+    -- a stroll whose end is BEHIND her (she faces him, it lies the other way): she turns on the spot and goes - her heading
+    -- was taken from her facing again every frame she meant to go, and 7 strolls of 60 never started (2026-12-06) - and
+    -- she stops at its end, not past it (she still walked ~70 cm/s where a stroll ended and ran 30-50 cm on)
+    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+    M.follow(her, p, 1 / 60)
+    her.x, her.y, her.yaw, her.heading, her.v, her.acc = 250, 0, 180, math.pi, 0, 0
+    her.mode, her.roam_x, her.roam_y, her.roam_speed, her.roam_left = "roam", 450, 0, 150, 10
+    local furthest = 0
+    for _ = 1, 6 * 60 do
+        M.follow(her, p, 1 / 60)
+        furthest = math.max(furthest, her.x)
+    end
+    check(her.mode ~= "roam" and near(her.x, 450, 35) and furthest <= 450 + 5,
+        string.format("a stroll behind her: she turns, goes, and stops at its end (at %.0f, furthest %.0f, %s)", her.x, furthest, her.mode))
+end
+
+do
+    -- a slow walker (60 cm/s, below WALKING: Poppy Playtime's measured slow walk was 51-70 cm/s): he counts as standing
+    -- about, so she comes along in calm walk-ups once he is past her leash - never a run, never into him
+    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 60, vy = 0, falling = false }
+    M.follow(her, p, 1 / 60)
+    local furthest, fastest, closest = 0, 0, math.huge
+    for i = 1, 40 * 60 do
+        p.x = p.x + 60 / 60
+        M.follow(her, p, 1 / 60)
+        if i > 60 then furthest, closest = math.max(furthest, dist(her, p)), math.min(closest, dist(her, p)) end
+        fastest = math.max(fastest, her.v)
+    end
+    local leash = math.max(M.FOLLOW_START, M.ROAM_RADIUS + 100)
+    check(furthest <= leash + 100 and p.x - her.x < leash + 100, string.format("a slow walker: she keeps up (furthest %.0f cm)", furthest))
+    check(fastest <= M.WALK_UP_TOP + 1e-6 and closest >= M.KEEP - 1, string.format("a slow walker: calm walk-ups, never a run, never into him (fastest %.0f cm/s, closest %.0f)", fastest, closest))
+end
+
+do
+    -- far away (a fast travel, a load): she vanishes in a puff where she stands (teleport_out), stands in it VANISH, is
+    -- put near him (teleport_in), and PUFF_DONE later the puff is let go (teleport_done) - each exactly once
+    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+    M.follow(her, p, 1 / 60)
+    for _ = 1, 90 do M.follow(her, p, 1 / 60) end
+    local seen = {}
+    M.puff_lines(her, seen) -- her first appearance's cues, already raised
+    local ox, oy, before = her.x, her.y, her.teleports
+    p.x = p.x + 100000
+    local events, moved_while_vanishing = {}, false
+    for i = 1, 150 do
+        M.follow(her, p, 1 / 60)
+        for token in M.puff_lines(her, seen):gmatch("T (%S+)") do events[#events + 1] = { token, i, her.x, her.y } end
+        if #events == 1 and (her.x ~= ox or her.y ~= oy) then moved_while_vanishing = true end
+    end
+    local names = {}
+    for _, e in ipairs(events) do names[#names + 1] = e[1] end
+    check(table.concat(names, " ") == "teleport_out teleport_in teleport_done", "a far jump: teleport_out, teleport_in, teleport_done, once each (" .. table.concat(names, " ") .. ")")
+    if #events == 3 then
+        check(events[1][2] == 1 and near(events[1][3], ox) and near(events[1][4], oy) and not moved_while_vanishing,
+            "a far jump: she vanishes where she stood, and stands in her puff until she is put")
+        local vanish = (events[2][2] - events[1][2]) / 60
+        check(vanish >= M.VANISH and vanish < M.VANISH + 1.5 / 60, string.format("a far jump: put VANISH after the puff out (%.3f s)", vanish))
+        check(near(events[2][3], p.x + M.APPEAR_AHEAD, 1) and near(events[2][4], p.y + M.APPEAR_SIDE, 1), "a far jump: put in front of him at his right, in her puff in")
+        check(near((events[3][2] - events[2][2]) / 60, M.PUFF_DONE, 1.5 / 60), "a far jump: teleport_done PUFF_DONE after the puff in")
+    end
+    check(her.teleports == before + 1, "a far jump: one teleport")
+    -- the puff lines a frame writes are in order: done, out, in
+    local lines = M.puff_lines({ puffs_out = 1, puffs_in = 1, puffs_done = 1 }, {})
+    check(lines == "T teleport_done\nT teleport_out\nT teleport_in\n", "puff lines: teleport_done, teleport_out, teleport_in, in that order")
+    -- a teleport while her last puff in still settles (its teleport_done due 0.1 s later, while she vanishes again):
+    -- that teleport_done would cut the new puff short - it is cancelled, and the new puff in gets its own PUFF_DONE
+    p.x = p.x - 100000
+    for _ = 1, 90 do
+        M.follow(her, p, 1 / 60)
+        if her.done_left > 0 and her.done_left <= 0.1 + 1e-9 then break end
+    end
+    local done0, in0 = her.puffs_done, her.puffs_in
+    p.x = p.x + 100000
+    for _ = 1, 30 do M.follow(her, p, 1 / 60) end
+    check(her.puffs_in == in0 + 1 and her.puffs_done == done0, "a teleport while her puff in settles: its teleport_done is cancelled, not thrown into the new puff")
+    -- an arrival let go (teleport_done) in the very frame a new teleport begins: the done is written BEFORE the out -
+    -- her engine folds a frame's cues and the last one wins, so a done after the out sent her back to rest and the
+    -- vanishing never showed (Cyberpunk, 2026-12-06: 2 teleports in ~10)
+    for _ = 1, 120 do
+        if her.done_left > 0 and her.done_left <= 1 / 60 then break end
+        M.follow(her, p, 1 / 60)
+    end
+    M.puff_lines(her, seen)
+    local done1, out1 = her.puffs_done, her.puffs_out
+    p.x = p.x - 100000
+    M.follow(her, p, 1 / 60)
+    check(her.puffs_done == done1 + 1 and her.puffs_out == out1 + 1, "an arrival let go and a new teleport in one frame")
+    local same = M.puff_lines(her, seen)
+    check(same == "T teleport_done\nT teleport_out\n", "an arrival's teleport_done in the frame of a teleport_out is written first (" .. same:gsub("\n", " ") .. ")")
+end
+
+do
+    -- he falls off a ledge and lands 10 m below: while he falls she keeps her ground; a floor apart, she is put near him
+    -- in her puff, on his floor
+    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+    M.follow(her, p, 1 / 60)
+    for _ = 1, 60 do M.follow(her, p, 1 / 60) end
+    p.falling, p.z = true, -500
+    M.follow(her, p, 1 / 60)
+    check(near(her.z, 0, 1) and her.puffs_out == 0, "while he falls she keeps her ground")
+    p.falling, p.z = false, -1000
+    local before = her.teleports
+    M.follow(her, p, 1 / 60)
+    check(her.puffs_out == 1 and near(her.z, 0, 1), "a floor apart: she vanishes in a puff, where she stood")
+    for _ = 1, math.ceil(M.VANISH * 60) + 1 do M.follow(her, p, 1 / 60) end
+    check(her.teleports == before + 1 and her.puffs_in == 2 and near(her.z, -1000), "a floor apart: VANISH later she is put on his floor")
 end
 
 -------------------------------------------------------------------------------- 0.2.5: one speed, no second filter (C)
@@ -142,195 +426,29 @@ do
     check(worst < 1e-4, string.format("one speed: her reported speed always equals her real displacement (worst diff %.4f m/s)", worst))
 end
 
--------------------------------------------------------------------------------- 0.2.5: slow walk, no glide (B, C)
-do
-    -- the owner's own measured slow walk in Poppy Playtime, UE4SS.log 2026-10-20: 51.2 and 69.75 cm/s
-    for _, pspeed in ipairs({ 50, 70 }) do
-        local her = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }
-        local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
-        M.follow(her, p, 1 / 60) -- placed at her spot
-        p.vx = pspeed
-        local walked, low_run, max_low_run = false, 0, 0
-        for _ = 1, 300 do -- 5 s: long enough to settle into steady pursuit
-            p.x = p.x + pspeed / 60
-            M.follow(her, p, 1 / 60)
-            if her.speed > 0.15 then walked = true end
-            if her.speed > 0 and her.speed < 0.15 then
-                low_run = low_run + 1
-                max_low_run = math.max(max_low_run, low_run)
-            else
-                low_run = 0
-            end
-        end
-        check(walked, string.format("slow walk %d cm/s: she walks (speed > 0.15 m/s at some point)", pspeed))
-        check(max_low_run <= 2,
-            string.format("slow walk %d cm/s: never glides below walk pace for more than 2 frames (worst run %d)", pspeed, max_low_run))
-    end
-end
-
--------------------------------------------------------------------------------- 0.2.5: stop, then a slow walk (E)
-do
-    -- skeptic 1: a GO_START/STOP picked without checking it against the owner's own measured slow walk
-    -- (51-70 cm/s) can FREEZE her behind a player who starts walking that slowly, since the stand/go gate
-    -- never flips to "going" below GO_START - she would then only resume once to_player forces it past
-    -- M.STAY_RADIUS. This must not happen: she tracks a 60 cm/s walk-off closely, never drifting far.
-    local her = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }
-    local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
-    M.follow(her, p, 1 / 60)
-    -- he runs a bit, then stands for 3 s: she catches up and settles, latching "not going"
-    for _ = 1, 180 do
-        p.x, p.vx = p.x + 200 / 60, 200
-        M.follow(her, p, 1 / 60)
-    end
-    p.vx = 0
-    for _ = 1, 180 do M.follow(her, p, 1 / 60) end
-    check(her.going == false, "stop-then-slow-walk: standing settles her 'going' latch to false")
-    -- now he walks off at 60 cm/s (within the owner's measured 51-70 cm/s range)
-    p.vx = 60
-    local max_to_player, went_going = 0, false
-    for _ = 1, 180 do -- 3 s
-        p.x = p.x + 60 / 60
-        M.follow(her, p, 1 / 60)
-        if her.going then went_going = true end
-        local to_player = math.sqrt((p.x - her.x) ^ 2 + (p.y - her.y) ^ 2)
-        max_to_player = math.max(max_to_player, to_player)
-    end
-    check(went_going, "stop-then-slow-walk: a 60 cm/s walk-off is recognized as 'going' (GO_START sits below it)")
-    check(max_to_player < 250,
-        "stop-then-slow-walk: she tracks a 60 cm/s walk-off, never drifting near STAY_RADIUS (" .. string.format("%.0f", max_to_player) .. " cm)")
-end
-
--------------------------------------------------------------------------------- 0.2.5: high speed, no RUN_MAX saturation (D)
-do
-    -- skeptic 2: a SUM of the two pace-law terms (the design plan's rejected TRACK=0.9/CLOSE=1.4 form)
-    -- saturates M.RUN_MAX at ordinary sprint+lag combinations; M.catchup_want's max() form must not.
-    local pspeed, d = 600, 500
-    local want = M.catchup_want(pspeed, d, M.NEAR_ENOUGH)
-    check(want < M.RUN_MAX, string.format("pace law: pspeed %d d %d does not saturate RUN_MAX (want %.0f)", pspeed, d, want))
-    for _, ps in ipairs({ 400, 450, 500, 550, 600 }) do
-        for _, dd in ipairs({ 200, 275, 350, 425, 500 }) do
-            check(M.catchup_want(ps, dd, M.NEAR_ENOUGH) < M.RUN_MAX,
-                string.format("pace law: pspeed %d d %d stays under RUN_MAX", ps, dd))
-        end
-    end
-end
-
--------------------------------------------------------------------------------- 0.2.5: what the owner saw in first-person games
--- Poppy Playtime / Mecha Chameleon, 2026-10-20: she ran at his slightest step, walked right up against him, and
--- trailed a camera turn by ~500 ms. In a first-person game the pawn turns with the camera, so her spot (behind
--- and to his right) swings round him whenever he looks around.
-local function fresh_her() return { placed = false, x = 0, y = 0, z = 0, yaw = 0 } end
-do
-    -- a steady slow walk: she keeps his pace, no stop-and-go
-    for _, pspeed in ipairs({ 51, 70 }) do
-        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = pspeed, vy = 0, falling = false }
-        M.follow(her, p, 1 / 60)
-        local lo, hi = math.huge, 0
-        for i = 1, 600 do
-            p.x = p.x + pspeed / 60
-            M.follow(her, p, 1 / 60)
-            if i > 60 then lo, hi = math.min(lo, her.speed), math.max(hi, her.speed) end
-        end
-        check(lo > pspeed * 0.01 * 0.95 and hi < pspeed * 0.01 * 1.05,
-            string.format("steady %d cm/s walk: she keeps his pace, no stop-and-go (%.2f..%.2f m/s)", pspeed, lo, hi))
-    end
-end
-do
-    -- he stands, turns round to look at her, then walks TOWARD her slowly (a jittery 36-66 cm/s): her spot is now
-    -- behind him, so she has to pass him - at a walk, and round him, not through him
-    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
-    M.follow(her, p, 1 / 60)
-    for _ = 1, 60 do M.follow(her, p, 1 / 60) end
-    local bx, by = her.x, her.y
-    for _ = 1, 60 do
-        p.yaw = p.yaw + 3
-        M.follow(her, p, 1 / 60)
-    end
-    for _ = 1, 60 do M.follow(her, p, 1 / 60) end
-    check(near(her.x, bx, 0.5) and near(her.y, by, 0.5), "he turns round: she does not chase her spot as it swings")
-    local fastest, closest = 0, math.huge
-    for i = 1, 480 do
-        local v = 51 + 15 * math.sin(i * 0.7)
-        p.vx, p.x = -v, p.x - v / 60
-        M.follow(her, p, 1 / 60)
-        fastest = math.max(fastest, her.speed)
-        closest = math.min(closest, math.sqrt((p.x - her.x) ^ 2 + (p.y - her.y) ^ 2))
-    end
-    check(fastest <= M.CALM_PACE * 0.01 + 1e-6,
-        string.format("a slow walk toward her: she walks to her spot, never runs (fastest %.2f m/s)", fastest))
-    check(closest > 45, string.format("a slow walk toward her: she goes round him, not into him (closest %.0f cm)", closest))
-end
-do
-    -- standing too near him (in front of his face): she steps away once, and a full turn of his view then moves her
-    -- not at all
-    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
-    M.follow(her, p, 1 / 60)
-    her.x, her.y = 25, 0
-    for _ = 1, 180 do M.follow(her, p, 1 / 60) end
-    local d0 = math.sqrt(her.x ^ 2 + her.y ^ 2)
-    check(d0 > M.NEAR_PLAYER and her.y < 1 and her.x > 0,
-        string.format("too near him: she steps away along her own bearing (%.0f cm, at %.0f/%.0f)", d0, her.x, her.y))
-    local cx, cy = her.x, her.y
-    for _ = 1, 120 do
-        p.yaw = p.yaw + 3
-        M.follow(her, p, 1 / 60)
-    end
-    check(near(her.x, cx, 0.5) and near(her.y, cy, 0.5), "too near him, then a full camera turn: she stays where she stepped to")
-    -- too far while he stands: she comes back along her bearing, and a turn then leaves her be
-    her.x, her.y = 0, -400
-    for _ = 1, 360 do M.follow(her, p, 1 / 60) end
-    local d1 = math.sqrt(her.x ^ 2 + her.y ^ 2)
-    check(d1 < M.STAY_RADIUS and near(her.x, 0, 1) and her.y < 0,
-        string.format("too far while he stands: she comes back along her own bearing (%.0f cm)", d1))
-    cx, cy = her.x, her.y
-    for _ = 1, 120 do
-        p.yaw = p.yaw - 3
-        M.follow(her, p, 1 / 60)
-    end
-    check(near(her.x, cx, 0.5) and near(her.y, cy, 0.5), "back near him, then a camera turn: she stays")
-end
-
-do
-    -- a creep (crouching, a half-pushed stick) is still going: she walks at his pace from the first steps, never
-    -- standing and then rushing to catch up (review of 0.2.5: a 30 cm/s creep froze-and-burst at GO_START 40)
-    for _, pspeed in ipairs({ 18, 25, 30, 38 }) do
-        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
-        M.follow(her, p, 1 / 60)
-        for _ = 1, 60 do M.follow(her, p, 1 / 60) end
-        p.vx = pspeed
-        local stood, fastest = 0, 0
-        for i = 1, 1800 do
-            p.x = p.x + pspeed / 60
-            M.follow(her, p, 1 / 60)
-            if i > 30 then
-                if her.speed == 0 then stood = stood + 1 end
-                fastest = math.max(fastest, her.speed)
-            end
-        end
-        check(stood == 0 and fastest <= pspeed * 0.01 * 1.05,
-            string.format("a %d cm/s creep: she walks at his pace throughout (stood %d frames, fastest %.2f m/s)", pspeed, stood, fastest))
-    end
-end
-
 -------------------------------------------------------------------------------- 0.2.5: scale-aware distances (F)
 do
-    local ref_dist = math.sqrt(M.BACK ^ 2 + M.SIDE ^ 2)
-    -- a capsule half the reference height: her spot is half the distance away
-    local her = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }
-    local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = M.REF_HALF_HEIGHT * 0.5 }
+    -- a capsule half the reference height: she is put at half the distance
+    local ref = math.sqrt(M.APPEAR_AHEAD ^ 2 + M.APPEAR_SIDE ^ 2)
+    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = M.REF_HALF_HEIGHT * 0.5 }
     M.follow(her, p, 1 / 60)
-    check(near(math.sqrt(her.x ^ 2 + her.y ^ 2), ref_dist * 0.5, 1),
-        string.format("scale: a half-height capsule gets a half-distance spot (%.1f vs %.1f)", math.sqrt(her.x ^ 2 + her.y ^ 2), ref_dist * 0.5))
-    -- a reference-sized capsule (88 cm, the stub pawn's own): today's exact distances, unchanged
-    local her2 = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }
-    local p2 = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = M.REF_HALF_HEIGHT }
-    M.follow(her2, p2, 1 / 60)
-    check(near(her2.x, -M.BACK, 1) and near(her2.y, M.SIDE, 1), "scale: a reference 88 cm capsule keeps today's exact distances")
-    -- no half_height at all (a game whose capsule read fails): also unchanged
-    local her3 = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }
-    local p3 = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
-    M.follow(her3, p3, 1 / 60)
-    check(near(her3.x, -M.BACK, 1) and near(her3.y, M.SIDE, 1), "scale: no half_height read: today's exact distances (a degrading game)")
+    check(near(dist(her, p), ref * 0.5, 1), string.format("scale: a half-height capsule gets her at half the distance (%.1f vs %.1f)", dist(her, p), ref * 0.5))
+    -- a reference-sized capsule (88 cm, the stub pawn's own), or no half_height read at all (a degrading game): unscaled
+    local her2 = fresh_her()
+    M.follow(her2, { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = M.REF_HALF_HEIGHT }, 1 / 60)
+    check(near(her2.x, M.APPEAR_AHEAD, 1) and near(her2.y, M.APPEAR_SIDE, 1), "scale: a reference 88 cm capsule: the distances as tuned")
+    local her3 = fresh_her()
+    M.follow(her3, { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 1 / 60)
+    check(near(her3.x, M.APPEAR_AHEAD, 1) and near(her3.y, M.APPEAR_SIDE, 1), "scale: no half_height read: the distances as tuned (a degrading game)")
+    -- and walking with a half-size pawn she keeps half the personal space
+    local closest = math.huge
+    p.vx = 150
+    for _ = 1, 15 * 60 do
+        p.x = p.x + 150 / 60
+        M.follow(her, p, 1 / 60)
+        closest = math.min(closest, dist(her, p))
+    end
+    check(closest >= M.KEEP * 0.5 - 1 and closest < M.KEEP, string.format("scale: a half-height pawn's personal space is half KEEP (closest %.0f cm)", closest))
 end
 
 -------------------------------------------------------------------------------- the ground under her
@@ -368,20 +486,29 @@ do
         M.follow(her, p, 1 / 60, now, slope)
         if i > 60 then worst = math.max(worst, math.abs(her.z - 0.1 * her.x)) end
     end
-    check(worst < 6, "walking up the slope her feet stay on it (worst " .. string.format("%.1f", worst) .. " cm)")
+    -- (her height eases at 8/s: at speed v on a slope s she trails by v * s / 8 - 7.5 cm at the 600 cm/s she may catch
+    -- up with a 300 cm/s walker at; the old brain's catch-up kept under 6)
+    check(worst < 8, "walking up the slope her feet stay on it (worst " .. string.format("%.1f", worst) .. " cm)")
     check(traces <= 4 * 20 + 1 and traces >= 4 * 4, "walking: traced at most 20 and at least 4 times a second (" .. traces .. " in 4 s)")
-    -- standing still: at most 4 traces a second
-    traces = 0
+    -- standing still (he stopped and she came to a stand beside him; her strolls aside): at most 4 traces a second
     p.vx = 0
-    for _ = 1, 120 do
-        now = now + 1 / 60
-        M.follow(her, p, 1 / 60, now, slope)
-    end
-    check(traces <= 2 * 4 + 1, "standing: at most 4 traces a second (" .. traces .. " in 2 s)")
+    no_roam(function()
+        for _ = 1, 4 * 60 do
+            now = now + 1 / 60
+            M.follow(her, p, 1 / 60, now, slope)
+        end
+        traces = 0
+        for _ = 1, 120 do
+            now = now + 1 / 60
+            M.follow(her, p, 1 / 60, now, slope)
+        end
+    end)
+    check(her.speed == 0 and traces <= 2 * 4 + 1, "standing: at most 4 traces a second (" .. traces .. " in 2 s)")
 
-    -- stairs: the player climbs along +Y; she settles on the step she stands on
+    -- stairs (20 cm every 30 cm along +Y): the player stands on them looking down; she is put a few steps below him and
+    -- stands on the step she is on
     her = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }
-    p = { x = 0, y = 3300, z = 200, yaw = 90, vx = 0, vy = 0, falling = false }
+    p = { x = 0, y = 3300, z = 200, yaw = -90, vx = 0, vy = 0, falling = false }
     for _ = 1, 120 do
         now = now + 1 / 60
         M.follow(her, p, 1 / 60, now, slope)
@@ -439,11 +566,12 @@ do
         highest = math.max(highest, her.z)
     end
     check(highest < 1 and (her.trace.ceilings or 0) > 0, "a balcony over her head is a ceiling: she stays on her floor (highest " .. string.format("%.1f", highest) .. ")")
-    -- the player climbed a ledge (solid to the floor, 2 m up): walking to her spot on it, she steps up onto it
+    -- the player climbed a ledge (solid to the floor, 2 m up): walking up to him on it, she steps up onto it
     local ledge = world_with({ { 200, 5000, 200, nil } })
     her = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }
-    p = { x = 100, y = -90, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+    p = { x = -400, y = -90, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
     M.follow(her, p, 1 / 60, now, ledge)
+    check(her.x < 200 and near(her.z, 0), "a ledge: she is put on the floor before it")
     p.x, p.z = 800, 200
     for _ = 1, 300 do
         now = now + 1 / 60
@@ -495,6 +623,8 @@ end
 --- PlayerController answers ProjectWorldLocationToScreen with that projection (no answer at all without it).
 --- opts.ortho: the camera's POV is orthographic. w.cam_loc / w.cam_rot (settable): the camera, else a fixed one.
 --- w.pawn_loc / w.pawn_vel (settable): the pawn's location and what GetVelocity says, else fixed / zero.
+--- w.delta (settable): the world's frame time GameplayStatics' GetWorldDeltaSeconds answers (nil: the call throws, as
+--- where a game cannot answer it); w.clock_step(i) (run_frames): the tick clock's gap before frame i, else 1/60 s.
 --- opts.pov_near: the camera POV's PerspectiveNearClipPlane (default 10; <= 0: "the engine's"); opts.engine_near: the
 --- Engine object's NearClipPlane (none without it).
 function make_world(opts)
@@ -620,7 +750,11 @@ function make_world(opts)
         return pc
     end
     make_pc()
-    local statics = object({ IsGamePaused = function(_, context) return context == pc and w.paused == true end })
+    local statics = object({ IsGamePaused = function(_, context) return context == pc and w.paused == true end,
+        GetWorldDeltaSeconds = function(_, context)
+            if w.delta == nil or context ~= pc then error("GetWorldDeltaSeconds: no answer in this test") end
+            return w.delta
+        end })
     package.loaded["UEHelpers"] = nil
     package.preload["UEHelpers"] = function()
         return { GetKismetSystemLibrary = function() return kismet end,
@@ -988,8 +1122,9 @@ do
     local a = table.concat(written):match(".*(A [^\n]+)")
     local f = {}
     for w2 in a:gmatch("%S+") do f[#f + 1] = w2 end
-    check(near(tonumber(f[2]), 6.40, 0.02) and near(tonumber(f[3]), 0.90, 0.02) and near(tonumber(f[4]), -2.90, 0.02),
-        "no Pawn, a view target: she follows IT (behind-and-beside, her usual spot), not the camera (" .. a .. ")")
+    -- the view target at 500,-200 looks along -X (yaw 180): its right is -Y - she is put 290 cm ahead (-X), 164 cm right
+    check(near(tonumber(f[2]), 2.10, 0.02) and near(tonumber(f[3]), 0.90, 0.02) and near(tonumber(f[4]), -3.64, 0.02),
+        "no Pawn, a view target: she is put near IT (in front of it at its right), not the camera (" .. a .. ")")
     local said_pcm = 0
     for _, s in ipairs(logs) do if s:find("camera manager:", 1, true) then said_pcm = said_pcm + 1 end end
     check(said_pcm == 1, "the camera manager's class is said once at start (" .. said_pcm .. ")")
@@ -1039,11 +1174,12 @@ do
         if l:sub(1, 2) == "A " then avatars = avatars + 1 end
     end
     check(cams == 30 and avatars == 30, "no Pawn, no view target: a camera and her placement every frame all the same (" .. cams .. ", " .. avatars .. ")")
-    -- her spot: behind-and-beside the CAMERA (pos 700,1800,260 yaw 80), the same BACK/SIDE a Pawn would get
+    -- put near the CAMERA (pos 700,1800,260 yaw 80) as near a Pawn: 290 cm along its look, 164 cm to its right
+    -- (700 + 290 cos 80 - 164 sin 80, 1800 + 290 sin 80 + 164 cos 80)
     local a = table.concat(written):match(".*(A [^\n]+)")
     local f = {}
     for w2 in a:gmatch("%S+") do f[#f + 1] = w2 end
-    check(near(tonumber(f[2]), 5.8706, 0.01) and near(tonumber(f[3]), 2.60, 0.01) and near(tonumber(f[4]), 16.7776, 0.01),
+    check(near(tonumber(f[2]), 5.8885, 0.01) and near(tonumber(f[3]), 2.60, 0.01) and near(tonumber(f[4]), 21.1407, 0.01),
         "no Pawn, no view target: she is placed relative to the camera alone (" .. a .. ")")
 end
 
@@ -1123,7 +1259,7 @@ local function run_frames(opts, n, before, hers)
     dofile(path)
     for i = 1, n do
         world.frame = 9000 + i
-        clock = clock + 1 / 60
+        clock = clock + (world.clock_step and world.clock_step(i) or 1 / 60)
         if world.on_frame then world.on_frame(i) end
         local before_n = #written
         loop()
@@ -1140,7 +1276,7 @@ local function run_frames(opts, n, before, hers)
     for l in table.concat(written):gmatch("[^\n]+") do if l:sub(1, 2) == "C " then last_c = l end end
     local f = {}
     for x in (last_c or ""):gmatch("%S+") do f[#f + 1] = x end
-    return f, world, logs
+    return f, world, logs, written
 end
 do
     -- Mecha Chameleon's case: its settings say MaintainYFOV ("90.0v"), but the game draws 90 degrees ACROSS a 16:9
@@ -1182,24 +1318,24 @@ end
 
 -------------------------------------------------------------------------------- the camera alone: its view turning is not him going
 do
-    -- no Pawn and no view target: his speed is the camera's own motion, which a third-person boom has whenever the view
-    -- turns. An ordinary look round (300 cm boom, 10 deg/s: the camera moves ~52 cm/s) is not him going; she stays.
-    -- (A long orbit still carries the CAMERA - which is him here - away from her: then she walks back, calmly.)
+    -- no Pawn and no view target: his pace is the camera's own motion, which a third-person boom has whenever the view
+    -- turns. A brisk look round (300 cm boom, 20 deg/s: the camera moves ~105 cm/s, past WALKING) is not him going; she
+    -- stays. (Measured before her first stroll, 3 s at the earliest: a stroll is no reaction to the view.)
     local hers = {}
-    run_frames({ no_pawn = true }, 480, function(w)
+    run_frames({ no_pawn = true }, 170, function(w)
         w.on_frame = function(i)
-            local yaw = i <= 120 and 0 or i <= 240 and 10 * (i - 120) / 60 or 20 -- a 20 degree look round, then still
+            local yaw = i <= 20 and 0 or i <= 140 and 20 * (i - 20) / 60 or 40 -- a 40 degree look round, then still
             local yr = math.rad(yaw)
             w.cam_loc = { X = 1000 - math.cos(yr) * 300, Y = 2000 - math.sin(yr) * 300, Z = 260 }
             w.cam_rot = { Pitch = -15, Yaw = yaw, Roll = 0 }
         end
     end, hers)
     local moved = 0
-    for i = 120, #hers do moved = math.max(moved, 100 * math.sqrt((hers[i][1] - hers[120][1]) ^ 2 + (hers[i][2] - hers[120][2]) ^ 2)) end
-    check(#hers >= 480 and moved < 1, string.format("camera alone: an ordinary view turn is not him going - she stays (moved %.1f cm)", moved))
+    for i = 1, #hers do moved = math.max(moved, 100 * math.sqrt((hers[i][1] - hers[1][1]) ^ 2 + (hers[i][2] - hers[1][2]) ^ 2)) end
+    check(#hers >= 170 and moved < 1, string.format("camera alone: a brisk view turn is not him going - she stays (moved %.1f cm)", moved))
     -- the camera carried forward (him walking, 150 cm/s): she follows
     local hers2 = {}
-    run_frames({ no_pawn = true }, 300, function(w)
+    run_frames({ no_pawn = true }, 600, function(w)
         w.on_frame = function(i)
             w.cam_loc = { X = 700 + 150 * i / 60, Y = 1800, Z = 260 }
             w.cam_rot = { Pitch = -15, Yaw = 0, Roll = 0 }
@@ -1209,43 +1345,7 @@ do
     check(went > 300, string.format("camera alone: a camera carried forward is him going - she follows (%.0f cm)", went))
 end
 
--------------------------------------------------------------------------------- standing: she only walks
-do
-    -- a creep inside the go/stop gap (9-14 cm/s, from standing) and a stand far away: she only ever walks, at her calm walk
-    for _, pspeed in ipairs({ 0, 9, 14 }) do
-        local her, p = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }, { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
-        M.follow(her, p, 1 / 60)
-        her.x, her.y = -400, 0
-        local fastest = 0
-        p.vx = pspeed
-        for _ = 1, 1800 do
-            p.x = p.x + pspeed / 60
-            M.follow(her, p, 1 / 60)
-            fastest = math.max(fastest, her.speed)
-        end
-        check(fastest <= M.WALK_PACE * 0.01 + 1e-6, string.format("standing or creeping %d cm/s: she only walks, never rushes (fastest %.2f m/s)", pspeed, fastest))
-    end
-    -- he stops dead while she is still catching up at CALM_PACE: her pace comes down to her walk gently, not in a jolt
-    local her, p = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }, { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
-    M.follow(her, p, 1 / 60)
-    her.x = -1200
-    p.vx = 20
-    for _ = 1, 300 do
-        p.x = p.x + 20 / 60
-        M.follow(her, p, 1 / 60)
-    end
-    local before, worst_drop = her.v, 0
-    p.vx = 0
-    for _ = 1, 60 do
-        local v0 = her.v
-        M.follow(her, p, 1 / 60)
-        worst_drop = math.max(worst_drop, (v0 - her.v) * 60)
-    end
-    check(before > M.WALK_PACE + 20 and worst_drop <= M.SETTLE + 1 and near(her.v, M.WALK_PACE, 1),
-        string.format("he stops while she catches up at %.0f cm/s: she eases to her walk (worst %.0f cm/s^2, now %.0f)", before, worst_drop, her.v))
-end
-
--------------------------------------------------------------------------------- 0.2.6: his speed is what he really does; first person keeps her further
+-------------------------------------------------------------------------------- 0.2.6: his speed is what he really does
 do
     -- the pure measure: a report that agrees is taken; a report of ~0 while he moves is not; no report: the displacement;
     -- a teleport is no speed
@@ -1285,22 +1385,6 @@ do
     check(worst < M.GO_STOP, string.format("his speed: a 15 m respawn is no speed (worst %.0f cm/s)", worst))
 end
 do
-    -- review of 0.2.6: a camera hovering at the first-person edge (99/101 cm, every other frame) must not flip her
-    -- distance every frame - once in first person she stays there until FIRST_PERSON_LEAVE
-    local her, p = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }, { x = 0, y = 0, z = 0, yaw = 0, vx = 300, vy = 0, falling = false, camera_dist = 99 }
-    M.follow(her, p, 1 / 60)
-    local flips, last = 0, her.first_person
-    for i = 1, 240 do
-        p.x, p.camera_dist = p.x + 5, (i % 2 == 0) and 99 or 101
-        M.follow(her, p, 1 / 60)
-        if her.first_person ~= last then flips, last = flips + 1, her.first_person end
-    end
-    check(flips == 0 and her.first_person == true, string.format("first person: a camera hovering at the edge does not flip her distance (%d flips)", flips))
-    p.camera_dist = 300
-    M.follow(her, p, 1 / 60)
-    check(her.first_person == false, "first person: a camera pulled back past FIRST_PERSON_LEAVE is third person again")
-end
-do
     -- the whole frame, Mecha Chameleon's pawn: GetVelocity says 0 while he walks 300 cm/s for 6 s - she keeps up, at
     -- his pace, never teleported
     local hers, speeds = {}, {}
@@ -1317,8 +1401,34 @@ do
     check(#hers >= 420 and gap < 400, string.format("a pawn whose GetVelocity says 0: she keeps up with him (%.0f cm away)", gap))
 end
 do
-    -- first person (the camera at his head) - her spot is FIRST_PERSON_SCALE further than in third person
-    local spot = math.sqrt(M.BACK ^ 2 + M.SIDE ^ 2)
+    -- her steps go by the game's frame time, not by when the tick happens to run: polled every 4 ms (no EngineTick) a
+    -- tick lands anywhere in its frame - here the gaps alternate 4 and 29 ms while every frame is 1/60 s and he walks
+    -- evenly - and she moved by uneven steps and shook (the shake the owner saw in Cyberpunk, 2026-12-06)
+    local hers = {}
+    run_frames({}, 600, function(w)
+        w.delta = 1 / 60
+        w.clock_step = function(i) return i % 2 == 0 and 0.004 or 2 / 60 - 0.004 end
+        w.on_frame = function(i)
+            local x = 1000 + 300 * i / 60
+            w.pawn_loc = { X = x, Y = 2000, Z = 188 }
+            w.pawn_vel = { X = 300, Y = 0, Z = 0 }
+            w.cam_loc = { X = x - 300, Y = 1800, Z = 260 }
+        end
+    end, hers)
+    -- the last 3 s: she walks beside him, step by step
+    local lo, hi = math.huge, 0
+    for k = #hers - 180, #hers do
+        local d = math.sqrt((hers[k][1] - hers[k - 1][1]) ^ 2 + (hers[k][2] - hers[k - 1][2]) ^ 2) * 100
+        lo, hi = math.min(lo, d), math.max(hi, d)
+    end
+    check(#hers >= 600 and hi > 3 and hi - lo < 0.15 * hi,
+        string.format("uneven ticks, even frames: her steps are even (%.2f-%.2f cm a frame)", lo, hi))
+end
+do
+    -- first person (the camera at his head) or third: she is put at the same place, in front of him at a side - in a
+    -- first-person view she is seen arriving, and she never walks in his back to be lost there (no distance of hers
+    -- depends on the camera any more: the old first-person scale is gone with the spot behind him)
+    local spot = math.sqrt(M.APPEAR_AHEAD ^ 2 + M.APPEAR_SIDE ^ 2)
     local function placed_at(cam)
         local hers = {}
         run_frames({}, 3, function(w)
@@ -1328,8 +1438,54 @@ do
         return math.sqrt((hers[#hers][1] - 10) ^ 2 + (hers[#hers][2] - 20) ^ 2) * 100
     end
     local fp, tp = placed_at({ X = 1000, Y = 2000, Z = 238 }), placed_at({ X = 1000, Y = 1700, Z = 300 })
-    check(near(fp, spot * M.FIRST_PERSON_SCALE, 2), string.format("first person: her spot is further (%.0f cm, want %.0f)", fp, spot * M.FIRST_PERSON_SCALE))
-    check(near(tp, spot, 2), string.format("third person: her spot is unchanged (%.0f cm, want %.0f)", tp, spot))
+    check(near(fp, spot, 2) and near(tp, spot, 2), string.format("first or third person: she is put at the same place (%.0f, %.0f cm, want %.0f)", fp, tp, spot))
+end
+
+do
+    -- her teleport through the whole glue: the pawn jumps 1 km (a fast travel) - the frame's ONE pipe write carries her
+    -- A line, then T teleport_out, then the camera's C line (the add-on takes her pose, then the cues, then the camera);
+    -- VANISH later another write carries T teleport_in with her A line at her new place near him; PUFF_DONE after it,
+    -- T teleport_done. Her first appearance is a puff in too.
+    local jump_at = 120
+    local _, _, logs, written = run_frames({}, jump_at + 120, function(w)
+        w.ground = 100
+        w.pawn_loc = { X = 1000, Y = 2000, Z = 188 }
+        w.on_frame = function(i)
+            if i == jump_at then w.pawn_loc = { X = 101000, Y = 2000, Z = 188 } end
+        end
+    end)
+    local cues = {}
+    for n, chunk in ipairs(written) do
+        for token in chunk:gmatch("\nT (%S+)") do cues[#cues + 1] = { token = token, write = n, chunk = chunk } end
+    end
+    local names = {}
+    for _, c in ipairs(cues) do names[#names + 1] = c.token end
+    check(table.concat(names, " ") == "teleport_in teleport_done teleport_out teleport_in teleport_done",
+        "the glue: her first puff in, its done, then the jump's out, in, done - once each (" .. table.concat(names, " ") .. ")")
+    local function order_ok(chunk, token)
+        local a, t, c = chunk:find("\nA ", 1, true), chunk:find("\nT " .. token .. "\n", 1, true), chunk:find("\nC ", 1, true)
+        return a ~= nil and t ~= nil and c ~= nil and a < t and t < c and select(2, chunk:gsub("\nT ", "")) == 1
+    end
+    local out, arrive
+    for _, c in ipairs(cues) do
+        if c.token == "teleport_out" then out = c end
+        if c.token == "teleport_in" and out ~= nil and arrive == nil then arrive = c end
+    end
+    check(out ~= nil and order_ok(out.chunk, "teleport_out"), "the glue: the teleport frame's write is A, then T teleport_out, then C (" ..
+        tostring(out and out.chunk:gsub("\n", " | ")) .. ")")
+    check(arrive ~= nil and order_ok(arrive.chunk, "teleport_in"), "the glue: the arrival frame's write is A, then T teleport_in, then C")
+    if out and arrive then
+        local f = {}
+        for x in out.chunk:match("\nA ([^\n]+)"):gmatch("%S+") do f[#f + 1] = tonumber(x) end
+        local g = {}
+        for x in arrive.chunk:match("\nA ([^\n]+)"):gmatch("%S+") do g[#g + 1] = tonumber(x) end
+        -- the pawn looks along +Y (yaw 90): she is put 195 cm along +Y and 164 cm to its right (-X)
+        check(f[1] < 20 and near(g[1], (101000 - M.APPEAR_SIDE) / 100, 0.02) and near(g[3], (2000 + M.APPEAR_AHEAD) / 100, 0.02),
+            string.format("the glue: she vanishes where she stood (x %.2f m) and arrives near him (%.2f, %.2f m)", f[1], g[1], g[3]))
+    end
+    local said = 0
+    for _, s in ipairs(logs) do if s:find("her teleport: teleport_out", 1, true) then said = said + 1 end end
+    check(said == 1, "the glue: her teleport is logged (" .. said .. ")")
 end
 
 -------------------------------------------------------------------------------- the near plane: the camera's, else the engine's
@@ -1343,30 +1499,6 @@ do
     -- neither: 0 (the add-on's 10 cm)
     local f3 = run_frames({ pov_near = -1 }, 5)
     check(near(tonumber(f3[15]), 0, 1e-9), "near plane: none known - 0, the add-on assumes 10 cm (" .. tostring(f3[15]) .. ")")
-end
-
--------------------------------------------------------------------------------- standing: in first person she faces him, not his view
-do
-    -- first person (camera at his head): he stands and looks round 180 degrees - she does not spin with his view; she
-    -- faces him. Third person: she still turns the way he looks (his body does not turn with a third-person camera).
-    local function stand_and_look(camera_dist)
-        local her, p = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }, { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, camera_dist = camera_dist }
-        M.follow(her, p, 1 / 60)
-        for _ = 1, 180 do M.follow(her, p, 1 / 60) end
-        local before = her.yaw
-        for i = 1, 120 do
-            p.yaw = 1.5 * i
-            M.follow(her, p, 1 / 60)
-        end
-        for _ = 1, 120 do M.follow(her, p, 1 / 60) end
-        local to_him = math.deg(math.atan(p.y - her.y, p.x - her.x))
-        return before, her.yaw, to_him
-    end
-    local before, after, to_him = stand_and_look(30)
-    local function diff(a, b) return math.abs((a - b + 540) % 360 - 180) end
-    check(diff(after, to_him) < 2 and diff(after, before) < 2, string.format("first person: looking round, she faces him and does not spin (yaw %.0f -> %.0f, him at %.0f)", before, after, to_him))
-    local _, after3 = stand_and_look(300)
-    check(diff(after3, 180) < 2, string.format("third person: standing, she still turns the way he looks (yaw %.0f)", after3))
 end
 
 -------------------------------------------------------------------------------- collision-aware walking + the ground fix
@@ -1462,7 +1594,7 @@ do
     -- the SAME fix on the teleport path (force = true): a teleport destination landing over the crate's
     -- footprint is accepted completely unconditionally before this fix - it must land on the real floor instead.
     local her2 = fresh_her()
-    local p2 = { x = 320, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false } -- her spot (p.x - BACK = 180) lands inside [150,250]
+    local p2 = { x = -90, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false } -- her spot (p.x + APPEAR_AHEAD = 200) lands inside [150,250]
     M.follow(her2, p2, 1 / 60, 0, crate)
     check(near(her2.z, 0, 0.5) and (her2.trace.objects or 0) > 0,
         string.format("the ground fix: a teleport landing over the crate lands on the floor, not on it (z %.1f, objects %s)",
@@ -1473,18 +1605,19 @@ do
     -- collision (C): a wall with a gap, offset from her natural walking line - she must slide to find it. Ported
     -- in spirit from the Death Stranding follower's try_step/slide (astra.cpp:580-607): never straight through
     -- the wall, never stuck forever either (the gap IS reachable).
-    local sweep = box_sweep({ { -20, -1000, 20, 150 }, { -20, 250, 20, 1000 } }, M.SWEEP_RADIUS) -- gap in y: [150, 250]
-    local her, p, now, entered_wall = fresh_her(), { x = -400, y = 0, z = 0, yaw = 0, vx = 300, vy = 0, falling = false }, 0, false
-    M.follow(her, p, 1 / 60, now, nil, sweep) -- her natural offset (y ~= 90) sits inside the FIRST wall segment
+    local sweep = box_sweep({ { -20, -1000, 20, 300 }, { -20, 420, 20, 1000 } }, M.SWEEP_RADIUS) -- gap in y: [300, 420]
+    local her, p, now, entered_wall, blocked = fresh_her(), { x = -400, y = 0, z = 0, yaw = 0, vx = 300, vy = 0, falling = false }, 0, false, 0
+    M.follow(her, p, 1 / 60, now, nil, sweep) -- her lane beside him (y ~= 160-210) runs into the FIRST wall segment
     for _ = 1, 900 do
         p.x = math.min(p.x + 4, 400)
         p.vx = (p.x < 400) and 300 or 0
         now = now + 1 / 60
         M.follow(her, p, 1 / 60, now, nil, sweep)
-        if her.x > -20 and her.x < 20 and (her.y < 150 or her.y > 250) then entered_wall = true end
+        if her.x > -20 and her.x < 20 and (her.y < 300 or her.y > 420) then entered_wall = true end
+        if her.collide_blocked then blocked = blocked + 1 end
     end
     check(not entered_wall, "collision: a wall with a gap - she never enters the solid part of it")
-    check(her.stuck_teleports == nil, string.format("collision: a wall with a gap - she reaches it without needing the stuck escape (her %.0f %.0f)", her.x, her.y))
+    check(blocked > 0 and her.x > 20 and her.stuck_teleports == nil, string.format("collision: a wall with a gap - she slides to it and through, without the stuck escape (her %.0f %.0f, %d blocked frames)", her.x, her.y, blocked))
 end
 
 do
@@ -1505,12 +1638,13 @@ do
     check(not entered_wall, "collision + stuck: a sealed wall, player walking away - she never enters it")
     check(rescued_frame ~= nil and rescued_frame / 60 < M.TELEPORT / 300,
         string.format("collision + stuck: rescued well before the raw TELEPORT distance would have caught it (%s frames)", tostring(rescued_frame)))
+    check(her.puffs_out >= 1 and her.puffs_in >= 2 and her.x > 20, "collision + stuck: the rescue is a teleport in her puff, to his side of the wall")
 end
 
 do
-    -- collision + stuck (E): a SEALED wall with the PLAYER STANDING STILL the whole time - raw distance
-    -- (TELEPORT) never grows at all here, so only the quieter aim-giveup-escalation path (M.STUCK_AIM_DROPS)
-    -- can rescue her; she must still never enter the wall, and must eventually be freed, not loop forever.
+    -- collision + stuck (E): a SEALED wall, the PLAYER past it STANDING STILL - raw distance (TELEPORT) never grows
+    -- here; she walks up to him, is wedged with her goal over STUCK_DISTANCE beyond the wall, and the stuck rule puts
+    -- her near him in a puff; she must still never enter the wall, and must be freed, not loop forever.
     local sweep = box_sweep({ { -20, -1000, 20, 1000 } }, M.SWEEP_RADIUS)
     local her, p, now, entered_wall = fresh_her(), { x = -500, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0, false
     M.follow(her, p, 1 / 60, now, nil, sweep)
@@ -1635,7 +1769,8 @@ do
         end
         return false
     end
-    local steps = { { 0, -250, 40, -30, 20 }, { 200, -250, 240, -30, 20 }, { 400, -250, 440, -30, 20 } }
+    -- (in her lane: she walks beside him on his right, +Y here, about 180-290 cm out)
+    local steps = { { 0, 30, 40, 330, 20 }, { 200, 30, 240, 330, 20 }, { 400, 30, 440, 330, 20 } }
     local hers = {}
     local _, world = run_frames({}, 400, function(w)
         w.ground = 0
@@ -1653,50 +1788,60 @@ do
     local hers2 = {}
     run_frames({}, 400, function(w)
         w.ground = 0
-        w.boxes = { { 0, -250, 40, -30, 100 } } -- same footprint, 1 m tall
+        w.boxes = { { 0, 30, 40, 330, 100 } } -- same footprint, 1 m tall
         w.pawn_loc = { X = -400, Y = 0, Z = 88 }
         w.on_frame = function(i)
             w.pawn_loc.X = math.min(w.pawn_loc.X + 4, 900)
             w.pawn_vel = { X = (w.pawn_loc.X < 900) and 240 or 0, Y = 0, Z = 0 }
         end
     end, hers2)
-    check(not entered(hers2, 0, -250, 40, -30), "fix #2: the same footprint, 1 m tall, still blocks her sweep")
+    check(not entered(hers2, 0, 30, 40, 330), "fix #2: the same footprint, 1 m tall, still blocks her sweep")
 end
 
 do
     -- fix #3 (L): placement never lands her inside a wall. A wall sits squarely between the player and her
     -- spot (both her spot's line AND its mirror cross it, by construction) - she must end up on HIS side of
     -- it, never inside or past it, on first placement (s.placed == false, exactly the branch this fix changes).
-    local sweep = box_sweep({ { -90, -1000, -70, 1000 } }, M.SWEEP_RADIUS)
+    -- (her spot is in front of him, +X here: the wall crosses x in [70, 90]; she lands at his right, out of his
+    -- personal space)
+    local sweep = box_sweep({ { 70, -1000, 90, 1000 } }, M.SWEEP_RADIUS)
     local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
     M.follow(her, p, 1 / 60, 0, nil, sweep)
-    check(her.x > -70, string.format("fix #3: a wall between him and her spot - she lands on his side of it (x %.1f)", her.x))
-    check(not (her.x >= -90 and her.x <= -70), string.format("fix #3: never placed inside the wall itself (x %.1f)", her.x))
-    check(math.sqrt((her.x - p.x) ^ 2 + (her.y - p.y) ^ 2) >= M.NEAR_PLAYER, string.format("fix #3: still never closer to him than NEAR_PLAYER (dist %.1f)", math.sqrt((her.x - p.x) ^ 2 + (her.y - p.y) ^ 2)))
+    local d = math.sqrt((her.x - p.x) ^ 2 + (her.y - p.y) ^ 2)
+    check(her.x < 70, string.format("fix #3: a wall between him and her spot - she lands on his side of it (x %.1f)", her.x))
+    check(not (her.x >= 70 and her.x <= 90), string.format("fix #3: never placed inside the wall itself (x %.1f)", her.x))
+    check(d >= M.KEEP, string.format("fix #3: put on his side, still out of his personal space (dist %.1f)", d))
 
-    -- without a sweep, today's behaviour: she still lands exactly at her spot, wall or not (no regression).
+    -- without a sweep: she lands exactly at her spot, wall or not (no regression).
     local her2 = fresh_her()
     M.follow(her2, p, 1 / 60, 0, nil, nil)
-    check(near(her2.x, -140) and near(her2.y, 90), string.format("fix #3: without a sweep, today's behaviour - she lands exactly at her spot (x %.1f, y %.1f)", her2.x, her2.y))
+    check(near(her2.x, M.APPEAR_AHEAD) and near(her2.y, M.APPEAR_SIDE), string.format("fix #3: without a sweep she lands exactly at her spot (x %.1f, y %.1f)", her2.x, her2.y))
 end
 
 do
     -- review fix (M): try_move's near-player veto must reject only SLIDE candidates, never the plain direct
-    -- move - with no obstacle at all, walking near him (45 cm, well inside NEAR_PLAYER=90) while he moves away
-    -- must never count as "blocked" or halve her pace, just because the veto's own clear_r check fired on a
-    -- step that had nothing to do with an obstacle.
-    local her = fresh_her()
-    her.placed, her.x, her.y, her.z, her.yaw, her.v = true, 45, 0, 0, 180, 0
-    local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 300, vy = 0, falling = false }
-    local sweep = function() return false end -- never blocks: there is no obstacle in this test
-    local now = 0
-    for _ = 1, 90 do
-        p.x = p.x + 5
-        now = now + 1 / 60
-        M.follow(her, p, 1 / 60, now, nil, sweep)
+    -- move - with no obstacle at all, walking near him (45 cm, well inside KEEP) while he moves away must never
+    -- count as "blocked" or slow her, just because the veto's own clear_r check fired on a step that had nothing to do
+    -- with an obstacle: she walks exactly as with no sweep at all.
+    local function run(sweep)
+        local her = fresh_her()
+        her.placed, her.x, her.y, her.z, her.yaw, her.v = true, 45, 0, 0, 180, 0
+        local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 300, vy = 0, falling = false }
+        local now, vs = 0, {}
+        for i = 1, 240 do
+            p.x = p.x + 5
+            now = now + 1 / 60
+            M.follow(her, p, 1 / 60, now, nil, sweep)
+            vs[i] = her.v
+        end
+        return her, vs
     end
+    local her, vs = run(function() return false end) -- never blocks: there is no obstacle in this test
+    local _, plain = run(nil)
+    local worst = 0
+    for i = 1, #vs do worst = math.max(worst, math.abs(vs[i] - plain[i])) end
     check((her.blocked_frames or 0) == 0, string.format("review fix: no obstacle - a direct move near him is never read as blocked (blocked_frames %s)", tostring(her.blocked_frames)))
-    check(near(her.v, 300, 1), string.format("review fix: no obstacle - her pace is never halved just for being near him (v %.1f)", her.v))
+    check(worst < 1e-6 and vs[#vs] > 250, string.format("review fix: no obstacle - her pace near him is her pace with no sweep (worst diff %.3f, v %.1f)", worst, vs[#vs]))
 end
 
 do
@@ -1719,7 +1864,7 @@ do
     -- the review flagged specifically (a plateaued catch-up gap, not just 400 random frames).
 
     -- (b) DOCUMENTED LIMITATION (round-2 review, the conservative DS rule): wedged against a sealed wall with
-    -- her spot only ~200 cm past it (WITHIN M.STUCK_DISTANCE) while he paces nearby, never running far enough
+    -- her goal only a little past it (WITHIN M.STUCK_DISTANCE) while he paces nearby, never running far enough
     -- away to cross that threshold - she is never teleported for this (the same limitation the Death Stranding
     -- follower itself has), but she must still never enter the wall; collision avoidance is unconditional,
     -- the stuck-rescue is the part that is bounded.
@@ -1737,7 +1882,7 @@ do
     check((her2.stuck_teleports or 0) == 0, string.format("review fix: wedged within STUCK_DISTANCE of her spot - the documented limitation holds, never teleported for it (stuck_teleports %s)", tostring(her2.stuck_teleports)))
 
     -- (c) the round-2 defect itself: a 16 cm/s creep, cleanly SLIDING AROUND a small (40x40 cm) pillar sitting
-    -- at her trailing spot - the round-1 gate ("any try_move failed this frame") teleported her twice in 20 s
+    -- on her way - the round-1 gate ("any try_move failed this frame") teleported her twice in 20 s
     -- here, because it did not care whether the stall was a genuine wedge or a few ordinary slide-negotiation
     -- frames on an otherwise-fine detour. She starts already negotiating the pillar (placed, not swept-placed
     -- into it); 20 s of creeping past it must give zero stuck teleports.
@@ -1757,10 +1902,9 @@ end
 
 do
     -- review fix (O): placement's last-resort "beside him" fallback was unswept and could land her inside a
-    -- wall in a corridor narrower than about her spot's own lateral reach (M.SIDE + M.SWEEP_RADIUS, ~134 cm).
-    -- The player is centred in a 120 cm corridor (walls at |y| >= 60); her real spot and its mirror both reach
-    -- for |y| = 90 cm (past the walls) and fail, and so do the new right-/left-side candidates (same lateral
-    -- reach) - every swept candidate that reaches sideways fails, same as the old single fallback did; she
+    -- wall in a corridor narrower than her spot's own lateral reach. The player is centred in a 120 cm corridor
+    -- (walls at |y| >= 60); her spot in front of him and its mirror reach for |y| = APPEAR_SIDE (past the walls)
+    -- and fail, and so do the right-/left-side candidates - every swept candidate that reaches sideways fails; she
     -- must still never land inside either wall box.
     local walls = { { -100000, 60, 100000, 100000 }, { -100000, -100000, 100000, -60 } }
     local sweep = box_sweep(walls, M.SWEEP_RADIUS)
@@ -1772,29 +1916,30 @@ do
 end
 
 do
-    -- review fix (P): s.aim_drops must not accumulate across UNRELATED stand-mode aim failures - a new aim
-    -- more than M.AIM_DROP_DIST from the last dropped one, or more than M.AIM_DROP_GAP seconds after it,
-    -- resets the count first. Here the player never moves (so every dropped aim is at the SAME spot - only
-    -- the 20 s real-time gap between episodes makes each one "unrelated"); 5 such drops, 20 s apart, must
-    -- never escalate to a teleport (more than enough to cross M.STUCK_AIM_DROPS if they wrongly accumulated).
-    local sweep = function() return true, 0 end -- always blocked: her stand-mode aim can never be reached
+    -- (P): he stands by a sealed wall (x in [100, 120]) for 2 minutes and she strolls about him. A stroll into the
+    -- wall ends after STUCK_GIVEUP (she stands, never pressed against it until its 10 s are up); no stroll ever ends
+    -- in a teleport (only coming along with him may); she never enters the wall; and the wall's slide never carries
+    -- her into his personal space (at the old brain's 90 cm slide veto, it took her from 255 cm to 91 cm of him, where
+    -- no stroll may start again: frozen until he walked off).
+    local sweep = box_sweep({ { 100, -100000, 120, 100000 } }, M.SWEEP_RADIUS)
     local her, p, now = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0
-    M.follow(her, p, 1 / 60, now, nil, sweep) -- placed (last resort: his own feet, since every sweep call blocks)
-    local drops_seen = 0
-    for _ = 1, 5 do
-        for _ = 1, 200 do
-            now = now + 1 / 60
-            local before = her.aim_drops or 0
-            M.follow(her, p, 1 / 60, now, nil, sweep)
-            if (her.aim_drops or 0) > before then
-                drops_seen = drops_seen + 1
-                break
-            end
-        end
-        now = now + 20 -- a 20 s idle gap before the next, unrelated episode
+    M.follow(her, p, 1 / 60, now, nil, sweep)
+    check(near(her.x, 0) and near(her.y, math.sqrt(M.APPEAR_AHEAD ^ 2 + M.APPEAR_SIDE ^ 2)),
+        string.format("a wall in front of him: she is put at his right, as far as her spot in front (%.0f, %.0f)", her.x, her.y))
+    local closest, gave_up, strolls, entered, last, began = 1e9, 0, 0, false, her.mode, 0
+    for i = 1, 120 * 60 do
+        now = now + 1 / 60
+        local rx, ry, x0, y0 = her.roam_x, her.roam_y, her.x, her.y
+        M.follow(her, p, 1 / 60, now, nil, sweep)
+        if her.mode == "roam" and last ~= "roam" then strolls, began = strolls + 1, i end
+        if last == "roam" and her.mode == "idle" and (i - began) / 60 < 9.5 and math.sqrt((rx - x0) ^ 2 + (ry - y0) ^ 2) >= 30 then gave_up = gave_up + 1 end
+        if her.x > 100 - M.SWEEP_RADIUS + 1 and her.x < 120 then entered = true end
+        closest = math.min(closest, math.sqrt(her.x ^ 2 + her.y ^ 2))
+        last = her.mode
     end
-    check(drops_seen == 5, string.format("review fix: five unrelated drops actually happened (saw %d)", drops_seen))
-    check((her.stuck_teleports or 0) == 0, string.format("review fix: unrelated drops, 20 s apart, never escalate to a teleport (stuck_teleports %s)", tostring(her.stuck_teleports)))
+    check(strolls >= 3 and gave_up >= 1, string.format("a stroll into a wall ends after STUCK_GIVEUP (%d strolls, %d given up)", strolls, gave_up))
+    check((her.stuck_teleports or 0) == 0 and her.puffs_out == 0 and not entered, string.format("strolls by a wall: never a teleport, never in the wall (stuck_teleports %s)", tostring(her.stuck_teleports)))
+    check(closest >= M.KEEP - 1, string.format("strolls by a wall: its slide never carries her into his personal space (closest %.0f cm)", closest))
 end
 
 do
@@ -1802,8 +1947,8 @@ do
     -- something lower (a crate over a floor) - finding NOTHING there is not "no floor": on a continuous
     -- slope, the surface already found IS the only floor there is, and discarding it (the old code) sank her
     -- through her own real floor the moment she stood more than OBJECT_BAND above the player's own feet on
-    -- one. A plain slope, height 0.6 * y: her natural spot's y is 90 (M.SIDE, p.yaw = 0, p.y = 0) - 54 cm up,
-    -- comfortably past M.OBJECT_BAND (50) above the player's floor (0).
+    -- one. A plain slope, height 0.6 * y: her spot's y is APPEAR_SIDE (164: p.yaw = 0, p.y = 0) - 98 cm up,
+    -- comfortably past M.OBJECT_BAND (50) above the player's floor (0); walking beside him she stays on that side.
     local function slope(x, y, from, to)
         local h = 0.6 * y
         if from >= to then
@@ -1816,14 +1961,14 @@ do
     local her = fresh_her()
     local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 120, vy = 0, falling = false }
     M.follow(her, p, 1 / 60, 0, slope)
-    check(near(her.z, 54, 1), string.format("OBJECT_BAND fix: placed on a slope, she stands on it, not on the player's floor (z %.1f)", her.z))
+    check(near(her.z, 0.6 * M.APPEAR_SIDE, 1), string.format("OBJECT_BAND fix: placed on a slope, she stands on it, not on the player's floor (z %.1f)", her.z))
     local now = 0
     for _ = 1, 300 do
         p.x = p.x + 2
         now = now + 1 / 60
         M.follow(her, p, 1 / 60, now, slope)
     end
-    check(near(her.z, 54, 1), string.format("OBJECT_BAND fix: walking on a slope, she stays on it, not on the player's floor (z %.1f)", her.z))
+    check(her.z > M.OBJECT_BAND and near(her.z, 0.6 * her.y, 3), string.format("OBJECT_BAND fix: walking on a slope, she stays on it, not on the player's floor (z %.1f at y %.0f)", her.z, her.y))
     -- the crate case (a solid WITH a bottom face registered separately, so the retrace DOES find the floor
     -- under it) must still give 0 - the "the ground fix (B)" tests above already cover this unchanged; this
     -- is the same assertion, inline, as the two-sided confirmation this fix's own test asks for.
@@ -1853,31 +1998,36 @@ end
 do
     -- review fix (R), round 2 (round 3: never his EXACT position, not "never within M.SWEEP_RADIUS" - that
     -- guarantee was dropped by the round-3 fix below, in favour of never freezing her in a tight space; see
-    -- review fix (U)). A tight room (170 cm, first person - the comfort radii are all FIRST_PERSON_SCALE
-    -- larger) can leave every one of the five swept candidates short of near_player; the old code then fell
-    -- back to his exact position, inside his own capsule. Now it keeps the best PARTIAL result among the
-    -- five - whichever reached the most free distance - never his exact (p.x, p.y). Checked from BOTH a
-    -- far-away start (well past M.TELEPORT) and an already-nearby one (same XY, just far enough on Z to
-    -- trip FLOOR_APART) - the cascade's own candidates do not depend on where she started, and must not.
+    -- review fix (U)). A tight room (170 cm) can leave every one of the five swept candidates short of
+    -- near_player; the old code then fell back to his exact position, inside his own capsule. Now it keeps the
+    -- best PARTIAL result among the five - whichever reached the most free distance - never his exact (p.x, p.y).
+    -- Checked from BOTH a far-away start (well past M.TELEPORT) and an already-nearby one (same XY, just far
+    -- enough on Z to trip FLOOR_APART) - the cascade's own candidates do not depend on where she started, and must
+    -- not. Either way she first vanishes where she is, and is put VANISH later.
     local walls = {
         { 85, -1000, 1086, 1000 }, { -1086, -1000, -85, 1000 }, -- right / left
         { -1000, 85, 1000, 1086 }, { -1000, -1086, 1000, -85 }, -- top / bottom (a 170 cm square room)
     }
     local sweep = box_sweep(walls, M.SWEEP_RADIUS)
     local function check_room(her, p, label)
-        M.follow(her, p, 1 / 60, 0, nil, sweep)
+        local frames = 0
+        repeat
+            frames = frames + 1
+            M.follow(her, p, 1 / 60, frames / 60, nil, sweep)
+        until (her.puffs_in or 0) > 0 or frames > 60
+        check(her.puffs_out == 1 and her.puffs_in == 1, string.format("review fix: a 170 cm room (%s) - she is put there in her puff", label))
         local dist = math.sqrt((her.x - p.x) ^ 2 + (her.y - p.y) ^ 2)
-        check(dist >= 1.0, string.format("review fix: a 170 cm first-person room (%s) - never his exact position (dist %.2f)", label, dist))
+        check(dist >= 1.0, string.format("review fix: a 170 cm room (%s) - never his exact position (dist %.2f)", label, dist))
         local inside = false
         for _, b in ipairs(walls) do
             if her.x >= b[1] - M.SWEEP_RADIUS and her.x <= b[3] + M.SWEEP_RADIUS and her.y >= b[2] - M.SWEEP_RADIUS and her.y <= b[4] + M.SWEEP_RADIUS then inside = true end
         end
-        check(not inside, string.format("review fix: a 170 cm first-person room (%s) - never inside a wall (her %.1f, %.1f)", label, her.x, her.y))
+        check(not inside, string.format("review fix: a 170 cm room (%s) - never inside a wall (her %.1f, %.1f)", label, her.x, her.y))
     end
     check_room({ placed = true, x = 5000, y = 5000, z = 0, yaw = 0, v = 0 }, -- far away, past M.TELEPORT
-        { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, camera_dist = 50 }, "far away")
+        { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, "far away")
     check_room({ placed = true, x = 200, y = 200, z = 1000, yaw = 0, v = 0 }, -- nearby XY, floor-apart on Z
-        { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, camera_dist = 50 }, "already nearby")
+        { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, "already nearby")
 end
 
 do
@@ -1973,53 +2123,37 @@ do
 end
 
 do
-    -- review fix (T), round 2: aim_drops' reset must compare HER OWN position at drop time, not the derived
-    -- aim point - that point is her bearing from him projected ~166 cm out, so a small sway of the PLAYER
-    -- swings it by more than M.AIM_DROP_DIST even when neither she nor the obstacle moved at all, wrongly
-    -- resetting a genuinely sealed-off retry forever. The player sways +-30 cm (never going anywhere) while
-    -- her spot is sealed off (always blocked); she barely moves (stuck), so her own position stays put and
-    -- the drops must still accumulate and rescue her.
-    local sweep = function() return true, 0 end
-    local her, now = { placed = true, x = 0, y = 0, z = 0, yaw = 0, v = 0 }, 0
-    local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
-    for i = 1, 2400 do -- 40 s
-        p.x = 30 * math.sin(i * 0.05)
+    -- (T): a small sway of the PLAYER must not keep re-arming a genuinely sealed-off walk-up. He walks past a sealed
+    -- wall and stands there swaying +-30 cm (never going anywhere); she is wedged on the other side with her goal past
+    -- STUCK_DISTANCE. His sway moves her goal, never nearer by STUCK_IMPROVE than its best: she is still put near him
+    -- in her puff, about as soon as with him standing still (collision + stuck (E)).
+    local sweep = box_sweep({ { -20, -1000, 20, 1000 } }, M.SWEEP_RADIUS)
+    local her, p, now = fresh_her(), { x = -500, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0
+    M.follow(her, p, 1 / 60, now, nil, sweep)
+    for _ = 1, 160 do
+        p.x = math.min(p.x + 5, 300)
         now = now + 1 / 60
         M.follow(her, p, 1 / 60, now, nil, sweep)
     end
-    check((her.stuck_teleports or 0) > 0, string.format("review fix: a sealed-off spot with the player swaying +-30 cm still rescues her (stuck_teleports %s)", tostring(her.stuck_teleports)))
-
-    -- the round-1 "three unrelated drops, 20 s apart" test (the player never moves there either) still gives
-    -- no teleport - unaffected, since her position and the aim point agree when he does not move at all.
-    local sweep2 = function() return true, 0 end
-    local her2, p2, now2 = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }, { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0
-    M.follow(her2, p2, 1 / 60, now2, nil, sweep2)
-    local drops_seen = 0
-    for _ = 1, 5 do
-        for _ = 1, 200 do
-            now2 = now2 + 1 / 60
-            local before = her2.aim_drops or 0
-            M.follow(her2, p2, 1 / 60, now2, nil, sweep2)
-            if (her2.aim_drops or 0) > before then
-                drops_seen = drops_seen + 1
-                break
-            end
-        end
-        now2 = now2 + 20
+    local rescued
+    for i = 1, 900 do -- 15 s
+        p.x = 300 + 30 * math.sin(i * 0.03)
+        now = now + 1 / 60
+        M.follow(her, p, 1 / 60, now, nil, sweep)
+        if rescued == nil and (her.stuck_teleports or 0) > 0 then rescued = i end
     end
-    check(drops_seen == 5, string.format("review fix: five unrelated drops (player never moves) still happen (saw %d)", drops_seen))
-    check((her2.stuck_teleports or 0) == 0, string.format("review fix: five unrelated drops, 20 s apart, still never escalate to a teleport (stuck_teleports %s)", tostring(her2.stuck_teleports)))
+    check(rescued ~= nil and her.puffs_out >= 1 and her.x > 20, string.format("a sealed-off walk-up with the player swaying +-30 cm still rescues her, in her puff (after %s frames)", tostring(rescued)))
 end
 
 do
     -- review fix (U), round 3: "stay put" was a PERMANENT no-op in a tight space - she is already placed in
-    -- a 170 cm room and the player paces nearby; to_spot sits past M.STUCK_DISTANCE, the stuck timer fires
+    -- a 170 cm room and the player paces nearby; her goal sat past M.STUCK_DISTANCE, the stuck timer fired
     -- every ~M.STUCK_SECONDS, and each "rescue" landed her at s.x, s.y (unchanged) while still resetting the
-    -- stuck/aim bookkeeping and counting a teleport - frozen for the whole session, every single "rescue" a
+    -- stuck bookkeeping and counting a teleport - frozen for the whole session, every single "rescue" a
     -- no-op. Fix A: never stay put - the best PARTIAL candidate (whichever reached the most free distance)
     -- is used for a RE-placement too, offset by 1 cm along its own direction if even that is under 1 cm free
     -- (still never his exact position). Fix B (belt and braces): a placement that moves her under 1 cm does
-    -- not reset the stuck/aim bookkeeping or count a teleport - it was never a real rescue.
+    -- not count a teleport - it was never a real rescue.
     local half = 85
     local walls = {
         { half, -1000, half + 1000, 1000 }, { -half - 1000, -1000, -half, 1000 },
@@ -2028,7 +2162,7 @@ do
     local sweep = box_sweep(walls, M.SWEEP_RADIUS)
     -- placed in a far corner of the room from the natural spot direction, so to_spot clears STUCK_DISTANCE
     local her = { placed = true, x = 45, y = -29, z = 0, yaw = 0, v = 0 }
-    local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, camera_dist = 50 } -- first person
+    local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
     local now, last_teleports, frozen_rescue, entered_wall = 0, her.stuck_teleports or 0, false, false
     for i = 1, 3600 do -- 60 s, a 3 cm circle at ~27 cm/s
         local ang = i * 2 * math.pi * 27 / (2 * math.pi * 3) / 60

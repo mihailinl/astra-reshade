@@ -71,6 +71,7 @@ namespace enginelink
 			double origin[3] = {};     // the floating origin then (the engine's world = absolute - origin)
 		};
 		constexpr unsigned kHistory = 64;
+		constexpr double kTeleportM = 3.0; // moved_since: past this she was put elsewhere, not carried along
 		History g_history[kHistory];
 		double g_shownFeet[3] = {}; // hers in the picture of the camera being presented (or the newest sent)
 		bool g_shownFeetSet = false;
@@ -404,6 +405,8 @@ namespace enginelink
 		char anchor[64] = "", extra[900] = "";
 		if (const std::string point = ps.anchor(); point != "feet")
 			std::snprintf(anchor, sizeof(anchor), ",\"anchor\":\"%s\"", point.c_str());
+		// something carries her and the air with her (a car's seat): her springs feel none of its motion
+		const char *carried = ps.carried() ? ",\"carried\":true" : "";
 		size_t used = 0;
 		for (const provider::Param &p : ps.take_params())
 		{
@@ -416,8 +419,8 @@ namespace enginelink
 			}
 			used += size_t(n);
 		}
-		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
-			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, scale, av.speed, av.airborne ? "true" : "false", extra);
+		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
+			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, carried, scale, av.speed, av.airborne ? "true" : "false", extra);
 
 		// the provider's animation cues (only to an engine that takes them)
 		for (const provider::Cue &c : ps.take_cues())
@@ -523,6 +526,10 @@ namespace enginelink
 			return false;
 		for (int i = 0; i < 3; ++i)
 			out[i] = g_shownFeet[i] - h.feet[i];
+		// further than a stride in a frame or two is no walk but a TELEPORT: her picture is of where she was - and of the
+		// puff of smoke she vanished in (the provider's teleport_out) - so it stays there until one of her new place is in
+		if (out[0] * out[0] + out[1] * out[1] + out[2] * out[2] > kTeleportM * kTeleportM)
+			out[0] = out[1] = out[2] = 0;
 		return true;
 	}
 
