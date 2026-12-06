@@ -14,6 +14,7 @@
 
 #include "../../common/astra_addon.hpp"
 #include "../../common/follow.hpp"
+#include "../../common/sun.hpp"
 
 #include <windows.h>
 #include <psapi.h>
@@ -52,6 +53,12 @@ enum Slot
 	kCamComp = 33, // the camera component: nearPlane (enum), custom near, fov
 	kSpot = 36,    // her nominal spot (written by us)
 	kSpotAnswer = 38, // the spot the answer is about, free?, the nearest free spot, found?
+	kGoal = 44,       // her goal, 1 if she is on her way there (written by us)
+	kWayAnswer = 47,  // the goal the answer is about, 0 straight / 1 around / 2 no way, the next point of the way around
+	kClock = 52,      // the game's clock (hours), how clear the sky is
+	kSunDir = 54,     // toward the sun or the moon, 1 if it is (written by us)
+	kInSun = 58,      // 1 if nothing stands between her chest and it, 1 if answered
+	kNavZ = 60,       // the navmesh's height where she stands, 1 if found (the log: her ground is the static world's)
 	kSeqEnd = 63,
 };
 enum Flag
@@ -113,6 +120,12 @@ struct Settings
 	// almost at the lens, filling the bottom of the screen (shots w3-016/017, 2026-12-06)
 	float back = 0.2f, side = 1.1f;
 	int free_spot = 1; // her spot moved off fences and walls by the game's navmesh
+	int paths = 1;     // her way around a fence (Geralt's trail, a corner) instead of through it
+	// the sun from the game's clock (common/sun.hpp): its path's numbers fitted to Geralt's own shadow
+	int sun = 1;       // 0: no sun is sent (her light from the picture, no shadow)
+	astra::sun::Path sun_path{ 50, 15, 0, 12 };
+	int moon_shadow = 1; // a moonlit night casts her shadow too
+	float sun_hour = -1; // debug: >= 0 is the clock the sun is computed for, whatever the game's says
 	float place_ahead = 0; // debug: > 0 puts her this far ahead of the camera, once per value
 	ULONGLONG read_at = 0;
 } g_set;
@@ -144,6 +157,14 @@ void read_settings()
 	g_set.back = ini_float(L"her", L"Back", 0.2f, p);
 	g_set.side = ini_float(L"her", L"Side", 1.1f, p);
 	g_set.free_spot = static_cast<int>(ini_float(L"her", L"FreeSpot", 1, p));
+	g_set.paths = static_cast<int>(ini_float(L"her", L"Paths", 1, p));
+	g_set.sun = static_cast<int>(ini_float(L"sun", L"Sun", 1, p));
+	g_set.sun_path.lat = ini_float(L"sun", L"Latitude", 50, p);
+	g_set.sun_path.decl = ini_float(L"sun", L"Declination", 15, p);
+	g_set.sun_path.yaw = ini_float(L"sun", L"Yaw", 0, p);
+	g_set.sun_path.noon = ini_float(L"sun", L"Noon", 12, p);
+	g_set.moon_shadow = static_cast<int>(ini_float(L"sun", L"MoonShadow", 1, p));
+	g_set.sun_hour = ini_float(L"sun", L"Hour", -1, p);
 	g_set.place_ahead = ini_float(L"debug", L"PlaceAhead", 0, p);
 }
 
@@ -380,10 +401,10 @@ void frame()
 		{
 			said = now_ms + 2000;
 			logf("cam (%.2f %.2f %.2f) fwd (%.2f %.2f %.2f) fov %.2f probe %.3f %.3f %g | player (%.2f %.2f %.2f) | flags %d "
-				 "seq %g%s | her (%.2f %.2f %.2f) ground %.2f | camera component: nearPlane %g, custom near %.3f, fov %.1f | her spot %s",
+				 "seq %g%s | her (%.2f %.2f %.2f) ground %.2f (navmesh %.2f) | camera component: nearPlane %g, custom near %.3f, fov %.1f | her spot %s",
 				s[kCamPos], s[kCamPos + 1], s[kCamPos + 2], s[kCamFwd], s[kCamFwd + 1], s[kCamFwd + 2], s[kFov], s[kProbe],
 				s[kProbe + 1], s[kProbe + 2], s[kPos], s[kPos + 1], s[kPos + 2], flags, s[kSeq], stalled ? " (stalled)" : "",
-				g_her.x, g_her.y, g_her.z, g_ground, s[kCamComp], s[kCamComp + 1], s[kCamComp + 2],
+				g_her.x, g_her.y, g_her.z, g_ground, s[kNavZ + 1] > 0.5f ? s[kNavZ] : NAN, s[kCamComp], s[kCamComp + 1], s[kCamComp + 2],
 				s[kSpotAnswer + 2] > 0.5f ? "free" : s[kSpotAnswer + 5] > 0.5f ? "blocked, moved to a free one" : "blocked, none free near");
 		}
 	}
@@ -430,19 +451,82 @@ void frame()
 	// her spot: the game's word on whether it is free (a fence, a wall), about the spot we wrote last frame
 	double nx, ny;
 	astra::follow::nominal_spot(g_her, p, nx, ny);
+	// (the script searches every 3rd frame: at a run he is ~0.5 m further on than the spot it answered about)
 	if (g_set.free_spot && s[kSpotAnswer + 2] < 0.5f && s[kSpotAnswer + 5] > 0.5f &&
-		std::hypot(s[kSpotAnswer] - nx, s[kSpotAnswer + 1] - ny) < 0.5)
+		std::hypot(s[kSpotAnswer] - nx, s[kSpotAnswer + 1] - ny) < 1.0)
 	{
 		p.has_free_spot = true;
 		p.free_x = s[kSpotAnswer + 3], p.free_y = s[kSpotAnswer + 4];
 	}
+	// her way: the script's answer about the goal we wrote (the straight way clear, a way around, none). None: she
+	// waits where she is - and after STUCK_TIME of it she is put at her spot, never walked through a fence
+	static double stuck_since = -1;
+	static int way_said = -1;
+	const bool on_way = std::hypot(g_her.goal_x - g_her.x, g_her.goal_y - g_her.y) > 0.3;
+	if (g_set.paths && g_her.placed && on_way &&
+		std::hypot(s[kWayAnswer] - g_her.goal_x, s[kWayAnswer + 1] - g_her.goal_y) < 1.0)
+	{
+		const int status = static_cast<int>(s[kWayAnswer + 2] + 0.5f);
+		if (status == 1)
+			p.has_way = true, p.way_x = s[kWayAnswer + 3], p.way_y = s[kWayAnswer + 4];
+		else if (status == 2)
+			p.has_way = true, p.way_x = g_her.x, p.way_y = g_her.y;
+		if (status == 2)
+		{
+			if (stuck_since < 0)
+				stuck_since = t;
+			else if (t - stuck_since > astra::follow::STUCK_TIME)
+			{
+				p.way_stuck = true;
+				stuck_since = -1;
+				logf("no way to her goal (%.2f %.2f) from (%.2f %.2f) for %.0f s: she is put at her spot", g_her.goal_x,
+					g_her.goal_y, g_her.x, g_her.y, astra::follow::STUCK_TIME);
+			}
+		}
+		else
+			stuck_since = -1;
+		if (status != way_said)
+		{
+			way_said = status;
+			logf(status == 0 ? "her way: straight" : status == 1 ? "her way: around, via (%.2f %.2f)" : "her way: none found",
+				s[kWayAnswer + 3], s[kWayAnswer + 4]);
+		}
+	}
+	else
+		stuck_since = -1;
 	if (g_set.follow || !g_her.placed)
 		astra::follow::step(g_her, p, g_motion, dt, g_ground);
 	{
 		const float v[2] = { static_cast<float>(nx), static_cast<float>(ny) };
 		safe_write(b + kSpot, v, sizeof v);
+		const bool going = g_set.paths && std::hypot(g_her.goal_x - g_her.x, g_her.goal_y - g_her.y) > 0.3;
+		const float w[3] = { static_cast<float>(g_her.goal_x), static_cast<float>(g_her.goal_y), going ? 1.0f : 0.0f };
+		safe_write(b + kGoal, w, sizeof w);
 	}
 	write_her(b, static_cast<float>(g_her.x), static_cast<float>(g_her.y), static_cast<float>(g_her.z));
+
+	// the sun: from the game's clock and its sky; her in its light by the script's ray from her chest toward it
+	if (g_set.sun && g_addon.light)
+	{
+		const double hour = g_set.sun_hour >= 0 ? g_set.sun_hour : s[kClock];
+		const bool indoors = (flags & kIndoors) != 0;
+		const double in_sun = indoors ? 0.0 : s[kInSun + 1] > 0.5f ? s[kInSun] : -1.0;
+		const astra::sun::Light l = astra::sun::light_at(g_set.sun_path, hour, s[kClock + 1], in_sun, g_set.moon_shadow != 0);
+		float toward[3];
+		to_gl(l.toward[0], l.toward[1], l.toward[2], toward);
+		g_addon.light(toward, l.color, l.intensity, l.visible);
+		const float d[4] = { static_cast<float>(l.toward[0]), static_cast<float>(l.toward[1]), static_cast<float>(l.toward[2]), 1.0f };
+		safe_write(b + kSunDir, d, sizeof d);
+		static ULONGLONG said = 0;
+		if (now_ms >= said)
+		{
+			said = now_ms + 2000;
+			logf("  %s at %.2f h: azimuth %.0f (from +y, toward +x), %.0f up | sky %.2f, in its light %.2f%s -> intensity %.2f, shadow %.2f",
+				l.moon ? "the moon" : "the sun", hour, std::atan2(l.toward[0], l.toward[1]) * 180.0 / astra::follow::PI,
+				std::asin(std::clamp(l.toward[2], -1.0, 1.0)) * 180.0 / astra::follow::PI, s[kClock + 1], in_sun, indoors ? " (indoors)" : "",
+				l.intensity, l.visible);
+		}
+	}
 
 	// her placement first, then the camera (the API's order)
 	const double hy = g_her.yaw * astra::follow::PI / 180.0;

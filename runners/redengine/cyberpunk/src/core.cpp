@@ -28,9 +28,11 @@
 #include "core.h"
 #include "../../common/astra_addon.hpp"
 #include "../../common/follow.hpp"
+#include "../../common/sun.hpp"
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -86,6 +88,12 @@ struct Settings
 	float place_ahead = 0;  // debug: > 0 puts her this far ahead of the camera (on the ground there), once per value
 	int block_probe = 0;    // debug: log what stands at her spot (rays by collision group, the human navmesh) every 2 s
 	int free_spot = 1;      // her spot moved off parked cars and walls (0: she takes her spot whatever stands there)
+	int paths = 1;          // her way around a car, a fence, a wall (V's trail, a corner) instead of through it
+	// the sun from the game's clock (common/sun.hpp): its path's numbers fitted to V's own shadow
+	int sun = 1;            // 0: no sun is sent (her light from the picture, no shadow)
+	astra::sun::Path sun_path{ 34, 15, 0, 12 };
+	int moon_shadow = 0;    // Night City's nights are lit by the city, not the moon: no moon shadow
+	float sun_hour = -1;    // debug: >= 0 is the clock the sun is computed for, whatever the game's says
 	ULONGLONG read_at = 0;
 } g_set;
 
@@ -122,6 +130,14 @@ void read_settings()
 	g_set.ride = static_cast<int>(ini_float(L"her", L"Ride", 1, p));
 	g_set.block_probe = static_cast<int>(ini_float(L"debug", L"BlockProbe", 0, p));
 	g_set.free_spot = static_cast<int>(ini_float(L"her", L"FreeSpot", 1, p));
+	g_set.paths = static_cast<int>(ini_float(L"her", L"Paths", 1, p));
+	g_set.sun = static_cast<int>(ini_float(L"sun", L"Sun", 1, p));
+	g_set.sun_path.lat = ini_float(L"sun", L"Latitude", 34, p);
+	g_set.sun_path.decl = ini_float(L"sun", L"Declination", 15, p);
+	g_set.sun_path.yaw = ini_float(L"sun", L"Yaw", 0, p);
+	g_set.sun_path.noon = ini_float(L"sun", L"Noon", 12, p);
+	g_set.moon_shadow = static_cast<int>(ini_float(L"sun", L"MoonShadow", 0, p));
+	g_set.sun_hour = ini_float(L"sun", L"Hour", -1, p);
 	g_set.photo_mode = static_cast<int>(ini_float(L"her", L"PhotoMode", 1, p));
 }
 
@@ -479,7 +495,7 @@ struct Bound
 {
 	CClass *cam_cls = nullptr, *player_sys_cls = nullptr, *time_cls = nullptr;
 	CBaseFunction *cam_transform = nullptr, *cam_fov = nullptr, *player_obj = nullptr, *paused = nullptr;
-	CBaseFunction *game_stamp = nullptr, *sim_time = nullptr;
+	CBaseFunction *game_stamp = nullptr, *sim_time = nullptr, *game_time = nullptr;
 	CBaseFunction *raycast = nullptr;
 	bool cam_tried = false, player_tried = false, time_tried = false, sq_tried = false;
 } g_b;
@@ -488,6 +504,7 @@ astra::follow::Her g_her;
 double g_ground = NAN;
 ULONGLONG g_ground_at = 0;
 astra::follow::Motion g_motion;
+astra::follow::Trail g_trail; // where V walked: a way around for her
 unsigned long long g_frame = 0;
 ULONGLONG g_last_tick = 0, g_status_at = 0;
 bool g_identity_sent = false, g_recon_done = false;
@@ -595,6 +612,36 @@ bool car_at(IScriptable *sq, double x, double y, double z)
 	return false;
 }
 
+// Is the straight way from (x0, y0, z0) to (x1, y1, z1) clear for her? Two rays along it, at her knees and her chest
+// above each end's feet (so a ray climbs a stair or a slope with her), through the Static group (walls, fences, a
+// lamp post) and the Vehicle group (a parked car: the navmesh runs on under it, so only a ray sees it). The Terrain
+// group is left out: a rise of the ground between is not a wall.
+bool line_clear(IScriptable *sq, double x0, double y0, double z0, double x1, double y1, double z1)
+{
+	if (!sq || !g_b.raycast)
+		return true;
+	static const double kHeights[] = { 0.5, 1.2 };
+	static const struct
+	{
+		const char *name;
+		bool static_only;
+	} kGroups[] = { { "Static", true }, { "Vehicle", false } };
+	for (double h : kHeights)
+	{
+		Vector4 a{ static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(z0 + h), 1.0f };
+		Vector4 b{ static_cast<float>(x1), static_cast<float>(y1), static_cast<float>(z1 + h), 1.0f };
+		for (const auto &g : kGroups)
+		{
+			CName group(g.name);
+			bool static_only = g.static_only, dynamic_only = false, hit = false;
+			alignas(16) uint8_t res[0x80]{};
+			if (invoke(sq, g_b.raycast, &hit, { &a, &b, &group, res, &static_only, &dynamic_only }) && hit)
+				return false;
+		}
+	}
+	return true;
+}
+
 // Is the human navmesh under (x, y, z) - within 0.35 m of it? ok=false: no navigation system to ask.
 bool on_navmesh(double x, double y, double z, bool &ok)
 {
@@ -647,6 +694,150 @@ void block_probe(IScriptable *sq, double x, double y, double z)
 		n += std::snprintf(line + n, sizeof line - n, " | navmesh %s (%.2f %.2f %.2f) off %.2f", on ? "point" : "none", pt.X, pt.Y, pt.Z,
 			on ? std::hypot(pt.X - x, pt.Y - y) : 0.0);
 	logf("%s", line);
+}
+
+// ---- the sun ----
+// How clear the sky is in the weather now (1 clear .. 0.1 rain, fog, a sandstorm): the weather system's state's name
+// (24h_weather_sunny, _light_clouds, _cloudy, _heavy_clouds, _fog, _rain, _toxic_rain, _pollution, _sandstorm ...),
+// read every 2 s. 1 when it cannot be read.
+// The game's 2.5 script interface (worldWeatherScriptInterface) has no GetWeatherState: only the rain
+// (GetRainIntensity 0..1, measured live 2026-12-06). Then the sky is 1 - the rain, at least 0.1; clouds and fog unseen.
+double sky_from_rain(IScriptable *ws)
+{
+	static CBaseFunction *get_rain = nullptr;
+	static bool looked = false;
+	static int said = -1;
+	if (!looked)
+	{
+		looked = true;
+		get_rain = getter(ws->GetType(), "GetRainIntensity", "Float");
+		logf("GetRainIntensity %p", get_rain);
+	}
+	float rain = 0;
+	if (!get_rain || !call(ws, get_rain, &rain) || !std::isfinite(rain))
+		return 1.0;
+	const double clear = std::clamp(1.0 - rain, 0.1, 1.0);
+	const int tenth = static_cast<int>(std::lround(rain * 10));
+	if (tenth != said)
+	{
+		said = tenth;
+		logf("the rain: %.2f -> the sky %.2f clear", rain, clear);
+	}
+	return clear;
+}
+
+double sky_clear()
+{
+	static ULONGLONG at = 0;
+	static double clear = 1.0;
+	static CBaseFunction *get_ws = nullptr, *get_state = nullptr;
+	static bool looked = false, looked_state = false;
+	static std::string said;
+	const ULONGLONG now = GetTickCount64();
+	if (now < at)
+		return clear;
+	at = now + 2000;
+	if (!looked)
+	{
+		looked = true;
+		get_ws = find_class_static("ScriptGameInstance", "GetWeatherSystem");
+		logf("weather system getter %p", get_ws);
+	}
+	if (!get_ws)
+		return clear;
+	ScriptGameInstance gi;
+	Handle<IScriptable> ws;
+	if (!invoke(nullptr, get_ws, &ws, { &gi }) || !ws)
+		return clear;
+	if (!looked_state)
+	{
+		looked_state = true;
+		get_state = getter(ws->GetType(), "GetWeatherState", "handle:");
+		logf("GetWeatherState %p (%s)", get_state, ws->GetType()->name.ToString());
+	}
+	if (!get_state)
+		return clear = sky_from_rain(ws.GetPtr());
+	Handle<IScriptable> state;
+	if (!call(ws.GetPtr(), get_state, &state) || !state)
+		return clear;
+	CProperty *np = state->GetType()->GetProperty("name");
+	if (!np)
+		return clear;
+	const char *name = np->GetValuePtr<CName>(state.GetPtr())->ToString();
+	const std::string w = name ? name : "";
+	auto has = [&](const char *k) { return w.find(k) != std::string::npos; };
+	if (has("sunny") || has("clear"))
+		clear = 1.0;
+	else if (has("light_clouds"))
+		clear = 0.85;
+	else if (has("heavy_clouds"))
+		clear = 0.25;
+	else if (has("cloudy"))
+		clear = 0.5;
+	else if (has("rain") || has("fog") || has("pollution") || has("sandstorm") || has("storm"))
+		clear = 0.1;
+	else
+		clear = 0.7;
+	if (w != said)
+	{
+		said = w;
+		logf("the weather: %s -> the sky %.2f clear", w.c_str(), clear);
+	}
+	return clear;
+}
+
+// Is (x, y, z) - her chest - in the light from `toward` (Z up)? A ray 150 m toward it through the Static and Terrain
+// groups (a building, an overpass, a hill). -1: no raycast to ask.
+double in_light(IScriptable *sq, double x, double y, double z, const double toward[3])
+{
+	if (!sq || !g_b.raycast)
+		return -1;
+	Vector4 a{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z), 1.0f };
+	Vector4 b{ static_cast<float>(x + toward[0] * 150), static_cast<float>(y + toward[1] * 150), static_cast<float>(z + toward[2] * 150),
+		1.0f };
+	static const char *const kGroups[] = { "Static", "Terrain" };
+	for (const char *gname : kGroups)
+	{
+		CName group(gname);
+		bool static_only = true, dynamic_only = false, hit = false;
+		alignas(16) uint8_t res[0x80]{};
+		if (invoke(sq, g_b.raycast, &hit, { &a, &b, &group, res, &static_only, &dynamic_only }) && hit)
+			return 0;
+	}
+	return 1;
+}
+
+// The game's sun (or moon) for her light and her shadow: from the game's clock and its sky, and whether it reaches her
+// (a ray from her chest, 4 times a second)
+void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z)
+{
+	if (!g_set.sun || !g_addon.light)
+		return;
+	uint32_t secs = 0;
+	if (g_set.sun_hour < 0 && !(g_b.game_time && call(times, g_b.game_time, &secs)))
+		return;
+	const double hour = g_set.sun_hour >= 0 ? g_set.sun_hour : (secs % 86400u) / 3600.0;
+	static ULONGLONG ray_at = 0, said = 0;
+	static double in_sun = -1;
+	const ULONGLONG now = GetTickCount64();
+	astra::sun::Light l = astra::sun::light_at(g_set.sun_path, hour, sky_clear(), -1, g_set.moon_shadow != 0);
+	if (now >= ray_at)
+	{
+		ray_at = now + 250;
+		in_sun = in_light(sq, x, y, z + 1.2, l.toward);
+	}
+	if (in_sun >= 0)
+		l.visible *= static_cast<float>(in_sun);
+	float toward[3];
+	to_gl({ l.toward[0], l.toward[1], l.toward[2] }, toward);
+	g_addon.light(toward, l.color, l.intensity, l.visible);
+	if (now >= said)
+	{
+		said = now + 2000;
+		logf("  %s at %.2f h: azimuth %.0f (from +y, toward +x), %.0f up | in its light %.0f -> intensity %.2f, shadow %.2f",
+			l.moon ? "the moon" : "the sun", hour, std::atan2(l.toward[0], l.toward[1]) * 180.0 / astra::sun::PI,
+			std::asin(std::clamp(l.toward[2], -1.0, 1.0)) * 180.0 / astra::sun::PI, in_sun, l.intensity, l.visible);
+	}
 }
 
 // A Bool field of one of the game's script blackboards: GetAllBlackboardDefs().<def>.<field> read from
@@ -703,8 +894,24 @@ void probe(const Transform &cam, float fov)
 	fclose(f);
 }
 
+// the slowest tick since the last status line (ms): the rays and navmesh queries are paid on the game's frame
+double g_tick_worst_ms = 0;
+struct TickTimer
+{
+	LARGE_INTEGER q0{};
+	TickTimer() { QueryPerformanceCounter(&q0); }
+	~TickTimer()
+	{
+		LARGE_INTEGER q1, qf;
+		QueryPerformanceCounter(&q1);
+		QueryPerformanceFrequency(&qf);
+		g_tick_worst_ms = std::max(g_tick_worst_ms, double(q1.QuadPart - q0.QuadPart) * 1000.0 / double(qf.QuadPart));
+	}
+};
+
 void tick()
 {
+	TickTimer timer;
 	read_settings();
 	if (!g_recon_done && g_set.recon)
 	{
@@ -751,8 +958,9 @@ void tick()
 		g_b.paused = getter(g_b.time_cls, "IsPausedState", "Bool");
 		g_b.game_stamp = getter(g_b.time_cls, "GetGameTimeStamp", "Float");
 		g_b.sim_time = getter(g_b.time_cls, "GetSimTime", "EngineTime");
-		logf("time system %s: paused %p stamp %p sim %p", g_b.time_cls ? g_b.time_cls->name.ToString() : "?", g_b.paused,
-			g_b.game_stamp, g_b.sim_time);
+		g_b.game_time = getter(g_b.time_cls, "GetGameTime", "GameTime");
+		logf("time system %s: paused %p stamp %p sim %p clock %p", g_b.time_cls ? g_b.time_cls->name.ToString() : "?", g_b.paused,
+			g_b.game_stamp, g_b.sim_time, g_b.game_time);
 	}
 
 	static const char *const kSq[] = { "gameSpatialQueriesSystem", nullptr };
@@ -938,9 +1146,10 @@ void tick()
 		g_status_at = now_ms + 2000;
 		const V3 f = rotate(cam.orientation, { 0, 1, 0 });
 		logf("cam %d (%.2f %.2f %.2f) fwd (%.2f %.2f %.2f) fov %.2f | player %d (%.2f %.2f %.2f) | paused %d | addon %d | "
-		     "her (%.2f %.2f %.2f) v %.2f",
+		     "her (%.2f %.2f %.2f) v %.2f | slowest tick %.2f ms",
 			have_cam, cam.position.X, cam.position.Y, cam.position.Z, f.x, f.y, f.z, fov, have_player, ppos.X, ppos.Y, ppos.Z,
-			paused, bound, g_her.x, g_her.y, g_her.z, g_her.speed);
+			paused, bound, g_her.x, g_her.y, g_her.z, g_her.speed, g_tick_worst_ms);
+		g_tick_worst_ms = 0;
 		if (have_player)
 			logf("  player class %s, mounted %d, ground %.2f, in menu %d (%d)", player->GetType()->name.ToString(), mounted, g_ground,
 				in_menu, in_menu_ok);
@@ -985,6 +1194,7 @@ void tick()
 	if (seated)
 	{
 		g_her.x = seat.x, g_her.y = seat.y, g_her.z = seat.z;
+		send_sun(sq, times, seat.x, seat.y, seat.z - 0.6);
 		g_her.yaw = std::atan2(vfwd.y, vfwd.x) * 180.0 / astra::follow::PI;
 		double hips[3];
 		float hf[3], hu[3], zero[3] = { 0, 0, 0 };
@@ -1058,7 +1268,7 @@ void tick()
 	if (g_set.free_spot && g_her.placed)
 	{
 		static ULONGLONG at = 0;
-		static bool has = false, blocked = false;
+		static bool has = false, blocked = false, out_blocked = false;
 		static double fx = 0, fy = 0;
 		if (now_ms >= at)
 		{
@@ -1067,26 +1277,102 @@ void tick()
 			astra::follow::nominal_spot(g_her, p, nx, ny);
 			bool nav_ok = false;
 			const bool use_nav = on_navmesh(p.x, p.y, p.z, nav_ok);
-			auto is_free = [&](double x, double y) { return spot_free(sq, x, y, p.z, use_nav); };
+			// a spot V does not see (a fence, a car between) is not hers: she would stand on its other side
+			auto is_free = [&](double x, double y) {
+				return spot_free(sq, x, y, p.z, use_nav) && line_clear(sq, p.x, p.y, p.z, x, y, p.z);
+			};
 			const bool was = has;
 			has = !is_free(nx, ny) && astra::follow::free_spot_around(g_her, p, is_free, fx, fy);
 			if (has && !was)
 				logf("her spot (%.2f %.2f) is blocked (a car, a wall): she takes (%.2f %.2f)", nx, ny, fx, fy);
 			else if (!has && was)
 				logf("her spot is free again");
-			// where she stands now: a car parked on her, a wall she was put in - she steps out even while he stands
+			// where she stands now: a car parked on her, a wall she was put in - she steps out even while he stands. Only
+			// what is UNDER her counts: a car between him and her is her way's business (around it). Counted as "blocked"
+			// it switched the way search off and she stepped out straight through that car (seen live 2026-12-06, cp-120).
 			const bool was_blocked = blocked;
-			blocked = !is_free(g_her.x, g_her.y);
+			blocked = !spot_free(sq, g_her.x, g_her.y, p.z, use_nav);
 			if (blocked != was_blocked)
 				logf(blocked ? "she stands in a car or a wall at (%.2f %.2f): she steps out" : "she stands free at (%.2f %.2f)",
 					g_her.x, g_her.y);
+			// stepping out goes straight to her spot: across another car or a wall she is put there instead
+			const bool was_out = out_blocked;
+			out_blocked = blocked && !line_clear(sq, g_her.x, g_her.y, g_her.z, has ? fx : nx, has ? fy : ny, p.z);
+			if (out_blocked && !was_out)
+				logf("  the way out to her spot is blocked: she is put there");
 		}
 		p.has_free_spot = has, p.free_x = fx, p.free_y = fy;
 		p.her_blocked = blocked;
+		if (out_blocked)
+			p.way_stuck = true;
+	}
+	// her way to her goal (where step() headed her last frame): straight if clear, else around - V's trail, a corner.
+	// None: she waits where she is, and after STUCK_TIME of it she is put at her spot, never walked through a car
+	g_trail.add(p.x, p.y, p.z);
+	if (g_set.paths && g_her.placed && !p.her_blocked)
+	{
+		static ULONGLONG at = 0, stuck_since = 0;
+		static astra::follow::Way way = astra::follow::Way::Straight, said = astra::follow::Way::Straight;
+		static double wx = 0, wy = 0, gx = 0, gy = 0;
+		static double worst_ms = 0;
+		static ULONGLONG worst_said = 0;
+		const bool on_way = std::hypot(g_her.goal_x - g_her.x, g_her.goal_y - g_her.y) > 0.3;
+		if (!on_way)
+			way = astra::follow::Way::Straight, stuck_since = 0;
+		else if (now_ms >= at || std::hypot(g_her.goal_x - gx, g_her.goal_y - gy) > 1.0)
+		{
+			at = now_ms + 200;
+			gx = g_her.goal_x, gy = g_her.goal_y;
+			LARGE_INTEGER q0, q1, qf;
+			QueryPerformanceCounter(&q0);
+			auto clear = [&](double x0, double y0, double z0, double x1, double y1, double z1) {
+				return line_clear(sq, x0, y0, z0, x1, y1, z1);
+			};
+			const bool keep = way == astra::follow::Way::Around;
+			way = astra::follow::find_way(g_her.x, g_her.y, g_her.z, gx, gy, p.z, g_trail, clear, keep, wx, wy, p.z, wx, wy);
+			QueryPerformanceCounter(&q1);
+			QueryPerformanceFrequency(&qf);
+			worst_ms = std::max(worst_ms, double(q1.QuadPart - q0.QuadPart) * 1000.0 / double(qf.QuadPart));
+			if (way != said)
+			{
+				said = way;
+				if (way == astra::follow::Way::Around)
+					logf("her way to (%.2f %.2f): around, via (%.2f %.2f)", gx, gy, wx, wy);
+				else
+					logf(way == astra::follow::Way::Straight ? "her way: straight" : "her way to (%.2f %.2f) from (%.2f %.2f): none found", gx, gy,
+						g_her.x, g_her.y);
+			}
+			if (way == astra::follow::Way::None)
+			{
+				if (!stuck_since)
+					stuck_since = now_ms;
+			}
+			else
+				stuck_since = 0;
+		}
+		if (on_way && way == astra::follow::Way::Around)
+			p.has_way = true, p.way_x = wx, p.way_y = wy;
+		else if (on_way && way == astra::follow::Way::None)
+			p.has_way = true, p.way_x = g_her.x, p.way_y = g_her.y;
+		if (stuck_since && now_ms - stuck_since > astra::follow::STUCK_TIME * 1000)
+		{
+			p.way_stuck = true;
+			stuck_since = 0;
+			way = astra::follow::Way::Straight;
+			logf("no way to her goal for %.0f s: she is put at her spot", astra::follow::STUCK_TIME);
+		}
+		if (now_ms >= worst_said && worst_ms > 0)
+		{
+			worst_said = now_ms + 10000;
+			logf("  her way: the slowest search of the last 10 s took %.2f ms", worst_ms);
+			worst_ms = 0;
+		}
 	}
 	// in the photo mode the world stands still and so does she, wherever the drone camera flies
 	if (!g_her.placed || (g_set.follow && !photo))
 		astra::follow::step(g_her, p, g_motion, dt, g_ground);
+
+	send_sun(sq, times, g_her.x, g_her.y, g_her.z);
 
 	const double hy = g_her.yaw * astra::follow::PI / 180.0;
 	double feet[3];

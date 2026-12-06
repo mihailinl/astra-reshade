@@ -1,7 +1,7 @@
 // Astra in The Witcher 3 (astra-reshade, runners/redengine/witcher3): every frame this hands the game's camera and the
 // player to AstraW3.addon64, through an array of 64 floats the provider finds in the game's memory by its first four
 // values (a marker no game value has). The provider writes back where she stands ([28..30]); the script answers with
-// the navmesh height there ([31], [32]). A new file only, no vanilla script overridden: it needs no Script Merger.
+// the ground's height there ([31], [32]). A new file only, no vanilla script overridden: it needs no Script Merger.
 //
 //  [0..3]   the marker 1234.5, -8765.25, 31337, -2718.75     [4]  the frame's number (first)   [63] the same (last)
 //  [5..7]   camera position (world: metres, Z up)           [8..10] its forward   [11..13] its up   [14] GetFov()
@@ -9,14 +9,43 @@
 //  [24]     flags: 1 paused, 2 loading screen, 4 dialogue or cutscene, 8 free camera, 16 on a horse, 32 in a boat,
 //           64 swimming or diving, 128 indoors
 //  [25..27] the camera's own projection of (camera + 10 forward + right + up): x, y in -1..1 (y down), 1 if it worked
-//  [28..30] where she stands (written by the provider)      [31] the navmesh height there   [32] 1 if found
+//  [28..30] where she stands (written by the provider)      [31] the ground's height there   [32] 1 if found
+//           (the static world's collision - terrain, rocks, floors - by a ray down; else the navmesh's, which floats
+//           up to ~0.3 m above the drawn ground: she stood in the air on it, her shadow off her feet)
 //  [33]     the game camera's CCameraComponent.nearPlane (the engine's enum, as a number; -1: no component)
 //  [34]     its customClippingPlanes.nearPlaneDistance   [35] its fov
 //  [36..37] her nominal spot beside Geralt (written by the provider)   the answer: [38..39] the spot it is about,
-//  [40]     1 if that spot is free (no fence, wall, tree within 0.35 m), [41..42] the nearest free spot, [43] 1 if found
+//  [40]     1 if that spot is free (no fence, wall, tree within 0.35 m, and none between Geralt and it), [41..42] the
+//           nearest free spot, [43] 1 if found
+//  [44..45] her goal (written by the provider)   [46] 1: she is on her way there (0: she stands)
+//  the answer: [47..48] the goal it is about, [49] 0 the straight way is clear, 1 not: [50..51] the next point of a
+//           way around (Geralt's trail, a corner), 2 no way found
+//  [52]     the game's clock (hours, 0..24)   [53] how clear the sky is (the weather: 1 clear .. 0.1 rain, fog, snow)
+//  [54..56] toward the sun or the moon (written by the provider), [57] 1 if it is   the answer: [58] 1 if nothing
+//           stands between her chest and it (a house, a cliff, a tree's trunk), [59] 1 if answered
+//  [60]     the navmesh's height where she stands (for the log)   [61] 1 if found
 
 @addField(CR4Player)
 var astraOut : array<float>;
+
+// Geralt's trail (a point every 0.7 m, the newest 48): he got through there, so it is a way around a fence for her
+@addField(CR4Player)
+var astraTrail : array<Vector>;
+
+// the point of her way around she heads for now: kept while she still sees it
+@addField(CR4Player)
+var astraWay : Vector;
+
+@addField(CR4Player)
+var astraHasWay : bool;
+
+// the frames since the last search for a free spot or a way: those run every 3rd frame
+@addField(CR4Player)
+var astraPlan : int;
+
+// what her ground is: the terrain and the static world (rocks, floors, bridges), never a bush or a body
+@addField(CR4Player)
+var astraGroundGroups : array<name>;
 
 @wrapMethod(CR4Player) function InitTargeting()
 {
@@ -40,6 +69,9 @@ var astraOut : array<float>;
 	astraOut[1] = -8765.25;
 	astraOut[2] = 31337.0;
 	astraOut[3] = -2718.75;
+	astraGroundGroups.Clear();
+	astraGroundGroups.PushBack('Terrain');
+	astraGroundGroups.PushBack('Static');
 	RemoveTimer('AstraTick');
 	AddTimer('AstraTick', 0.0, true);
 }
@@ -51,7 +83,11 @@ var astraOut : array<float>;
 	var x, y, z, seq, flags : float;
 	var mac : CMovingAgentComponent;
 	var cc : CCameraComponent;
-	var spot, safe : Vector;
+	var spot, safe, goal, way : Vector;
+	var plan : bool;
+	var status : int;
+	var gt : GameTime;
+	var hit, nrm : Vector;
 
 	if (astraOut.Size() != 64)
 	{
@@ -150,6 +186,16 @@ var astraOut : array<float>;
 		flags += 128.0;
 	}
 	astraOut[24] = flags;
+	AstraTrailAdd(p);
+	gt = theGame.GetGameTime();
+	astraOut[52] = (float)GameTimeHours(gt) + (float)GameTimeMinutes(gt) / 60.0 + (float)GameTimeSeconds(gt) / 3600.0;
+	astraOut[53] = AstraSkyClear(GetWeatherConditionName());
+	astraPlan += 1;
+	plan = astraPlan >= 3;
+	if (plan)
+	{
+		astraPlan = 0;
+	}
 
 	cc = (CCameraComponent)theGame.GetGameCamera().GetComponentByClassName('CCameraComponent');
 	if (cc)
@@ -169,7 +215,24 @@ var astraOut : array<float>;
 		z = 0.0;
 		if (theGame.GetWorld().NavigationComputeZ(her, astraOut[30] - 3.0, astraOut[30] + 1.5, z))
 		{
-			astraOut[31] = z;
+			astraOut[60] = z;
+			astraOut[61] = 1.0;
+		}
+		else
+		{
+			astraOut[61] = 0.0;
+		}
+		// the drawn ground is the static world's collision (the navmesh floats over it): a ray down from 1 m over her
+		q = Vector(astraOut[28], astraOut[29], astraOut[30] + 1.0, 1.0);
+		v = Vector(astraOut[28], astraOut[29], astraOut[30] - 3.0, 1.0);
+		if (theGame.GetWorld().StaticTrace(q, v, hit, nrm, astraGroundGroups))
+		{
+			astraOut[31] = hit.Z;
+			astraOut[32] = 1.0;
+		}
+		else if (astraOut[61] > 0.5)
+		{
+			astraOut[31] = astraOut[60];
 			astraOut[32] = 1.0;
 		}
 		else
@@ -182,24 +245,253 @@ var astraOut : array<float>;
 		spot = Vector(astraOut[36], astraOut[37], p.Z, 1.0);
 		astraOut[38] = spot.X;
 		astraOut[39] = spot.Y;
-		if (theGame.GetWorld().NavigationCircleTest(spot, 0.35))
+		if (AstraSpotFree(p, spot))
 		{
 			astraOut[40] = 1.0;
 		}
 		else
 		{
 			astraOut[40] = 0.0;
-			if (theGame.GetWorld().NavigationFindSafeSpot(spot, 0.35, 3.0, safe))
+			if (plan)
 			{
-				astraOut[41] = safe.X;
-				astraOut[42] = safe.Y;
-				astraOut[43] = 1.0;
-			}
-			else
-			{
-				astraOut[43] = 0.0;
+				if (AstraSpotAround(p, spot, safe))
+				{
+					astraOut[41] = safe.X;
+					astraOut[42] = safe.Y;
+					astraOut[43] = 1.0;
+				}
+				else if (theGame.GetWorld().NavigationFindSafeSpot(spot, 0.35, 3.0, safe) && AstraClear(p, safe))
+				{
+					astraOut[41] = safe.X;
+					astraOut[42] = safe.Y;
+					astraOut[43] = 1.0;
+				}
+				else
+				{
+					astraOut[43] = 0.0;
+				}
 			}
 		}
 	}
+	// her in the sun: a ray from her chest toward it, every 3rd frame
+	if (plan && astraOut[57] > 0.5 && (astraOut[28] != 0.0 || astraOut[29] != 0.0))
+	{
+		her = Vector(astraOut[28], astraOut[29], astraOut[30] + 1.2, 1.0);
+		q = her + Vector(astraOut[54], astraOut[55], astraOut[56], 0.0) * 80.0;
+		q.W = 1.0;
+		if (theGame.GetWorld().StaticTrace(her, q, hit, nrm))
+		{
+			astraOut[58] = 0.0;
+		}
+		else
+		{
+			astraOut[58] = 1.0;
+		}
+		astraOut[59] = 1.0;
+	}
+	if (plan && astraOut[46] > 0.5)
+	{
+		her = Vector(astraOut[28], astraOut[29], astraOut[30], 1.0);
+		goal = Vector(astraOut[44], astraOut[45], p.Z, 1.0);
+		status = AstraWay(her, goal, way);
+		astraOut[47] = goal.X;
+		astraOut[48] = goal.Y;
+		astraOut[49] = (float)status;
+		astraOut[50] = way.X;
+		astraOut[51] = way.Y;
+	}
 	astraOut[63] = seq;
+}
+
+// How clear the sky is in this weather: 1 clear, less the more clouds, 0.1 in rain, fog or snow (her shadow's strength
+// and her sun's follow it)
+@addMethod(CR4Player) function AstraSkyClear(w : name) : float
+{
+	// how much the sun's disc shows: the game's own shadows stay sharp and dark under its scattered clouds (the HUD
+	// calls WT_Mid_Clouds "Clear"), fade under a grey sky and go under rain and fog
+	if (w == 'WT_Clear' || w == 'Clear' || w == 'WT_Light_Clouds' || w == 'WT_Sun_Shower')
+	{
+		return 1.0;
+	}
+	if (w == 'WT_Mid_Clouds' || w == 'WT_Mid_Clouds_Fog' || w == 'WT_lessun_forest')
+	{
+		return 0.9;
+	}
+	if (w == 'WT_Mid_Clouds_Dark' || w == 'WT_Heavy_Distant')
+	{
+		return 0.6;
+	}
+	if (w == 'WT_Grey_Sky')
+	{
+		return 0.35;
+	}
+	if (w == 'WT_Heavy_Clouds' || w == 'WT_Heavy_Clouds_Dark')
+	{
+		return 0.2;
+	}
+	if (w == 'WT_Rain_Storm' || w == 'WT_Light_Rain' || w == 'WT_Fog' || w == 'WT_Snow' || w == 'WT_Blizzard' ||
+		w == 'WT_Wild_Hunt' || w == 'WT_Battle' || w == 'WT_Battle_Forest')
+	{
+		return 0.1;
+	}
+	return 0.7;
+}
+
+// Is the straight way from a to b clear on the navmesh for her (0.3 m wide)? The end points' heights are ours, not the
+// navmesh's: they are not checked.
+@addMethod(CR4Player) function AstraClear(a : Vector, b : Vector) : bool
+{
+	return theGame.GetWorld().NavigationLineTest(a, b, 0.3, false, true);
+}
+
+// Her spot is free: no fence, wall or tree within 0.35 m of it, and none between Geralt and it (a spot behind a fence
+// is not hers: she would stand on its other side)
+@addMethod(CR4Player) function AstraSpotFree(p : Vector, spot : Vector) : bool
+{
+	return theGame.GetWorld().NavigationCircleTest(spot, 0.35) && AstraClear(p, spot);
+}
+
+@addMethod(CR4Player) function AstraTrailAdd(p : Vector)
+{
+	var n : int;
+	var d : float;
+
+	n = astraTrail.Size();
+	if (n > 0)
+	{
+		d = VecDistance2D(astraTrail[n - 1], p);
+		if (d < 0.7)
+		{
+			return;
+		}
+		if (d > 10.0)
+		{
+			// a fast travel, a load: an old trail leads nowhere
+			astraTrail.Clear();
+			astraHasWay = false;
+		}
+	}
+	astraTrail.PushBack(p);
+	if (astraTrail.Size() > 48)
+	{
+		astraTrail.Erase(0);
+	}
+}
+
+// The nearest free spot around Geralt: her offset from him nearer (0.7), then turned by +-30, +-60 ... 180 degrees at
+// its own distance, then the same nearer (the provider's follow brain: free_spot_around)
+@addMethod(CR4Player) function AstraSpotAround(p : Vector, spot : Vector, out safe : Vector) : bool
+{
+	var i, k : int;
+	var ox, oy, a, sc : float;
+	var cand : Vector;
+
+	ox = spot.X - p.X;
+	oy = spot.Y - p.Y;
+	for (i = 0; i < 25; i += 1)
+	{
+		if (i == 0)
+		{
+			a = 0.0;
+			sc = 0.7;
+		}
+		else
+		{
+			k = i;
+			sc = 1.0;
+			if (k > 12)
+			{
+				k -= 12;
+				sc = 0.7;
+			}
+			a = Deg2Rad(30.0 * (float)((k + 1) / 2));
+			if ((k / 2) * 2 == k)
+			{
+				a = -a;
+			}
+		}
+		cand = Vector(p.X + (ox * CosF(a) - oy * SinF(a)) * sc, p.Y + (ox * SinF(a) + oy * CosF(a)) * sc, p.Z, 1.0);
+		if (AstraSpotFree(p, cand))
+		{
+			safe = cand;
+			return true;
+		}
+	}
+	return false;
+}
+
+// Her way from where she stands to her goal (the provider's follow brain: find_way): 0 the straight way is clear; 1 it
+// is not, `way` is the next point - the one she heads for now while she still sees it, else the newest point of
+// Geralt's trail she sees, else a corner 2 or 4 m off the straight way that sees both her and the goal; 2 none found.
+// At most 15 line tests.
+@addMethod(CR4Player) function AstraWay(her : Vector, goal : Vector, out way : Vector) : int
+{
+	var i, k, budget : int;
+	var t, c : Vector;
+	var dx, dy, d, a, r : float;
+
+	if (AstraClear(her, goal))
+	{
+		astraHasWay = false;
+		return 0;
+	}
+	budget = 14;
+	if (astraHasWay && VecDistance2D(astraWay, her) > 0.4)
+	{
+		budget -= 1;
+		if (AstraClear(her, astraWay))
+		{
+			way = astraWay;
+			return 1;
+		}
+	}
+	for (i = astraTrail.Size() - 1; i >= 0 && budget > 0; i -= 2)
+	{
+		t = astraTrail[i];
+		if (VecDistance2D(t, her) >= 0.6)
+		{
+			budget -= 1;
+			if (AstraClear(her, t))
+			{
+				astraWay = t;
+				astraHasWay = true;
+				way = t;
+				return 1;
+			}
+		}
+	}
+	dx = goal.X - her.X;
+	dy = goal.Y - her.Y;
+	d = SqrtF(dx * dx + dy * dy);
+	if (d < 0.001)
+	{
+		astraHasWay = false;
+		return 2;
+	}
+	for (k = 0; k < 12 && budget >= 2; k += 1)
+	{
+		r = 2.0;
+		i = k;
+		if (k >= 6)
+		{
+			r = 4.0;
+			i = k - 6;
+		}
+		a = Deg2Rad(45.0 * (float)(i / 2 + 1));
+		if ((i / 2) * 2 != i)
+		{
+			a = -a;
+		}
+		c = Vector(her.X + (dx * CosF(a) - dy * SinF(a)) / d * r, her.Y + (dx * SinF(a) + dy * CosF(a)) / d * r, her.Z, 1.0);
+		budget -= 2;
+		if (AstraClear(her, c) && AstraClear(c, goal))
+		{
+			astraWay = c;
+			astraHasWay = true;
+			way = c;
+			return 1;
+		}
+	}
+	astraHasWay = false;
+	return 2;
 }
