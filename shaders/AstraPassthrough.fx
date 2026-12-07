@@ -159,6 +159,11 @@ uniform float FogMatch < ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step =
 	ui_tooltip = "Her fog by the game's own: its colour and density measured from its picture every frame (1: as measured)."; > = 1.0;
 uniform float ShadowStrength < ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01; ui_label = "Her shadow";
 	ui_tooltip = "How dark her shadow on the game's ground is in full sun (needs the game's sun from the provider)."; > = 0.5;
+uniform float ShadowSoftness < ui_type = "drag"; ui_min = 0.0; ui_max = 0.1; ui_step = 0.005; ui_label = "Her shadow's softness (m)";
+	ui_tooltip = "How wide her shadow's soft edge is, in metres across the light: a game's own shadows are not razor sharp."; > = 0.03;
+uniform float Steady < ui_type = "drag"; ui_min = 0.0; ui_max = 0.95; ui_step = 0.01; ui_label = "Steady her over frames";
+	ui_tooltip = "How much of what hides her (grass) and of her shadow is kept from the frames before: a game with temporal "
+				 "antialiasing jitters its depth every frame. 0: each frame on its own."; > = 0.75;
 uniform float ReprojectThickness < ui_type = "drag"; ui_min = 0.05; ui_max = 3.0; ui_step = 0.01; ui_label = "Her depth for re-projection (m)";
 	ui_tooltip = "When her picture is a frame older than the camera, a point this far behind her front still counts as her."; > = 0.35;
 uniform int DebugView < ui_type = "combo"; ui_items = "Composite\0Her depth (1 m bands)\0Game depth (1 m bands)\0"; > = 0;
@@ -577,7 +582,14 @@ float3 cover_scene(float3 game, float3 her, float cover)
 }
 
 /// Her shadow: this game surface point in the engine's view of her from the sun; shadowed where it lies further
-/// along the light than her surface there (3x3 taps soften the edge).
+/// along the light than her surface there. The view is centred on her pose every frame, so its grid slides under the
+/// ground by fractions of a texel as she breathes: point taps with a hard compare made the edge step from texel to
+/// texel, a shimmer along the whole outline and worst on her thin legs at the shadow's base (The Witcher 3,
+/// 2026-12-07). So the edge is a box ShadowSoftness wide (3 to 9 texels) weighed by how much of each texel it covers -
+/// every weight continuous in the point's position - and each compare is a ramp over a few centimetres, not a step: a
+/// ground point beside her soles, a hair's breadth further along the light than they, no longer flips frame to frame.
+/// A soft edge also hides what is left: the game's depth comes from its jittered temporal-antialiasing frames, so the
+/// ground point under a pixel moves by up to half a pixel every frame, and a sharp edge trembled with it.
 float her_shadow_map(float3 p)
 {
 	const float3 d = p - SunVCenter;
@@ -585,16 +597,27 @@ float her_shadow_map(float3 p)
 	if (any(abs(uv) > 1.0))
 		return 0.0;
 	const float depth = dot(d, SunVDir) + SunVParams.y;
-	const float2 tc = float2(uv.x * 0.5 + 0.5, 0.5 - uv.y * 0.5);
-	const float texel = 1.0 / SunVParams.z;
+	const float n = SunVParams.z;
+	const float2 at = float2(uv.x * 0.5 + 0.5, 0.5 - uv.y * 0.5) * n; // texel space: texel i spans [i, i + 1)
+	// the box's half width in texels (the view is 2 * SunVParams.x metres across n texels)
+	const float r = clamp(ShadowSoftness * 0.25 * n / max(SunVParams.x, 1e-3), 1.5, 4.5);
+	const float2 lo = floor(at - r); // a box 2r <= 9 texels wide touches at most 10 of them per axis
+	const int2 hi = int2(n, n) - 1;
 	float shadow = 0.0;
-	[unroll] for (int y = -1; y <= 1; ++y)
-		[unroll] for (int x = -1; x <= 1; ++x)
+	[unroll] for (int y = 0; y < 10; ++y)
+	{
+		const float ty = lo.y + y;
+		const float wy = saturate(min(ty + 1.0, at.y + r) - max(ty, at.y - r));
+		[unroll] for (int x = 0; x < 10; ++x)
 		{
-			const float z = tex2Dlod(sAstraSun, float4(tc + float2(x, y) * texel * 1.5, 0, 0)).r;
-			shadow += z > 0.0 && depth > z + 0.04 ? 1.0 : 0.0;
+			const float tx = lo.x + x;
+			const float wx = saturate(min(tx + 1.0, at.x + r) - max(tx, at.x - r));
+			const float z = tex2Dfetch(sAstraSun, clamp(int2(tx, ty), 0, hi)).r;
+			const float s = z > 0.0 ? saturate((depth - z - 0.02) / 0.05) : 0.0;
+			shadow += s * wx * wy;
 		}
-	return shadow / 9.0;
+	}
+	return shadow / (4.0 * r * r);
 }
 
 /// One cell: the game's colour and depth there; its dark channel (darkest channel over a small patch, against last
@@ -687,30 +710,42 @@ float4 PS_LightMean(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	return float4(sum / max(float(n.x * n.y), 1.0), 1.0);
 }
 
-/// What this pass writes where she is not: the game's own colour, its alpha kept (a scene colour may carry one).
-float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+// ---- what a jittered depth makes flicker, steadied over frames ------------------------------------------------------
+// A game with temporal antialiasing (TAA, DLAA, DLSS, TSR) draws its depth with a new sub-pixel jitter every frame and
+// shows a picture averaged over many: where thin things stand (grass, a fence), its depth flips between the blade and
+// what is behind it frame by frame while its picture holds still. Two things of hers come from that depth: how much of
+// her a blade in front of her hides, and how much of her shadow lands on the ground or the blade there. Taken fresh
+// each frame they flickered wherever she stood in grass, her and her shadow (The Witcher 3 under DLAA, 2026-12-07). So
+// they are averaged over frames as the game averages its own picture: each frame's value moves the kept one by
+// 1 - Steady, and the kept one is first held within what this frame shows in the 3x3 pixels around - so where nothing
+// flickers (she walked off, her shadow moved on) the kept value cannot lag behind, and only the flicker is averaged.
+texture AstraHerAtTex { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA32F; };
+sampler sAstraHerAt { Texture = AstraHerAtTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
+texture AstraMaskNowTex { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RG16F; };
+sampler sAstraMaskNow { Texture = AstraMaskNowTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
+texture AstraMaskTex { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RG16F; };
+sampler sAstraMask { Texture = AstraMaskTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
+texture AstraMaskPrevTex { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RG16F; };
+sampler sAstraMaskPrev { Texture = AstraMaskPrevTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
+
+/// Where she is under this pixel (her picture's uv, her depth, her coverage) and, this frame: how much of her shows in
+/// front of the game's surfaces (1 where she isn't) and how much her shadow darkens the game's surface here.
+void PS_HerAt(float4 pos : SV_Position, float2 uv : TEXCOORD, out float4 outAt : SV_Target0, out float2 outMask : SV_Target1)
 {
-	const float4 host4 = tex2D(ReShade::BackBuffer, uv);
-	const float3 host = host4.rgb; // the game's linear scene colour (AstraHdr), or its presented picture
-	const float zh = game_depth(uv);
-	if (DebugView == 2) // the game's depth as ReShade gives it (works without her: check it first)
-		return float4(AstraHdr ? display_to_scene(bands(zh)) : bands(zh), host4.a);
+	outAt = float4(0.0, 0.0, 1e9, 0.0);
+	outMask = float2(1.0, 0.0);
 	if (!AstraActive)
-		return host4;
+		return;
+	const float zh = game_depth(uv);
 	const float allow = min(DepthBias + SlopeBias * abs(ddy(zh)), max(MaxBias, DepthBias));
 	const float zFar = max(min(zh + allow, 400.0), 0.5);
-	float2 auv;
+	float2 auv = 0.0;
 	float za = 1e9;
 	float4 astra = 0.0;
 	if (reproject(uv, zFar, auv, za))
 		astra = her_colour(auv);
-	if (DebugView == 1)
-	{
-		const float3 d = astra.a > 0.0 ? bands(za) : host_display(host) * 0.3;
-		return float4(AstraHdr ? display_to_scene(d) : d, host4.a);
-	}
 	// behind the game's surfaces (and another compositor's, where it drew nearer)
-	float visible = astra.a > 0.0 ? her_visibility(uv, za, allow) : 0.0;
+	float visible = astra.a > 0.0 ? her_visibility(uv, za, allow) : 1.0;
 #ifdef ASTRA_OCCLUDER_TEX
 	if (AstraOccluderActive)
 	{
@@ -719,16 +754,69 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 			visible = 0.0;
 	}
 #endif
-	const float cover = astra.a * visible;
+	outAt = float4(auv, za, astra.a);
 	// her shadow on the game's surfaces around her (where she doesn't cover them herself)
-	float3 shaded = host;
-	if (SunVActive && AstraShadow > 0.0 && ShadowStrength > 0.0 && cover < 0.999 && zh < 200.0)
+	float shadow = 0.0;
+	if (SunVActive && AstraShadow > 0.0 && ShadowStrength > 0.0 && astra.a * visible < 0.999 && zh < 200.0)
 	{
 		const float3 p = float3((uv.x * 2.0 - 1.0) * AstraWarpTan.x * BUFFER_WIDTH * BUFFER_RCP_HEIGHT, (1.0 - uv.y * 2.0) * AstraWarpTan.x, -1.0) * zh;
 		float3 fogc;
 		const float tg = fog_transmittance(zh, fogc); // the fog over that ground fills her shadow in
-		shaded = host * (1.0 - ShadowStrength * AstraShadow * tg * her_shadow_map(p));
+		shadow = ShadowStrength * AstraShadow * tg * her_shadow_map(p);
 	}
+	outMask = float2(visible, shadow);
+}
+
+/// This frame's mask into the kept one: the kept value held within this frame's 3x3 around, then moved toward this
+/// frame's by 1 - Steady.
+float2 PS_MaskSteady(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+	const int2 c = int2(pos.xy);
+	const int2 last = int2(tex2Dsize(sAstraMaskNow)) - 1;
+	const float2 now = tex2Dfetch(sAstraMaskNow, c).xy;
+	float2 lo = now, hi = now;
+	[unroll] for (int y = -1; y <= 1; ++y)
+		[unroll] for (int x = -1; x <= 1; ++x)
+		{
+			const float2 m = tex2Dfetch(sAstraMaskNow, clamp(c + int2(x, y), int2(0, 0), last)).xy;
+			lo = min(lo, m);
+			hi = max(hi, m);
+		}
+	const float2 kept = clamp(tex2Dfetch(sAstraMaskPrev, c).xy, lo, hi);
+	return lerp(kept, now, 1.0 - Steady);
+}
+
+float2 PS_MaskKeep(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+	return tex2Dfetch(sAstraMask, int2(pos.xy)).xy;
+}
+
+/// What this pass writes where she is not: the game's own colour, its alpha kept (a scene colour may carry one).
+float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+	const float4 host4 = tex2D(ReShade::BackBuffer, uv);
+	const float3 host = host4.rgb; // the game's linear scene colour (AstraHdr), or its presented picture
+	if (DebugView == 2) // the game's depth as ReShade gives it (works without her: check it first)
+	{
+		const float zh = game_depth(uv);
+		return float4(AstraHdr ? display_to_scene(bands(zh)) : bands(zh), host4.a);
+	}
+	if (!AstraActive)
+		return host4;
+	// where she is here (PS_HerAt), and how much of her shows and of her shadow lands, steadied (PS_MaskSteady)
+	const float4 at = tex2Dlod(sAstraHerAt, float4(uv, 0, 0));
+	const float2 auv = at.xy;
+	const float za = at.z;
+	const float4 astra = at.w > 0.0 ? her_colour(auv) : 0.0;
+	if (DebugView == 1)
+	{
+		const float3 d = astra.a > 0.0 ? bands(za) : host_display(host) * 0.3;
+		return float4(AstraHdr ? display_to_scene(d) : d, host4.a);
+	}
+	const float2 mask = tex2Dlod(sAstraMask, float4(uv, 0, 0)).xy;
+	const float visible = astra.a > 0.0 ? mask.x : 0.0;
+	const float cover = astra.a * visible;
+	const float3 shaded = host * (1.0 - mask.y);
 	// (her colour is premultiplied: relight it as straight colour, then by her coverage again; before the tonemapper,
 	// into the scene's light)
 	const float3 lit = visible > 0.0 && astra.a > 1e-4 ? relight(astra.rgb / astra.a, uv, za) : 0.0;
@@ -785,6 +873,25 @@ technique AstraPassthrough < enabled = true; ui_tooltip = "Astra, drawn by her e
 		VertexShader = PostProcessVS;
 		PixelShader = PS_LightMean;
 		RenderTarget = AstraLightMeanTex;
+	}
+	pass HerAt
+	{
+		VertexShader = PostProcessVS;
+		PixelShader = PS_HerAt;
+		RenderTarget0 = AstraHerAtTex;
+		RenderTarget1 = AstraMaskNowTex;
+	}
+	pass MaskSteady
+	{
+		VertexShader = PostProcessVS;
+		PixelShader = PS_MaskSteady;
+		RenderTarget = AstraMaskTex;
+	}
+	pass MaskKeep
+	{
+		VertexShader = PostProcessVS;
+		PixelShader = PS_MaskKeep;
+		RenderTarget = AstraMaskPrevTex;
 	}
 	pass Astra
 	{
