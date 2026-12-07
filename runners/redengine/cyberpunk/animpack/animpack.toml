@@ -18,6 +18,10 @@
 # place (`mosh`). The rows are the engine's built-in set's, carried here too so the pack plays the
 # same over any pack her character wears; a row named like one below it wins (`lay_game_axis`).
 #
+# And her SEAT (0.4.0): in V's car she sits as in a car, legs forward, not on a chair — the chair sit
+# put her feet out under Cyberpunk's low cars (2026-12-07). `clips/car_seat.LICENSE.txt` says what the
+# clip is made from (CC0) and `../tools/make_car_seat.py` makes it.
+#
 # Install: zip this folder's CONTENTS (animpack.toml at the archive's root) into
 # `astra.cyberpunk2077-glitch.astrapack` and drop it into
 # `<Astra user root>/inbox/packs/astra.cyberpunk2077/` (README, "Install by hand").
@@ -26,7 +30,7 @@
 name    = "Cyberpunk 2077: glitches"
 kind    = "vrm"
 uid     = "astra.cyberpunk2077/glitch"
-version = "0.3.1"
+version = "0.4.0"
 owner   = "integration:astra.cyberpunk2077"
 games   = ["astra.cyberpunk2077"]
 
@@ -134,3 +138,32 @@ to = "none"
 [interactions.none]
 merge = "extend"
 clip = "glitch_flicker"
+
+# ── Her seat in V's car ───────────────────────────────────────────────────────
+# The provider puts her hips on the passenger seat and plays `seat` (`core.cpp`: anchor `hips`,
+# `carried`). The base's `seat` is a chair: she sits down from standing (`seat_in`), sits with her
+# shins straight down, and stands up (`seat_out`). In a car her hips are held on the seat from the
+# first frame, so a stand-up bracket would put her legs through the floor and her head through the
+# roof; and a chair's shins hang 0.54 m below the pelvis (on the clips' mannequin), through the floor
+# of a low car. Here: the car seat's loop alone, legs forward, ankles 0.17 m below the hip, with a
+# short fade in.
+[[clips]]
+name   = "car_seat"
+file   = "clips/car_seat.glb"
+source = "Car_Seat_Loop"
+
+[states.seat]
+merge = "replace"
+clip  = "car_seat"
+loop  = true
+fade  = 0.25
+# A rest, as the base's seat.
+calm  = true
+
+[[states.seat.transitions]]
+on = "unseat"
+to = "idle"
+
+[[states.seat.transitions]]
+on = "dragged"
+to = "drag"

@@ -1,0 +1,10 @@
+clips/car_seat.glb — Astra's car seat, `Car_Seat_Loop`.
+
+Made from "Sitting_Idle_Loop" of Quaternius' "Universal Animation Library [Standard]" (UAL1_Standard.glb),
+as cut into the Astra engine (astra-companion src/config/builtin/animations/ual.glb.gz), by
+../../tools/make_car_seat.py (2026-12-07): the thighs lifted 15 degrees, the knees opened until the ankle is
+0.17 m below the hip, the feet kept flat, the hands carried on the thighs. No other source.
+
+Source licence: CC0 1.0 Universal (CC0 1.0) Public Domain Dedication
+https://creativecommons.org/publicdomain/zero/1.0/
+Models/animations by @Quaternius — https://quaternius.com

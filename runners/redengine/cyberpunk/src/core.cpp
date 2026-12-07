@@ -85,6 +85,14 @@ struct Settings
 	int photo_mode = 1;     // in the photo mode she stays on screen, standing still (0: hidden). The game's own photo
 	                        // never has her (it is taken from its render, before ReShade); a Steam or Game Bar shot has
 	int cam_data = 0;       // debug: log GetActiveCameraData's raw floats every 2 s
+	// her hips above (and ahead of) V's position when he drives: his position in a car is the base of his seat, at the
+	// car's floor (0.13 m above the car's origin in the 2026-12-07 log), not his pelvis - her hips put there sank her
+	// into the seat with only the top of her head in the window (the owner, 2026-12-08). V's seated pose is the same
+	// in every car, so one offset for all of them; [her] SeatHipsUp / SeatHipsForward. Measured live in a sedan
+	// (2026-12-08, shots cp-seat-*): 0.35 up put the top of her head through the roof, 0.20 seats her on the cushion
+	// with her head under it; 0.10 forward brings her head from behind the door pillar into the front window
+	static constexpr float kSeatHipsUp = 0.20f, kSeatHipsForward = 0.10f;
+	float seat_hips_up = kSeatHipsUp, seat_hips_forward = kSeatHipsForward;
 	float seat_dx = 0, seat_dy = 0, seat_dz = 0; // debug: her seat moved in the car's frame (right, forward, up)
 	float place_ahead = 0;  // debug: > 0 puts her this far ahead of the camera (on the ground there), once per value
 	float set_hour = -1;    // debug: >= 0 sets the game's clock to the next such hour, once per value (the sun at any hour)
@@ -141,6 +149,8 @@ void read_settings()
 	g_set.place_ahead = ini_float(L"debug", L"PlaceAhead", 0, p);
 	g_set.set_hour = ini_float(L"debug", L"SetHour", -1, p);
 	g_set.cam_data = static_cast<int>(ini_float(L"debug", L"CamData", 0, p));
+	g_set.seat_hips_up = ini_float(L"her", L"SeatHipsUp", Settings::kSeatHipsUp, p);
+	g_set.seat_hips_forward = ini_float(L"her", L"SeatHipsForward", Settings::kSeatHipsForward, p);
 	g_set.seat_dx = ini_float(L"debug", L"SeatX", 0, p);
 	g_set.seat_dy = ini_float(L"debug", L"SeatY", 0, p);
 	g_set.seat_dz = ini_float(L"debug", L"SeatZ", 0, p);
@@ -1306,8 +1316,8 @@ void tick()
 		if (gm && call(player.GetPtr(), gm, &vehicle) && vehicle)
 			mounted = true;
 	}
-	// her seat: V's seat mirrored across the car's centre line - only when V drives (his seat on the car's left) and
-	// the vehicle is a car (a bike has no seat beside him)
+	// her seat: V's seat mirrored across the car's centre line, her hips raised off its base (seat_hips_up) - only when
+	// V drives (his seat on the car's left) and the vehicle is a car (a bike has no seat beside him)
 	bool seated = false;
 	V3 seat{}, vfwd{}, vup{};
 	if (mounted && g_set.ride)
@@ -1328,7 +1338,7 @@ void tick()
 			const bool taken = front_passenger_taken(vehicle.GetPtr());
 			if (lx < -0.15 && !taken)
 			{
-				const double mx = -lx + g_set.seat_dx, my = ly + g_set.seat_dy, mz = lz + g_set.seat_dz;
+				const double mx = -lx + g_set.seat_dx, my = ly + g_set.seat_hips_forward + g_set.seat_dy, mz = lz + g_set.seat_hips_up + g_set.seat_dz;
 				seat = { vpos.X + right.x * mx + fwd.x * my + up.x * mz, vpos.Y + right.y * mx + fwd.y * my + up.y * mz,
 					vpos.Z + right.z * mx + fwd.z * my + up.z * mz };
 				vfwd = fwd, vup = up;
