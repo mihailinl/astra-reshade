@@ -24,6 +24,9 @@ namespace enginelink
 	bool pose_of(unsigned long long cam_id, view::Pose &out, float &aspect, double origin[3]);
 	/// How far she moved (world) since the camera `cam_id` was sent: an older picture of her moves along.
 	bool moved_since(unsigned long long cam_id, double out[3]);
+	/// Her feet (absolute world) in the picture of the camera being presented: how far she moved from one frame to the
+	/// next, for her motion vectors into the game's upscaler.
+	bool shown_feet(double out[3]);
 
 	/// Milliseconds old the provider camera matched to the presented frame must be (CameraRing::get_by_age), when
 	/// camera_delay_auto() is off (the overlay's slider, saved in ReShade.ini as CameraDelayMs); ignored while

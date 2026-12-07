@@ -26,6 +26,8 @@ namespace
 	// sl::Constants: five float4x4 (cameraViewToClip, clipToCameraView, clipToLensClip, clipToPrevClip, prevClipToClip),
 	// then float2 jitterOffset ("pixel space jitter offset").
 	constexpr size_t kSlJitter = kSlBase + 5 * 64;
+	constexpr size_t kSlViewToClip = kSlBase;
+	constexpr size_t kSlClipToPrevClip = kSlBase + 3 * 64;
 	// sl::ViewportHandle: BaseStructure, then uint32_t value. {171B6435-9B3C-4FC8-9994-FBE52569AAA4} as it lies in memory.
 	constexpr uint8_t kSlViewportGuid[16] = {0x35, 0x64, 0x1b, 0x17, 0x3c, 0x9b, 0xc8, 0x4f, 0x99, 0x94, 0xfb, 0xe5, 0x25, 0x69, 0xaa, 0xa4};
 	// sl::FrameToken is polymorphic: its first virtual function is `operator uint32_t() const`, the frame's index.
@@ -230,8 +232,8 @@ namespace
 
 	bool g_loggedForeign = false;
 	// the newest input colour tagged (Streamline's buffer type 3): what her pass before the upscaler draws into; the newest
-	// depth (type 0): what she is tested against there
-	upscaler_rules::Tag g_colour, g_depthTag;
+	// depth (type 0): what she is tested against there; the newest motion vectors (type 1): hers are written into them
+	upscaler_rules::Tag g_colour, g_depthTag, g_mvTag;
 
 	void log_tags(const TagRead &r, const char *via)
 	{
@@ -243,6 +245,8 @@ namespace
 				g_colour = t;
 			else if (t.type == 0)
 				g_depthTag = t;
+			else if (t.type == 1)
+				g_mvTag = t;
 			int resources = 0;
 			if (!g_tags.seen(t, &resources))
 				continue;
@@ -332,6 +336,30 @@ namespace
 		logf("upscaler: frame constants: %s; near %.3f far %.1f fov %.3f", line, r.nearz, r.farz, r.fov);
 	}
 
+	/// The first frame's matrices, once: what her motion vectors are made with (matrix_order's verdict, the projection
+	/// and the clip-to-previous-clip as the game stored them) - and again whenever the verdict changes.
+	int g_orderLogged = 2; // none yet
+	void log_matrices(const float to_clip[4][4], const float to_prev[4][4], const upscaler_rules::Motion &m)
+	{
+		const int order = upscaler_rules::matrix_order(to_clip);
+		{
+			std::lock_guard<std::mutex> hold(g_lock);
+			if (order == g_orderLogged)
+				return;
+			g_orderLogged = order;
+		}
+		auto rows = [](const float a[4][4], char *out, size_t n) {
+			std::snprintf(out, n, "[%.4g %.4g %.4g %.4g | %.4g %.4g %.4g %.4g | %.4g %.4g %.4g %.4g | %.4g %.4g %.4g %.4g]", a[0][0], a[0][1], a[0][2],
+				a[0][3], a[1][0], a[1][1], a[1][2], a[1][3], a[2][0], a[2][1], a[2][2], a[2][3], a[3][0], a[3][1], a[3][2], a[3][3]);
+		};
+		char p[256], q[256];
+		rows(to_clip, p, sizeof p);
+		rows(to_prev, q, sizeof q);
+		logf("upscaler: frame matrices %s (view to clip %s, clip to previous clip %s): her motion vectors %s",
+			order > 0 ? "row vector times matrix" : order < 0 ? "matrix times column vector" : "of no order told", p, q,
+			m.known ? "can be made" : "are not made (the order or a value is not usable)");
+	}
+
 	/// The command list the game evaluates its upscaler on: is it one of ReShade's this add-on can draw her pass on
 	/// (kListGuid)? Logged at the first evaluation and whenever the answer changes. Returns ReShade's list, or null.
 	reshade::api::command_list *check_list(void *cmd)
@@ -385,17 +413,26 @@ namespace
 				const void *values, *frame, *viewport;
 				float x, y;
 				uint32_t index, vp;
-			} r{values, frame, viewport, 0.0f, 0.0f, 0, upscaler_rules::kAnyViewport};
+				float to_clip[4][4], to_prev[4][4], mvec[2];
+				uint8_t b[7];
+			} r{values, frame, viewport, 0.0f, 0.0f, 0, upscaler_rules::kAnyViewport, {}, {}, {}, {}};
 			if (guard::run("upscaler: slSetConstants", [&r] {
 					r.x = float_at(r.values, kSlJitter);
 					r.y = float_at(r.values, kSlJitter + 4);
+					const uint8_t *v = static_cast<const uint8_t *>(r.values);
+					std::memcpy(r.to_clip, v + kSlViewToClip, sizeof r.to_clip);
+					std::memcpy(r.to_prev, v + kSlClipToPrevClip, sizeof r.to_prev);
+					std::memcpy(r.mvec, v + kSlMvecScale, sizeof r.mvec);
+					std::memcpy(r.b, v + kSlDepthInverted, sizeof r.b);
 					r.index = frame_index(r.frame);
 					if (r.viewport != nullptr)
 						std::memcpy(&r.vp, static_cast<const uint8_t *>(r.viewport) + kSlBase, sizeof r.vp);
 				}))
 			{
+				const upscaler_rules::Motion motion = upscaler_rules::motion_from(r.to_clip, r.to_prev, r.mvec, r.b[1], r.b[6]);
+				log_matrices(r.to_clip, r.to_prev, motion);
 				std::lock_guard<std::mutex> hold(g_lock);
-				g_keep.constants(r.vp, r.index, r.x, r.y);
+				g_keep.constants(r.vp, r.index, r.x, r.y, motion);
 				char what[96];
 				std::snprintf(what, sizeof what, "(viewport %u, frame %u, jitter %.3f %.3f)", r.vp, r.index, r.x, r.y);
 				first_call(kSetConstants, what);
@@ -457,21 +494,25 @@ namespace
 				// her pass into the input colour, before the upscaler runs ([tone] Path=upscaler; pretone decides)
 				if (reshade::api::command_list *list = check_list(cmd))
 				{
-					upscaler_rules::Tag colour, depth;
+					upscaler_rules::Tag colour, depth, mv;
 					{
 						std::lock_guard<std::mutex> hold(g_lock);
 						colour = g_colour;
 						depth = g_depthTag;
+						mv = g_mvTag;
 					}
 					pretone::upscaler_seen();
-					// an image off the resource's corner is not drawn into (pretone draws at the corner), nor tested against
+					// an image off the resource's corner is not drawn into (pretone draws at the corner), nor tested against,
+					// nor written her motion into
 					if (colour.native != 0 && colour.ex == 0 && colour.ey == 0)
 					{
-						pretone::Tagged c, d;
-						c.native = colour.native, c.state = colour.state, c.w = colour.ew, c.h = colour.eh;
-						if (depth.native != 0 && depth.ex == 0 && depth.ey == 0)
-							d.native = depth.native, d.state = depth.state, d.w = depth.ew, d.h = depth.eh;
-						pretone::at_upscaler(list, c, d);
+						auto tagged = [](const upscaler_rules::Tag &t) {
+							pretone::Tagged x;
+							if (t.native != 0 && t.ex == 0 && t.ey == 0)
+								x.native = t.native, x.state = t.state, x.w = t.ew, x.h = t.eh;
+							return x;
+						};
+						pretone::at_upscaler(list, tagged(colour), tagged(depth), tagged(mv));
 					}
 				}
 			}
@@ -635,6 +676,12 @@ namespace upscaler
 			im.slot = nullptr;
 		}
 		g_installed = false;
+	}
+
+	upscaler_rules::Motion motion()
+	{
+		std::lock_guard<std::mutex> hold(g_lock);
+		return g_keep.motion();
 	}
 
 	Jitter at_present(Jitter *previous)

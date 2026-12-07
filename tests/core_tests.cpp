@@ -1885,6 +1885,106 @@ static void test_upscaler_jitter()
 	CHECK(!k.evaluated(0, 100) && k.evaluated(0, 101) && k.present().x == 101.0f);
 }
 
+/// Her motion vectors are made with the game's clip-to-previous-clip matrix (Streamline's sl::Constants): kept per frame
+/// with the jitter, its storage order told from the projection, turned into rows the effect dots with a clip point.
+static void test_upscaler_motion()
+{
+	using namespace upscaler_rules;
+	auto mul = [](const float a[4][4], const float b[4][4], float out[4][4]) {
+		for (int i = 0; i < 4; ++i)
+			for (int j = 0; j < 4; ++j)
+			{
+				out[i][j] = 0.0f;
+				for (int k = 0; k < 4; ++k)
+					out[i][j] += a[i][k] * b[k][j];
+			}
+	};
+	auto transpose = [](const float a[4][4], float out[4][4]) {
+		for (int i = 0; i < 4; ++i)
+			for (int j = 0; j < 4; ++j)
+				out[i][j] = a[j][i];
+	};
+	// a reversed-Z projection with no far plane, as a row vector times it (DirectXMath's order): clip = (a x, b y, n, z)
+	const float a = 1.2f, b = 2.1f, n = 0.2f;
+	const float proj[4][4] = {{a, 0, 0, 0}, {0, b, 0, 0}, {0, 0, 0, 1}, {0, 0, n, 0}};
+	const float unproj[4][4] = {{1 / a, 0, 0, 0}, {0, 1 / b, 0, 0}, {0, 0, 0, 1 / n}, {0, 0, 1, 0}};
+	// the camera moved by -d since the frame before (a point's view position then: now + d), and turned 0 (enough here)
+	const float d[3] = {0.5f, -0.25f, 1.5f};
+	const float move[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {d[0], d[1], d[2], 1}};
+	float tmp[4][4], to_prev[4][4];
+	mul(unproj, move, tmp);
+	mul(tmp, proj, to_prev); // v * unproj * move * proj
+	CHECK(matrix_order(proj) == 1);
+	float proj_t[4][4], to_prev_t[4][4];
+	transpose(proj, proj_t);
+	transpose(to_prev, to_prev_t);
+	CHECK(matrix_order(proj_t) == -1); // the same, stored for "the matrix times a column vector"
+	const float ortho[4][4] = {{a, 0, 0, 0}, {0, b, 0, 0}, {0, 0, 0.01f, 0}, {0, 0, 0.5f, 1}};
+	CHECK(matrix_order(ortho) == 0);
+	const float near_one[4][4] = {{a, 0, 0, 0}, {0, b, 0, 0}, {0, 0, 0, 1}, {0, 0, 1, 0}};
+	CHECK(matrix_order(near_one) == 0); // a near plane at exactly 1: either order - not guessed
+	// a point at view (1, -0.5, 4): its clip now, and the frame before's from its view position then
+	const float view[3] = {1.0f, -0.5f, 4.0f};
+	const float clip[4] = {a * view[0], b * view[1], n, view[2]};
+	const float then[4] = {a * (view[0] + d[0]), b * (view[1] + d[1]), n, view[2] + d[2]};
+	const float scale[2] = {1.0f, 1.0f};
+	for (int order = 0; order < 2; ++order)
+	{
+		const Motion m = order == 0 ? motion_from(proj, to_prev, scale, 1, 0) : motion_from(proj_t, to_prev_t, scale, 1, 0);
+		CHECK(m.known && m.camera_motion == 1 && m.jittered == 0);
+		float p[4];
+		for (int i = 0; i < 4; ++i)
+			p[i] = m.prev_clip[i][0] * clip[0] + m.prev_clip[i][1] * clip[1] + m.prev_clip[i][2] * clip[2] + m.prev_clip[i][3] * clip[3];
+		for (int i = 0; i < 2; ++i)
+			CHECK(std::fabs(p[i] / p[3] - then[i] / then[3]) < 1e-5f);
+		CHECK(std::fabs(p[2] / p[3] - then[2] / then[3]) < 1e-5f);
+	}
+	// not made: no order told, a NaN in the matrix, no vector scale
+	CHECK(!motion_from(ortho, to_prev, scale, 1, 0).known);
+	float bad[4][4];
+	std::memcpy(bad, to_prev, sizeof bad);
+	bad[3][1] = std::nanf("");
+	CHECK(!motion_from(proj, bad, scale, 1, 0).known);
+	const float none[2] = {0.0f, 1.0f};
+	CHECK(!motion_from(proj, to_prev, none, 1, 0).known);
+
+	// kept per frame with the jitter: the evaluated frame's, latched at the present
+	Keeper k;
+	const Motion m10 = motion_from(proj, to_prev, scale, 1, 0);
+	Motion m11 = m10;
+	m11.prev_clip[0][3] = 7.0f;
+	k.constants(0, 10, 0.1f, 0.1f, m10);
+	k.constants(0, 11, 0.2f, 0.2f, m11);
+	CHECK(!k.motion().known); // nothing presented yet
+	CHECK(k.evaluated(0, 11));
+	k.present();
+	CHECK(k.motion().known && k.motion().prev_clip[0][3] == 7.0f);
+	CHECK(k.evaluated(0, 10));
+	k.present();
+	CHECK(k.motion().known && k.motion().prev_clip[0][3] == m10.prev_clip[0][3]);
+	// FidelityFX / XeSS hand no matrices read here: none known with their jitter
+	k.evaluated_with(kFidelityFx, 0.3f, 0.3f);
+	k.present();
+	CHECK(!k.motion().known);
+	// gone with the jitter when no evaluation came for kStale presents
+	CHECK(k.evaluated(0, 11));
+	for (int i = 0; i < Keeper::kStale; ++i)
+		k.present();
+	CHECK(k.motion().known);
+	k.present();
+	CHECK(!k.motion().known);
+
+	// the effect's texture the add-on copies her vectors from is found by its size's name (ASTRA_SIZED: name##w##_##h)
+	std::ifstream fx_file(ASTRA_FX), layer_file(std::string(ASTRA_SRC) + "/layer.cpp");
+	std::stringstream fx, layer;
+	fx << fx_file.rdbuf();
+	layer << layer_file.rdbuf();
+	CHECK(std::regex_search(fx.str(), std::regex(R"(#define\s+ASTRA_SIZED_\(name,\s*w,\s*h\)\s+name\s*##\s*w\s*##\s*_\s*##\s*h)")));
+	CHECK(std::regex_search(fx.str(), std::regex(R"(#define\s+AstraMotionTex\s+ASTRA_SIZED\(AstraMotion_\))")));
+	CHECK(std::regex_search(fx.str(), std::regex(R"(texture\s+AstraMotionTex\s*\{\s*Width\s*=\s*BUFFER_WIDTH;\s*Height\s*=\s*BUFFER_HEIGHT;\s*Format\s*=\s*RG16F;)")));
+	CHECK(layer.str().find("\"AstraMotion_%u_%u\"") != std::string::npos);
+}
+
 /// layer.cpp commits the frame's values with every run (removing the commit drew her with stale values and stayed
 /// green): on_begin_effects packs and commits them; commit uploads the values only when they draw differently, and at
 /// Present on D3D12 from the staging ring - never through ReShade's update_texture_region, which waits for the GPU.
@@ -2020,6 +2120,25 @@ static void test_frame_meta()
 	jv.input = false;
 	frame_meta::pack(jv, t);
 	CHECK(at(frame_meta::kInput, 2) == 0.0f);
+	// her motion vectors: the frame's matrix rows, the vectors' scale and flags - made only into the upscaler's input
+	frame_meta::Values mv;
+	mv.input = true, mv.input_mv = true, mv.motion = true, mv.camera_motion = true;
+	mv.prev_clip[0][3] = 0.5f, mv.prev_clip[3][2] = -2.0f;
+	mv.mvec_scale[0] = 1.0f / 1707.0f, mv.mvec_scale[1] = 0.25f;
+	mv.her_moved[2] = -0.03f, mv.her_moved_known = true;
+	frame_meta::pack(mv, t);
+	CHECK(at(frame_meta::kInput, 3) == 1.0f);
+	CHECK(at(frame_meta::kPrevClip0, 3) == 0.5f && at(frame_meta::kPrevClip3, 2) == -2.0f && at(frame_meta::kPrevClip1, 1) == 1.0f);
+	CHECK(at(frame_meta::kMotion, 0) == 1.0f / 1707.0f && at(frame_meta::kMotion, 1) == 0.25f && at(frame_meta::kMotion, 2) == 1.0f &&
+		  at(frame_meta::kMotion, 3) == 1.0f);
+	CHECK(at(frame_meta::kHerMoved, 2) == -0.03f && at(frame_meta::kHerMoved, 3) == 1.0f);
+	mv.input = false; // at presentation, or before a tonemapper: no vectors of hers
+	frame_meta::pack(mv, t);
+	CHECK(at(frame_meta::kInput, 3) == 0.0f && at(frame_meta::kMotion, 2) == 0.0f && at(frame_meta::kMotion, 3) == 0.0f &&
+		  at(frame_meta::kHerMoved, 3) == 0.0f);
+	mv.input = true, mv.motion = false; // no matrix known: neither her vectors nor her step
+	frame_meta::pack(mv, t);
+	CHECK(at(frame_meta::kMotion, 2) == 0.0f && at(frame_meta::kHerMoved, 3) == 0.0f);
 
 	std::ifstream f(ASTRA_FX);
 	CHECK(f.good());
@@ -2035,7 +2154,9 @@ static void test_frame_meta()
 		{"Warp1", frame_meta::kWarp1}, {"Warp2", frame_meta::kWarp2}, {"WarpT", frame_meta::kWarpT}, {"WarpTan", frame_meta::kWarpTan},
 		{"SunCenter", frame_meta::kSunCenter}, {"SunRight", frame_meta::kSunRight}, {"SunUp", frame_meta::kSunUp}, {"SunDir", frame_meta::kSunDir},
 		{"SunParams", frame_meta::kSunParams}, {"DepthScale", frame_meta::kDepthScale}, {"Jitter", frame_meta::kJitter},
-		{"JitterPrev", frame_meta::kJitterPrev}, {"Input", frame_meta::kInput}};
+		{"JitterPrev", frame_meta::kJitterPrev}, {"Input", frame_meta::kInput}, {"PrevClip0", frame_meta::kPrevClip0},
+		{"PrevClip1", frame_meta::kPrevClip1}, {"PrevClip2", frame_meta::kPrevClip2}, {"PrevClip3", frame_meta::kPrevClip3},
+		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}};
 	for (const auto &x : texels)
 	{
 		std::smatch m;
@@ -2055,7 +2176,10 @@ static void test_frame_meta()
 		{"SunVCenter", "SunCenter", "xyz"}, {"SunVRight", "SunRight", "xyz"}, {"SunVUp", "SunUp", "xyz"}, {"SunVDir", "SunDir", "xyz"},
 		{"SunVParams", "SunParams", "xyz"}, {"AstraShadow", "SunCenter", "w"}, {"AstraDepthScaleAuto", "DepthScale", "xy"},
 		{"AstraJitter", "Jitter", "xy"}, {"AstraJitterApi", "Jitter", "z"}, {"AstraJitterPrev", "JitterPrev", "xy"}, {"AstraJitterPrevApi", "JitterPrev", "z"},
-		{"AstraInput", "Input", "x"}, {"AstraInputDepth", "Input", "y"}, {"AstraTonePair", "Input", "z"}};
+		{"AstraInput", "Input", "x"}, {"AstraInputDepth", "Input", "y"}, {"AstraTonePair", "Input", "z"}, {"AstraInputMv", "Input", "w"},
+		{"AstraPrevClip0", "PrevClip0", ""}, {"AstraPrevClip1", "PrevClip1", ""}, {"AstraPrevClip2", "PrevClip2", ""},
+		{"AstraPrevClip3", "PrevClip3", ""}, {"AstraMvecScale", "Motion", "xy"}, {"AstraMotionKnown", "Motion", "z"},
+		{"AstraCameraMotion", "Motion", "w"}, {"AstraHerMoved", "HerMoved", "xyz"}, {"AstraHerMovedKnown", "HerMoved", "w"}};
 	for (const auto &r : reads)
 	{
 		const std::string want = std::string(R"(#define )") + r.macro + R"(\s+\(?ASTRA_FRAME\(AstraFrame)" + r.texel + R"(\))" +
@@ -2251,6 +2375,7 @@ int main(int argc, char **argv)
 	test_tone_in_effect();
 	test_frame_meta();
 	test_upscaler_jitter();
+	test_upscaler_motion();
 	test_tag_book();
 	test_present_pace();
 	test_wait_gate();

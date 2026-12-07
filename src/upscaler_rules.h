@@ -8,7 +8,9 @@
 //     slEvaluateFeature evaluates that (viewport, frame) - several frames may be in flight, so the jitter is the one
 //     set for the frame evaluated, never simply the newest set.
 //   FidelityFX (FSR) and XeSS: the jitter arrives with the evaluation itself (ffxDispatch, xessD3D12Execute).
+// The frame's camera matrices beside the jitter (Motion): her motion vectors into the upscaler's (frame_meta kMotion).
 // Portable (no Windows): tests/core_tests.cpp drives it.
+#include <cmath>
 #include <cstdint>
 
 namespace upscaler_rules
@@ -36,6 +38,60 @@ namespace upscaler_rules
 
 	constexpr uint32_t kAnyViewport = 0xFFFFFFFFu;
 
+	/// What her motion vectors into the game's upscaler need of the frame's constants (Streamline's sl::Constants;
+	/// FidelityFX and XeSS hand theirs in forms not read yet): the game's matrix from this frame's clip space - its
+	/// depth buffer's values for z - to the frame before's, as four ROWS r with prev[i] = dot(r[i], clip) however the game
+	/// stored it (as_rows); the scale that takes its stored vectors to uv (mvecScale); sl::Boolean flags (0 no, 1 yes,
+	/// 2 not given). known: the matrix's order could be told (matrix_order) - otherwise her vectors are not written.
+	struct Motion
+	{
+		float prev_clip[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+		float mvec_scale[2] = {0.0f, 0.0f};
+		uint8_t camera_motion = 2, jittered = 2;
+		bool known = false;
+	};
+
+	/// How a game means an sl::float4x4 (four float4 in memory), told from its view-to-clip projection, whose w is the
+	/// view depth: +1 a row vector times the matrix (DirectXMath's v * M: that 1 sits at [2][3]), -1 the matrix times a
+	/// column vector (at [3][2]), 0 neither or both (orthographic, a near plane at exactly 1, not a projection at all).
+	inline int matrix_order(const float view_to_clip[4][4])
+	{
+		auto one = [](float v) { return std::fabs(std::fabs(v) - 1.0f) < 1e-4f; };
+		if (!(std::fabs(view_to_clip[3][3]) < 1e-4f))
+			return 0; // w = 1 always: orthographic
+		const bool row = one(view_to_clip[2][3]), column = one(view_to_clip[3][2]);
+		return row == column ? 0 : row ? 1 : -1;
+	}
+
+	/// m (the game's, in memory order) as rows of "the matrix times a column vector", by matrix_order's `order` (+1, -1).
+	inline void as_rows(const float m[4][4], int order, float out[4][4])
+	{
+		for (int i = 0; i < 4; ++i)
+			for (int j = 0; j < 4; ++j)
+				out[i][j] = order > 0 ? m[j][i] : m[i][j];
+	}
+
+	/// A Motion from the game's sl::Constants fields; known when the order is told and nothing is NaN or infinite.
+	inline Motion motion_from(const float view_to_clip[4][4], const float clip_to_prev[4][4], const float mvec_scale[2], uint8_t camera_motion,
+		uint8_t jittered)
+	{
+		Motion m;
+		const int order = matrix_order(view_to_clip);
+		bool finite = std::isfinite(mvec_scale[0]) && std::isfinite(mvec_scale[1]) && mvec_scale[0] != 0.0f && mvec_scale[1] != 0.0f;
+		for (int i = 0; i < 4; ++i)
+			for (int j = 0; j < 4; ++j)
+				finite = finite && std::isfinite(clip_to_prev[i][j]);
+		if (order == 0 || !finite)
+			return m;
+		as_rows(clip_to_prev, order, m.prev_clip);
+		m.mvec_scale[0] = mvec_scale[0];
+		m.mvec_scale[1] = mvec_scale[1];
+		m.camera_motion = camera_motion;
+		m.jittered = jittered;
+		m.known = true;
+		return m;
+	}
+
 	/// Not thread-safe: the hooks and the present each call it under one lock (upscaler.cpp).
 	class Keeper
 	{
@@ -45,8 +101,8 @@ namespace upscaler_rules
 		/// a menu draws without it): the effect then tests her as with no upscaler at all.
 		static constexpr int kStale = 3;
 
-		/// Streamline: the constants of (viewport, frame).
-		void constants(uint32_t viewport, uint32_t frame, float x, float y)
+		/// Streamline: the constants of (viewport, frame) - the jitter, and the matrices her motion vectors need.
+		void constants(uint32_t viewport, uint32_t frame, float x, float y, const Motion &motion = Motion())
 		{
 			Slot *s = find(viewport, frame);
 			if (s == nullptr)
@@ -54,7 +110,7 @@ namespace upscaler_rules
 				s = &m_slots[m_next];
 				m_next = (m_next + 1) % kSlots;
 			}
-			*s = Slot{true, viewport, frame, x, y};
+			*s = Slot{true, viewport, frame, x, y, motion};
 		}
 
 		/// Streamline: (viewport, frame) evaluated - its constants' jitter is the frame's. kAnyViewport: the inputs named
@@ -64,14 +120,14 @@ namespace upscaler_rules
 			const Slot *s = find(viewport, frame);
 			if (s == nullptr)
 				return false;
-			take(Jitter{s->x, s->y, kStreamline});
+			take(Jitter{s->x, s->y, kStreamline}, s->motion);
 			return true;
 		}
 
-		/// FidelityFX, XeSS: an evaluation carrying its own jitter.
+		/// FidelityFX, XeSS: an evaluation carrying its own jitter (no matrices read: her motion vectors are not written).
 		void evaluated_with(int api, float x, float y)
 		{
-			take(Jitter{x, y, api});
+			take(Jitter{x, y, api}, Motion());
 		}
 
 		/// Once per present: the jitter of the newest evaluation, or none when no evaluation came for kStale presents.
@@ -85,7 +141,15 @@ namespace upscaler_rules
 			if (previous != nullptr)
 				*previous = m_lastPresented;
 			m_lastPresented = live ? m_newest : Jitter{};
+			m_motionPresented = live ? m_newestMotion : Motion();
 			return m_lastPresented;
+		}
+
+		/// The matrices of the evaluation the last present() returned the jitter of (not known: none lately, or not
+		/// Streamline's).
+		const Motion &motion() const
+		{
+			return m_motionPresented;
 		}
 
 	private:
@@ -94,6 +158,7 @@ namespace upscaler_rules
 			bool used = false;
 			uint32_t viewport = 0, frame = 0;
 			float x = 0.0f, y = 0.0f;
+			Motion motion;
 		};
 
 		Slot *find(uint32_t viewport, uint32_t frame)
@@ -108,15 +173,17 @@ namespace upscaler_rules
 			return nullptr;
 		}
 
-		void take(const Jitter &j)
+		void take(const Jitter &j, const Motion &m)
 		{
 			m_newest = j;
+			m_newestMotion = m;
 			m_sinceEval = 0;
 		}
 
 		Slot m_slots[kSlots] = {};
 		int m_next = 0;
 		Jitter m_newest, m_lastPresented;
+		Motion m_newestMotion, m_motionPresented;
 		int m_sinceEval = kStale;
 	};
 

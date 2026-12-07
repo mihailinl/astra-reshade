@@ -27,6 +27,9 @@ namespace upscaler
 	/// Once per run of the effects (each present): the jitter of the newest frame the upscaler evaluated (api kNone:
 	/// none lately); `previous`, the one returned at the run before.
 	upscaler_rules::Jitter at_present(upscaler_rules::Jitter *previous = nullptr);
+	/// The frame matrices of the evaluation the last at_present() took the jitter of (Motion::known false: none, or not
+	/// Streamline's): what her motion vectors into the upscaler are made with.
+	upscaler_rules::Motion motion();
 	/// Log the next events again, as after install (livetune's `retrace`: the first ones are a menu's).
 	void retrace();
 	/// One line for the overlay.

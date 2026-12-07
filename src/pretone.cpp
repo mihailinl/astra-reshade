@@ -1042,10 +1042,10 @@ namespace pretone
 
 		/// The tonemapper is about to draw: her pass into its input (a copy of it, copied back).
 		/// Her pass into `scene` (in `scene_state`), its image vp_w x vp_h at its corner: before the game's tonemapper (its
-		/// draw found in the command stream) or before its upscaler (at_upscaler: `depth`, the depth the game hands it) -
-		/// the same copy, effects, copy back.
+		/// draw found in the command stream) or before its upscaler (at_upscaler: `depth`, the depth the game hands it, and
+		/// `mv`, its motion vectors, hers written into them) - the same copy, effects, copy back.
 		void draw_before(command_list *cmd, ListState &s, const passfind::Tex &scene, uint32_t scene_state, uint32_t image_w, uint32_t image_h,
-			const Tagged *depth = nullptr)
+			const Tagged *depth = nullptr, const Tagged *mv = nullptr)
 		{
 			const bool upscaler = !at_tonemapper();
 			++g_found;
@@ -1163,13 +1163,18 @@ namespace pretone
 			// in The Witcher 3, which alternates two, the frame before's)
 			if (upscaler && depth != nullptr)
 				layer::copy_input_depth(runtime, cmd, depth->native, depth->state, depth->w, depth->h);
+			if (upscaler && mv != nullptr)
+				layer::copy_input_mv(runtime, cmd, mv->native, mv->state, mv->w, mv->h);
 			layer::set_hdr_pass(true, frame, vp_w, vp_h, upscaler);
 			runtime->render_effects(cmd, g_copyRtv, g_copyRtv);
-			layer::set_hdr_pass(false, frame);
 			// her technique drew - not: the effects compile for this target or reload. ReShade has marked this frame's
 			// effects drawn either way, so nothing is drawn at Present this frame: one lost frame, then the Present
 			// path is held a while (pretone_rules::Fallback)
 			const bool ran = layer::her_runs() != runs;
+			// her motion into the game's motion vectors, before its upscaler reads them
+			if (upscaler && ran)
+				layer::write_input_mv(runtime, cmd, vp_w, vp_h);
+			layer::set_hdr_pass(false, frame);
 			if (api == device_api::d3d12)
 			{
 				const resource r[2] = {g_copy, game};
@@ -1457,7 +1462,7 @@ namespace pretone
 		g_upscalerSeen.store(true);
 	}
 
-	void at_upscaler(command_list *cmd, const Tagged &colour, const Tagged &depth)
+	void at_upscaler(command_list *cmd, const Tagged &colour, const Tagged &depth, const Tagged &mv)
 	{
 		if (!on() || at_tonemapper() || cmd == nullptr || colour.native == 0)
 			return;
@@ -1467,7 +1472,7 @@ namespace pretone
 		const passfind::Tex scene = describe(cmd->get_device(), resource{colour.native});
 		if (scene.id == 0)
 			return; // not a plain 2D texture
-		draw_before(cmd, *s, scene, colour.state, colour.w != 0 ? colour.w : scene.w, colour.h != 0 ? colour.h : scene.h, &depth);
+		draw_before(cmd, *s, scene, colour.state, colour.w != 0 ? colour.w : scene.w, colour.h != 0 ? colour.h : scene.h, &depth, &mv);
 	}
 
 	void present_begins()

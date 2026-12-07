@@ -36,6 +36,13 @@ namespace layer
 	/// false (nothing copied - none tagged, its state unknown, not Direct3D 12): the effect tests her against ReShade's
 	/// depth add-on's pick. Cleared at set_hdr_pass(false).
 	bool copy_input_depth(reshade::api::effect_runtime *runtime, reshade::api::command_list *cmd, uint64_t depth, uint32_t state, uint32_t w, uint32_t h);
+	/// The same for the motion vectors the game hands its upscaler (ASTRAINPUTMV): the effect keeps them where she is not
+	/// and writes hers where she is (AstraMotion_<w>_<h>), and write_input_mv copies that back into the game's.
+	bool copy_input_mv(reshade::api::effect_runtime *runtime, reshade::api::command_list *cmd, uint64_t mv, uint32_t state, uint32_t w, uint32_t h);
+	/// After her pass into the upscaler's input ran (its effects' size vp_w x vp_h): the motion vectors it made copied into
+	/// the game's, through `cmd`, before the upscaler reads them - when copy_input_mv copied them for this pass, the frame's
+	/// matrices were known and the effect's HerMotion is on. False: the game's are left as they are.
+	bool write_input_mv(reshade::api::effect_runtime *runtime, reshade::api::command_list *cmd, uint32_t vp_w, uint32_t vp_h);
 	/// At every Present (after pretone::present_begins: no pass of hers is recorded meanwhile), before ReShade's own work
 	/// there: when a pass into the upscaler's input ran this frame, the picture the game presents is copied (ASTRASHOWN)
 	/// through the queue's immediate command list - the next such pass pairs it with the scene colour this one sampled,

@@ -47,7 +47,19 @@ namespace frame_meta
 	// one to test her against; 0: ReShade's depth add-on's pick.
 	// z = 1: ASTRASHOWN holds the picture the game presented of the scene colour the pass before this one sampled
 	// (layer::shown_at_present): this pass may add that pair to the game's measured tone curve.
+	// w = 1: the motion vectors the upscaler takes were copied for this pass (ASTRAINPUTMV, layer::copy_input_mv).
 	constexpr int kInput = 17;
+	// her motion vectors into the upscaler's (Streamline's frame constants, upscaler_rules::Motion): the game's matrix from
+	// this frame's clip space (its depth values for z) to the frame before's, as rows (prev = dot(row, clip)); then
+	// kMotion: the scale from its stored vectors to uv (x, y), 1 = the matrix is known for this pass (z), 1 = the game's
+	// vectors include its camera's motion (w); kHerMoved: how far she moved since the pass before, in the game camera's
+	// space (xyz; metres), 1 = known (w) - she is taken as standing still in the world otherwise
+	constexpr int kPrevClip0 = 18;
+	constexpr int kPrevClip1 = 19;
+	constexpr int kPrevClip2 = 20;
+	constexpr int kPrevClip3 = 21;
+	constexpr int kMotion = 22;
+	constexpr int kHerMoved = 23;
 
 	struct Values
 	{
@@ -69,6 +81,12 @@ namespace frame_meta
 		bool input = false;       // into the upscaler's input (hdr only)
 		bool input_depth = false; // ... with the depth it takes copied (input only)
 		bool tone_pair = false;   // ... with the picture shown of the pass before's scene (input only)
+		bool input_mv = false;    // ... with the motion vectors it takes copied (input only)
+		float prev_clip[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+		float mvec_scale[2] = {0, 0};
+		bool motion = false, camera_motion = false; // the matrix is known (input only); the game's vectors include its camera's motion
+		float her_moved[3] = {0, 0, 0};
+		bool her_moved_known = false;
 	};
 
 	inline void put(float *out, int texel, float x, float y, float z, float w)
@@ -111,6 +129,12 @@ namespace frame_meta
 		put(out, kDepthScale, v.depth_scale[0], v.depth_scale[1], 0.0f, 0.0f);
 		put(out, kJitter, v.jitter[0], v.jitter[1], float(v.jitter_api), 0.0f);
 		put(out, kJitterPrev, v.jitter_prev[0], v.jitter_prev[1], float(v.jitter_prev_api), 0.0f);
-		put(out, kInput, v.input ? 1.0f : 0.0f, v.input && v.input_depth ? 1.0f : 0.0f, v.input && v.tone_pair ? 1.0f : 0.0f, 0.0f);
+		put(out, kInput, v.input ? 1.0f : 0.0f, v.input && v.input_depth ? 1.0f : 0.0f, v.input && v.tone_pair ? 1.0f : 0.0f,
+			v.input && v.input_mv ? 1.0f : 0.0f);
+		const bool motion = v.input && v.motion;
+		for (int r = 0; r < 4; ++r)
+			put(out, kPrevClip0 + r, v.prev_clip[r][0], v.prev_clip[r][1], v.prev_clip[r][2], v.prev_clip[r][3]);
+		put(out, kMotion, v.mvec_scale[0], v.mvec_scale[1], motion ? 1.0f : 0.0f, motion && v.camera_motion ? 1.0f : 0.0f);
+		put(out, kHerMoved, v.her_moved[0], v.her_moved[1], v.her_moved[2], motion && v.her_moved_known ? 1.0f : 0.0f);
 	}
 }

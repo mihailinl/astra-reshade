@@ -538,6 +538,15 @@ namespace enginelink
 		return true;
 	}
 
+	bool shown_feet(double out[3])
+	{
+		std::lock_guard<std::mutex> lock(g_historyLock);
+		if (!g_shownFeetSet)
+			return false;
+		std::copy(g_shownFeet, g_shownFeet + 3, out);
+		return true;
+	}
+
 	Stats stats()
 	{
 		Stats s = g_stats;

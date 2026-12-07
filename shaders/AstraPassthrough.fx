@@ -9,6 +9,9 @@
 // right before it (linear, pre-exposed): her picture is mapped into the scene's light there (the tone functions
 // below), and the game's tone curve, grade, bloom and UI then apply to her as to its world. No texture here has mipmaps: ReShade makes them with a compute
 // pass, and between a game's own draws that would clobber the game's compute state.
+// Into a game's upscaler's input (DLSS, before its antialiasing) she also writes her own motion into the game's motion
+// vectors where she covers its sample (PS_Motion): the upscaler then carries her history along with her, not with the
+// ground behind her.
 // Derived from the Death Stranding add-on's AstraPassthrough.fx (same author).
 #include "ReShade.fxh"
 // A game integration's hooks into this compositor, as data (its own AstraGame.fxh, shipped beside this file in place
@@ -42,6 +45,7 @@
 #define AstraMaskNowTex ASTRA_SIZED(AstraMaskNow_)
 #define AstraMaskTex ASTRA_SIZED(AstraMask_)
 #define AstraMaskPrevTex ASTRA_SIZED(AstraMaskPrev_)
+#define AstraMotionTex ASTRA_SIZED(AstraMotion_) // the add-on copies it into the game's motion vectors by this name
 
 texture AstraWorldTex : ASTRAWORLD;
 texture AstraDepthTex : ASTRADEPTH;
@@ -118,10 +122,30 @@ static const int AstraFrameDepthScale = 14;
 static const int AstraFrameJitter = 15;
 static const int AstraFrameJitterPrev = 16;
 static const int AstraFrameInput = 17;
+static const int AstraFramePrevClip0 = 18;
+static const int AstraFramePrevClip1 = 19;
+static const int AstraFramePrevClip2 = 20;
+static const int AstraFramePrevClip3 = 21;
+static const int AstraFrameMotion = 22;
+static const int AstraFrameHerMoved = 23;
 #define ASTRA_FRAME(i) tex2Dfetch(sAstraFrame, int2(i, 0))
 // drawn into the game's upscaler's input (before its antialiasing): each pixel is ONE sample of the frame, at its centre
 // moved by the upscaler's jitter, and the upscaler averages the samples over frames
 #define AstraInput (ASTRA_FRAME(AstraFrameInput).x > 0.5)
+// ... the motion vectors the upscaler takes were copied for this pass (ASTRAINPUTMV)
+#define AstraInputMv (ASTRA_FRAME(AstraFrameInput).w > 0.5)
+// ... the game's matrix from this frame's clip space (its depth values for z) to the frame before's, as rows
+#define AstraPrevClip0 ASTRA_FRAME(AstraFramePrevClip0)
+#define AstraPrevClip1 ASTRA_FRAME(AstraFramePrevClip1)
+#define AstraPrevClip2 ASTRA_FRAME(AstraFramePrevClip2)
+#define AstraPrevClip3 ASTRA_FRAME(AstraFramePrevClip3)
+// ... known for this pass; the scale from the game's stored vectors to uv; they include its camera's motion
+#define AstraMotionKnown (ASTRA_FRAME(AstraFrameMotion).z > 0.5)
+#define AstraMvecScale ASTRA_FRAME(AstraFrameMotion).xy
+#define AstraCameraMotion (ASTRA_FRAME(AstraFrameMotion).w > 0.5)
+// ... how far she moved since the pass before (the game camera's space, metres), and whether that is known
+#define AstraHerMoved ASTRA_FRAME(AstraFrameHerMoved).xyz
+#define AstraHerMovedKnown (ASTRA_FRAME(AstraFrameHerMoved).w > 0.5)
 // she is drawn this frame
 #define AstraActive (ASTRA_FRAME(AstraFramePlanes).w > 0.5)
 // drawn into the game's HDR scene colour, before its tonemapper (else onto the presented picture)
@@ -213,8 +237,15 @@ uniform float2 JitterSign < ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_st
 uniform int JitterFrame < ui_type = "combo"; ui_items = "This present's\0The present before's\0"; ui_label = "Upscaler jitter of";
 	ui_tooltip = "Which jitter belongs to the depth presented: a game whose render thread evaluates its next frame before presenting\n"
 				 "this one needs the one before."; > = 0;
+uniform bool HerMotion < ui_label = "Her motion for the game's upscaler";
+	ui_tooltip = "Before the game's upscaler (DLSS): where she covers the game's sample, its motion vectors are replaced by her own -\n"
+				 "how her surface moved on the screen since the frame before - so the upscaler carries her history along with her,\n"
+				 "not with the ground behind her. Off: the game's own are left there."; > = true;
+uniform float2 MotionSign < ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 2.0; ui_label = "Motion vectors' direction (x, y)";
+	ui_tooltip = "From this frame's pixel to the frame before's, times this, as the game's upscaler takes them. Check it with the debug\n"
+				 "view \"Motion vectors: the game's against its depth\": with the right one the still world shows no red while the camera turns."; > = float2(1.0, 1.0);
 uniform int DebugView < ui_type = "combo";
-	ui_items = "Composite\0Her depth (1 m bands)\0Game depth (1 m bands)\0Game depth, jitter undone by JitterSign (25 cm bands)\0How much of her shows (steadied)\0Game depth moved since the frame before (texels)\0The game's tone curve as measured (before its upscaler)\0"; > = 0;
+	ui_items = "Composite\0Her depth (1 m bands)\0Game depth (1 m bands)\0Game depth, jitter undone by JitterSign (25 cm bands)\0How much of her shows (steadied)\0Game depth moved since the frame before (texels)\0The game's tone curve as measured (before its upscaler)\0Motion vectors as handed to the upscaler (hers where she is)\0Motion vectors: the game's against its depth (red: a pixel apart)\0"; > = 0;
 
 float src_linear(float d, float3 planes)
 {
@@ -1104,6 +1135,63 @@ float2 PS_MaskKeep(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	return tex2Dfetch(sAstraMask, int2(pos.xy)).xy;
 }
 
+// ---- her motion vectors into the game's upscaler's ----------------------------------------------------------------
+// The upscaler (DLSS) builds each pixel from the frames before, fetched where the game's motion vectors say this pixel's
+// surface was a frame ago. Where she is drawn into its input, the game's say where the ground BEHIND her was: walking
+// beside the player while the camera follows, her history was taken from the ground she had passed - smeared and
+// ghosted. Here, where she covers the sample, her own: her surface point at this pixel in the game's camera, put back by
+// how far she moved since the frame before (AstraHerMoved), through the game's own matrix to the frame before's clip
+// space (Streamline's clipToPrevClip, the one its vectors of the still world are made with). The add-on copies the
+// game's vectors in (AstraInputMv) and this texture back into the game's (layer.cpp write_input_mv). Her limbs' own
+// motion within her picture is not in it yet: her body moves as one.
+texture AstraInputMvTex : ASTRAINPUTMV;
+sampler sAstraInputMv { Texture = AstraInputMvTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
+texture AstraMotionTex { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RG16F; };
+sampler sAstraMotion { Texture = AstraMotionTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
+
+/// The game's depth as stored (reversed Z) of a point `z` metres along its view axis: host_linear's inverse.
+float host_raw(float z)
+{
+	const float n = max(HostPlanes.x, 1e-3), f = max(HostPlanes.y, n + 1.0);
+	return n * (f - z) / (max(z, 1e-3) * (f - n));
+}
+
+/// A point of this frame's clip space (ndc, the game's depth value) where it was in the frame before, as the game's
+/// upscaler takes motion: from this pixel's uv (x right, y down) to there, MotionSign applied.
+float2 motion_of(float2 ndc, float raw, float2 uv)
+{
+	const float4 c = float4(ndc, raw, 1.0);
+	const float4 p = float4(dot(AstraPrevClip0, c), dot(AstraPrevClip1, c), dot(AstraPrevClip2, c), dot(AstraPrevClip3, c));
+	const float2 n = p.xy / (abs(p.w) > 1e-6 ? p.w : 1e-6);
+	return (float2(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5) - uv) * MotionSign;
+}
+
+/// This pixel's centre in ndc (y up).
+float2 pixel_ndc(float2 uv)
+{
+	return float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+}
+
+/// The game's vectors here, or hers where she covers its sample (in the game's stored units).
+float2 PS_Motion(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+	const int2 c = int2(pos.xy);
+	const float2 game = AstraInputMv ? tex2Dfetch(sAstraInputMv, c).xy : 0.0;
+	if (!AstraInput || !AstraInputMv || !AstraMotionKnown || !AstraActive || !HerMotion || any(AstraMvecScale == 0.0))
+		return game;
+	const float4 at = tex2Dfetch(sAstraHerAt, c); // her picture's uv, her depth in the game's camera, her coverage
+	const float shown = tex2Dfetch(sAstraMask, c).x; // kNotHer where she isn't
+	if (at.w * saturate(shown) < 0.5)
+		return game; // the game's sample is more of its own than of her: its vector stays
+	// her surface point at this pixel's centre (the game's camera: x right, y up, -z ahead) and where it was a frame ago
+	const float2 k = float2(AstraWarpTan.x * BUFFER_WIDTH * BUFFER_RCP_HEIGHT, AstraWarpTan.x);
+	float3 q = float3(pixel_ndc(uv) * k, -1.0) * at.z;
+	if (AstraHerMovedKnown)
+		q -= AstraHerMoved;
+	const float z = max(-q.z, 0.05);
+	return motion_of(q.xy / (z * k), host_raw(z), uv) / AstraMvecScale;
+}
+
 // ---- the game's tone curve measured: the passes (the declarations and the tables' use are with the tone functions) ----
 
 /// A cell's centre in the picture's uv: the grid keeps off the picture's edges, where a game's UI and vignette sit.
@@ -1352,6 +1440,25 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 		const float3 c = lap > 0.1 * (abs(g.x) + abs(g.y)) ? float3(0.0, 0.0, 0.5) : across ? float3(moved, 0.0, 1.0) : float3(0.0, moved, 0.0);
 		return float4(AstraHdr ? display_to_scene(c) : c, host4.a);
 	}
+	if (DebugView == 7 && AstraInput) // the motion vectors as handed to the upscaler: red right, green down (16 px a frame:
+	{                                 // full), grey where nothing moves
+		const float2 mv = tex2Dfetch(sAstraMotion, int2(pos.xy)).xy * AstraMvecScale * float2(BUFFER_WIDTH, BUFFER_HEIGHT);
+		return float4(display_to_scene(saturate(float3(0.5 + mv / 32.0, 0.5))), host4.a);
+	}
+	if (DebugView == 8 && AstraInput && AstraInputMv && AstraMotionKnown) // the game's vectors against the ones its depth
+	{                                                                     // gives through the frame's matrix: red where they
+		// are a pixel apart (the world that moves of itself - a person, a leaf in the wind - is red by right), green how far
+		// the game's move (16 px a frame: full) where they agree. The still world all green while the camera turns and
+		// walks: the matrix, its order and MotionSign are right
+		int2 t, last;
+		game_sample(uv, t, last);
+		const float2 ours = motion_of(pixel_ndc(uv), game_raw(t, last), uv);
+		const float2 px = float2(BUFFER_WIDTH, BUFFER_HEIGHT);
+		const float2 game = tex2Dfetch(sAstraInputMv, int2(pos.xy)).xy * AstraMvecScale;
+		const float apart = length((ours - game) * px);
+		const float3 c = apart >= 1.0 ? float3(saturate(apart / 4.0), 0.0, 0.0) : float3(0.0, 0.15 + 0.85 * saturate(length(game * px) / 16.0), 0.0);
+		return float4(display_to_scene(c), host4.a);
+	}
 	if (DebugView == 6 && AstraInput) // the measured tone curve, bottom left: x the scene value (log2, 2^-12 to 2^4), y what
 	{                                 // the game shows (sRGB); lines the forward table per channel, dots its bins; the bar
 		                              // above green when the tables are in use. Drawn through the inverse: as shown, if right
@@ -1504,6 +1611,12 @@ technique AstraPassthrough < enabled = true; ui_tooltip = "Astra, drawn by her e
 		VertexShader = PostProcessVS;
 		PixelShader = PS_MaskKeep;
 		RenderTarget = AstraMaskPrevTex;
+	}
+	pass Motion // her motion vectors (into the upscaler's input; the add-on copies them into the game's)
+	{
+		VertexShader = PostProcessVS;
+		PixelShader = PS_Motion;
+		RenderTarget = AstraMotionTex;
 	}
 	pass Astra
 	{
