@@ -291,7 +291,12 @@ namespace enginelink
 		provider::State &ps = provider::state();
 		// a provider that reads the game's camera at presentation does it now: its camera is this frame's
 		const uint64_t cams_before = ps.cameras.count();
+		LARGE_INTEGER cb0, cb1, cbf;
+		QueryPerformanceCounter(&cb0);
 		const bool called = provider::run_present_callback();
+		QueryPerformanceCounter(&cb1);
+		QueryPerformanceFrequency(&cbf);
+		g_stats.callback_ms = double(cb1.QuadPart - cb0.QuadPart) * 1000.0 / double(cbf.QuadPart);
 		const bool presented_now = called && ps.cameras.count() > cams_before;
 		g_stats.present_callback = called;
 		receive();

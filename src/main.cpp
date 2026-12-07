@@ -47,6 +47,9 @@ namespace
 	FILE *g_log = nullptr;
 	uint64_t g_frame = 0;
 	present_pace::Window g_presentPace; // how evenly the game presents, logged every 10 s (present_pace.h)
+	double g_presentMsSum = 0.0, g_presentMsWorst = 0.0; // this add-on's own time in Present, for the same line
+	unsigned g_presentN = 0;
+	double g_beginsMs = 0.0, g_linkMs = 0.0, g_callbackMs = 0.0, g_presentedMs = 0.0; // its parts (sums)
 	config::Settings g_settings;
 	uint32_t g_bbWidth = 0, g_bbHeight = 0;
 	bool g_started = false;
@@ -162,18 +165,32 @@ namespace
 	/// reshade_present event - her picture would land one frame behind the world: a ghost on every fast turn.)
 	void on_present(command_queue *, swapchain *swap, const rect *, const rect *, uint32_t, const rect *)
 	{
+		LARGE_INTEGER began, hz, mark;
+		QueryPerformanceCounter(&began);
+		QueryPerformanceFrequency(&hz);
+		const auto since = [&](LARGE_INTEGER &from) {
+			LARGE_INTEGER t;
+			QueryPerformanceCounter(&t);
+			const double ms = double(t.QuadPart - from.QuadPart) * 1000.0 / double(hz.QuadPart);
+			from = t;
+			return ms;
+		};
+		mark = began;
 		pretone::present_begins(); // first: no pass of hers on a recording thread from here to ReShade's Present work's end
+		g_beginsMs += since(mark);
 		++g_frame;
 		{
-			LARGE_INTEGER now, hz;
-			QueryPerformanceCounter(&now);
-			QueryPerformanceFrequency(&hz);
 			present_pace::Report r;
-			if (g_presentPace.present(double(now.QuadPart) / double(hz.QuadPart), r))
+			if (g_presentPace.present(double(began.QuadPart) / double(hz.QuadPart), r))
 			{
 				char line[200];
 				present_pace::format(r, line, sizeof line);
-				logf("%s", line);
+				const double n = g_presentN ? double(g_presentN) : 1.0;
+				logf("%s; this add-on at Present %.2f ms mean, %.1f worst (waiting on her passes %.2f, the link %.2f - of it the "
+					 "provider's callback %.2f -, after %.2f)",
+					line, g_presentMsSum / n, g_presentMsWorst, g_beginsMs / n, g_linkMs / n, g_callbackMs / n, g_presentedMs / n);
+				g_presentMsSum = g_presentMsWorst = g_beginsMs = g_linkMs = g_callbackMs = g_presentedMs = 0.0;
+				g_presentN = 0;
 			}
 		}
 		if (!g_started)
@@ -202,7 +219,10 @@ namespace
 			std::lock_guard<std::mutex> lock(g_frameLock);
 			g_begunEarly = g_frameBegun;
 		}
+		since(mark);
 		begin_frame(); // nothing if it ran at this frame's tonemapper
+		g_linkMs += since(mark);
+		g_callbackMs += enginelink::stats().callback_ms;
 		{
 			std::lock_guard<std::mutex> lock(g_frameLock);
 			if (g_begunEarly && enginelink::stats().provider_fresh)
@@ -220,7 +240,15 @@ namespace
 			g_earlyFrames = g_camerasBetween = 0;
 			g_nextTimingLog = GetTickCount64() + 30000;
 		}
+		since(mark);
 		pretone::presented(swap, g_bbWidth, g_bbHeight);
+		g_presentedMs += since(mark);
+		LARGE_INTEGER ended;
+		QueryPerformanceCounter(&ended);
+		const double ms = double(ended.QuadPart - began.QuadPart) * 1000.0 / double(hz.QuadPart);
+		g_presentMsSum += ms;
+		g_presentMsWorst = ms > g_presentMsWorst ? ms : g_presentMsWorst;
+		++g_presentN;
 	}
 
 	/// The threads stop with the device they started for - here, not in DllMain: ReShade unloads its add-ons right

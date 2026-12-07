@@ -14,6 +14,7 @@
 #include "ring.h"
 #include "tone.h"
 #include "view.h"
+#include "wait_rules.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1722,6 +1723,65 @@ static void test_present_pace()
 	CHECK(w.present(t += 0.015, r) && r.worst_ms < 16.0 && r.over20 == 0);
 }
 
+static void test_wait_gate()
+{
+	using wait_rules::Gate;
+	Gate g;
+	// an engine that answers in time: every run waits
+	for (int i = 0; i < 100; ++i)
+	{
+		CHECK(g.wait());
+		g.waited(true, 0.5);
+	}
+	// misses below the run that stops it still wait; a hit in between starts the count over
+	for (int i = 0; i < Gate::kMisses - 1; ++i)
+		g.waited(false, 6.0);
+	g.waited(true, 0.5);
+	for (int i = 0; i < Gate::kMisses - 1; ++i)
+	{
+		CHECK(g.wait());
+		g.waited(false, 6.0);
+	}
+	CHECK(!g.skipping());
+	// kMisses in a row: runs stop waiting, all but one in kProbeEvery
+	g.waited(false, 6.0);
+	CHECK(g.skipping());
+	int waits = 0;
+	for (int i = 0; i < Gate::kProbeEvery * 3; ++i)
+		if (g.wait())
+		{
+			++waits;
+			g.waited(false, 6.0); // the probe came to nothing too
+		}
+	CHECK(waits == 3);
+	// one probe that arrives is luck, kResume in a row a faster engine: waiting again at every run
+	for (int i = 0; i < Gate::kResume; ++i)
+	{
+		CHECK(g.skipping());
+		while (!g.wait())
+		{
+		}
+		g.waited(true, 0.5);
+	}
+	CHECK(!g.skipping() && g.wait() && g.wait());
+	// a miss between the probes that arrive starts their count over
+	for (int i = 0; i < Gate::kMisses; ++i)
+		g.waited(false, 6.0);
+	for (int i = 0; i < Gate::kResume - 1; ++i)
+		g.waited(true, 0.5);
+	g.waited(false, 6.0);
+	g.waited(true, 0.5);
+	CHECK(g.skipping());
+	// a picture that came late is no reason to wait: it counts as one that did not come
+	Gate late;
+	for (int i = 0; i < Gate::kMisses; ++i)
+	{
+		CHECK(late.wait());
+		late.waited(true, Gate::kCheapMs + 1.0);
+	}
+	CHECK(late.skipping());
+}
+
 static void test_upscaler_jitter()
 {
 	using namespace upscaler_rules;
@@ -2108,6 +2168,7 @@ int main(int argc, char **argv)
 	test_frame_meta();
 	test_upscaler_jitter();
 	test_present_pace();
+	test_wait_gate();
 	test_her_edge();
 	test_config_rules();
 	if (argc > 1)

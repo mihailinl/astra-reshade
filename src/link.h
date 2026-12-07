@@ -47,6 +47,7 @@ namespace enginelink
 		bool provider_fresh, provider_visible;
 		bool present_callback; // the provider writes its camera from the present callback (no camera delay)
 		long long camera_age_ms;
+		double callback_ms; // how long the provider's present callback took this frame
 	};
 	Stats stats();
 	/// The engine's last message, for the overlay.

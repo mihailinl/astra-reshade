@@ -7,6 +7,7 @@
 #include "ring.h"
 #include "tone.h"
 #include "upscaler.h"
+#include "wait_rules.h"
 #include <windows.h>
 #include <algorithm>
 #include <atomic>
@@ -66,7 +67,29 @@ namespace layer
 		unsigned long long g_upStaged = 0, g_upImmediate = 0, g_metaSent = 0, g_metaSame = 0, g_statRuns = 0, g_statPictures = 0;
 		// why a run she is drawn in has no new picture: its camera's picture was waited for in vain (wait_ms), or no camera
 		// of its own was sent (the game presented without a new provider camera)
-		unsigned long long g_statWaitedOut = 0, g_statNoCamera = 0, g_statDrawn = 0;
+		unsigned long long g_statWaitedOut = 0, g_statNoCamera = 0, g_statDrawn = 0, g_statNotWaited = 0;
+		wait_rules::Gate g_waitGate; // whether to wait at all (wait_rules.h)
+		bool g_waitSkipSaid = false;
+		// where a run's time goes on the present thread, for the 30-s line (ms: sums and the worst): waiting for her
+		// picture, reading it out of the ring, uploading it, the whole run. With her out The Witcher 3 presented at
+		// 33-38 fps where it made 144 without her (2026-12-07): which of these holds the present?
+		struct RunTime
+		{
+			double sum = 0.0, worst = 0.0;
+			void add(double ms)
+			{
+				sum += ms;
+				worst = ms > worst ? ms : worst;
+			}
+		};
+		RunTime g_tWait, g_tFetch, g_tCommit, g_tRun;
+		double now_ms()
+		{
+			LARGE_INTEGER t, f;
+			QueryPerformanceCounter(&t);
+			QueryPerformanceFrequency(&f);
+			return double(t.QuadPart) * 1000.0 / double(f.QuadPart);
+		}
 		ULONGLONG g_nextStat = 0;
 		uint32_t g_texW = 0, g_texH = 0, g_sunN = 0;
 		std::vector<uint8_t> g_colourCopy, g_depthCopy, g_sunCopy;
@@ -502,11 +525,22 @@ namespace layer
 			if (now < g_nextStat)
 				return;
 			g_nextStat = now + 30000;
-			logf("layer: last 30 s: %llu runs, %llu with her (%llu new pictures; %llu waited for in vain, %llu without a camera of their own); "
-				 "planes uploaded %llu from the staging ring, %llu through ReShade's upload; the frame's values uploaded %llu times, unchanged %llu",
-				g_statRuns, g_statDrawn, g_statPictures, g_statWaitedOut, g_statNoCamera, g_upStaged, g_upImmediate, g_metaSent, g_metaSame);
+			logf("layer: last 30 s: %llu runs, %llu with her (%llu new pictures; %llu waited for in vain, %llu not waited for, %llu without a camera of "
+				 "their own); planes uploaded %llu from the staging ring, %llu through ReShade's upload; the frame's values uploaded %llu times, "
+				 "unchanged %llu",
+				g_statRuns, g_statDrawn, g_statPictures, g_statWaitedOut, g_statNotWaited, g_statNoCamera, g_upStaged, g_upImmediate, g_metaSent,
+				g_metaSame);
+			if (g_statRuns > 0)
+			{
+				const double n = double(g_statRuns), d = double(g_statDrawn > 0 ? g_statDrawn : 1);
+				logf("layer: per run, ms mean / worst: waited for her picture %.2f / %.1f, read it %.2f / %.1f (runs with her), "
+					 "uploaded %.2f / %.1f, the whole run %.2f / %.1f",
+					g_tWait.sum / d, g_tWait.worst, g_tFetch.sum / d, g_tFetch.worst, g_tCommit.sum / n, g_tCommit.worst, g_tRun.sum / n,
+					g_tRun.worst);
+			}
+			g_tWait = g_tFetch = g_tCommit = g_tRun = RunTime();
 			g_statRuns = g_statPictures = g_upStaged = g_upImmediate = g_metaSent = g_metaSame = 0;
-			g_statWaitedOut = g_statNoCamera = g_statDrawn = 0;
+			g_statWaitedOut = g_statNoCamera = g_statDrawn = g_statNotWaited = 0;
 		}
 
 		/// ASTRAFRAME, made once per device; false: it cannot be made (she is not drawn: the effect reads zeros).
@@ -537,18 +571,36 @@ namespace layer
 			g_statNoCamera += want == 0;
 			if (want == 0 || budget <= 0.0f || g_view == nullptr)
 				return;
+			if (g_waitGate.skipping() != g_waitSkipSaid)
+			{
+				g_waitSkipSaid = g_waitGate.skipping();
+				logf(g_waitSkipSaid ? "layer: her pictures come later than %.1f ms after the camera: not waited for (one run in %d tries)"
+									: "layer: her pictures come within %.1f ms again: waited for",
+					wait_rules::Gate::kCheapMs, wait_rules::Gate::kProbeEvery);
+			}
+			if (!g_waitGate.wait())
+			{
+				++g_statNotWaited;
+				return;
+			}
 			LARGE_INTEGER f, t0, t;
 			QueryPerformanceFrequency(&f);
 			QueryPerformanceCounter(&t0);
 			for (;;)
 			{
-				if (ring::latest_host_frame(g_view, g_header) >= want)
-					break;
+				const bool arrived = ring::latest_host_frame(g_view, g_header) >= want;
 				QueryPerformanceCounter(&t);
-				if (float(t.QuadPart - t0.QuadPart) * 1000.0f / float(f.QuadPart) > budget)
+				const double ms = double(t.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart);
+				if (arrived)
+				{
+					g_waitGate.waited(true, ms);
+					break;
+				}
+				if (ms > budget)
 				{
 					++g_waitTimeouts;
 					++g_statWaitedOut;
+					g_waitGate.waited(false, ms);
 					break;
 				}
 				YieldProcessor();
@@ -565,6 +617,7 @@ namespace layer
 
 		void on_begin_effects(effect_runtime *runtime, command_list *cmd, resource_view, resource_view)
 		{
+			const double run_began = now_ms();
 			++g_runs;
 			{
 				device *dev = runtime->get_device();
@@ -594,8 +647,12 @@ namespace layer
 			if (on)
 			{
 				++g_statDrawn;
+				const double t0 = now_ms();
 				wait_for_frame();
+				const double t1 = now_ms();
 				fetch(runtime, next);
+				g_tWait.add(t1 - t0);
+				g_tFetch.add(now_ms() - t1);
 			}
 			const ring::Frame &shown = next.ok ? next.frame : g_frame; // the picture this frame draws, once committed
 
@@ -691,7 +748,10 @@ namespace layer
 			}
 			float values[frame_meta::kTexels * 4];
 			frame_meta::pack(v, values);
+			const double t2 = now_ms();
 			commit(runtime, cmd, next, values);
+			g_tCommit.add(now_ms() - t2);
+			g_tRun.add(now_ms() - run_began);
 			log_uploads();
 		}
 

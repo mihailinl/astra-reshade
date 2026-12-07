@@ -206,10 +206,16 @@ bool safe_read(const void *src, void *dst, size_t n)
 	SIZE_T got = 0;
 	return ReadProcessMemory(GetCurrentProcess(), src, dst, n, &got) && got == n;
 }
+// A write is the exception: WriteProcessMemory on our own process took ~2.7 ms a call there, and a VirtualQuery before a
+// plain write still ~1-3 ms (both wait on the process's address-space lock, which the game's streaming takes all the
+// time); the five writes of a frame held every Present for 12-14 ms - the game ran at 38 fps with her out where it made
+// 144 without her (2026-12-07). So the frame writes plainly into the array whose marker it read through
+// ReadProcessMemory a moment before (read_block), and only while the array is live (the script ticking, no load or
+// scene: `hidden`): a page freed between that read and the write is a race of microseconds.
 bool safe_write(void *dst, const void *src, size_t n)
 {
-	SIZE_T put = 0;
-	return WriteProcessMemory(GetCurrentProcess(), dst, src, n, &put) && put == n;
+	std::memcpy(dst, src, n);
+	return true;
 }
 
 /// Does b still start with the marker? Compared through a copy that is XORed away at once (no marker left behind
