@@ -1,5 +1,6 @@
 #include "link.h"
 #include "camera_pace.h"
+#include "cue_rules.h"
 #include "hello_rules.h"
 #include "layer.h"
 #include "log.h"
@@ -48,6 +49,8 @@ namespace enginelink
 		int g_viewW = 1920, g_viewH = 1080;
 		unsigned long long g_camId = 0;
 		uint64_t g_sentIndex = ~uint64_t(0); // the provider camera last sent (one picture per game camera)
+		bool g_camSaid = false;              // this connection has sent a camera (her engine takes cues only after one)
+		cue_rules::Gate g_cues;              // the provider's cues: when they go, and the state she plays said again
 		ULONGLONG g_nextLight = 0;
 		int g_delay = camera_pace::kDefaultTargetAgeMs; // the MANUAL pin (ReShade.ini "CameraDelayMs"), used when auto is off
 		bool g_delayAuto = true;                       // measure camera_delay instead of asking the user to guess it (ReShade.ini "CameraDelayAuto")
@@ -375,6 +378,8 @@ namespace enginelink
 			g_answered = false;
 			g_capsLight = g_capsCues = false;
 			g_sentIndex = ~uint64_t(0);
+			g_camSaid = false;
+			g_cues.connected();
 			if (say_hello(g_asked.first(picture, now)))
 				g_helloUnanswered = true;
 			else
@@ -427,18 +432,6 @@ namespace enginelink
 		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
 			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, carried, scale, av.speed, av.airborne ? "true" : "false", extra);
 
-		// the provider's animation cues (only to an engine that takes them)
-		for (const provider::Cue &c : ps.take_cues())
-		{
-			if (!g_capsCues)
-				continue;
-			if (c.kind == "play")
-				sendf("{\"t\":\"play\",\"state\":\"%s\"}", c.name.c_str());
-			else if (c.kind == "trigger")
-				sendf("{\"t\":\"trigger\",\"name\":\"%s\"}", c.name.c_str());
-			else
-				sendf("{\"t\":\"resume\"}");
-		}
 
 		// the game's sun, a few times a second; and her shadow's strength on the game's ground
 		provider::Light light;
@@ -470,6 +463,7 @@ namespace enginelink
 				id, newest.pos[0] - g_origin[0], newest.pos[1] - g_origin[1], newest.pos[2] - g_origin[2], f[0], f[1], f[2], u[0], u[1], u[2], fov_y,
 				std::max(newest.near_m, 0.05f), kFar, g_viewW, g_viewH);
 			++g_stats.cams;
+			g_camSaid = true;
 			std::lock_guard<std::mutex> lock(g_historyLock);
 			History &h = g_history[id % kHistory];
 			h.id = id;
@@ -478,6 +472,24 @@ namespace enginelink
 			h.aspect = float(g_viewW) / float(g_viewH);
 			std::copy(av.pos, av.pos + 3, h.feet);
 			std::copy(g_origin, g_origin + 3, h.origin);
+		}
+
+		// the provider's animation cues, AFTER this connection's first camera and once her engine has answered
+		// (cue_rules.h: before that her engine drops them); the state she plays is said again on every connection
+		if (g_camSaid && g_answered)
+		{
+			if (!g_capsCues)
+				g_cues.follow(ps.take_cues());
+			else
+				for (const provider::Cue &c : g_cues.pass(ps.take_cues()))
+				{
+					if (c.kind == "play")
+						sendf("{\"t\":\"play\",\"state\":\"%s\"}", c.name.c_str());
+					else if (c.kind == "trigger")
+						sendf("{\"t\":\"trigger\",\"name\":\"%s\"}", c.name.c_str());
+					else
+						sendf("{\"t\":\"resume\"}");
+				}
 		}
 
 		// the camera being PRESENTED: the one the present callback just wrote, else the newest provider camera at

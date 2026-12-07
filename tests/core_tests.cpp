@@ -2,6 +2,7 @@
 // camera math and the frame-ring reader (crop included). Run: tests/run.sh (any Linux/macOS clang++ or g++).
 #include "camera_pace.h"
 #include "config_rules.h"
+#include "cue_rules.h"
 #include "frame_meta.h"
 #include "upscaler_rules.h"
 #include "hello_rules.h"
@@ -1744,6 +1745,38 @@ static void test_present_pace()
 	CHECK(w.present(t += 0.015, r) && r.worst_ms < 16.0 && r.over20 == 0);
 }
 
+/// The provider's cues (cue_rules.h): a "play" is a level said again on every connection - Cyberpunk said "play seat"
+/// once while the game was reconnecting at its load, the engine dropped it before its first camera, and she stood in
+/// the car with her hips on the seat (2026-12-08). A trigger is passed once; a resume ends the level.
+static void test_cue_gate()
+{
+	cue_rules::Gate g;
+	// the first connection: the seat, then a moment
+	g.connected();
+	auto out = g.pass({{"play", "seat"}});
+	CHECK(out.size() == 1 && out[0].kind == "play" && out[0].name == "seat" && g.playing() == "seat");
+	out = g.pass({{"trigger", "teleport_out"}});
+	CHECK(out.size() == 1 && out[0].kind == "trigger");
+	CHECK(g.pass({}).empty()); // said once on a connection, not at every frame
+	// a new connection (the game reconnects while it loads): the seat is said again before anything new, the moment is not
+	g.connected();
+	out = g.pass({{"trigger", "wave"}});
+	CHECK(out.size() == 2 && out[0].kind == "play" && out[0].name == "seat" && out[1].kind == "trigger" && out[1].name == "wave");
+	// out of the car: the level ends, and a later connection says nothing
+	out = g.pass({{"resume", ""}});
+	CHECK(out.size() == 1 && out[0].kind == "resume" && g.playing().empty());
+	g.connected();
+	CHECK(g.pass({}).empty());
+	// an engine that takes no cues: none goes out, but the level is followed for the next engine that does
+	g.follow({{"play", "seat"}});
+	g.connected();
+	out = g.pass({});
+	CHECK(out.size() == 1 && out[0].name == "seat");
+	// a play while one is held replaces it, said in order
+	out = g.pass({{"play", "combat"}, {"play", "seat"}});
+	CHECK(out.size() == 2 && out[1].name == "seat" && g.playing() == "seat");
+}
+
 static void test_wait_gate()
 {
 	using wait_rules::Gate;
@@ -2379,6 +2412,7 @@ int main(int argc, char **argv)
 	test_tag_book();
 	test_present_pace();
 	test_wait_gate();
+	test_cue_gate();
 	test_her_edge();
 	test_config_rules();
 	if (argc > 1)
