@@ -127,7 +127,12 @@ ASTRA_PROVIDER_API void astra_provider_log(const char *line);
  * anything - so a camera written inside it IS the frame being presented (the add-on's camera delay does not
  * apply to it). One provider at a time: a second registration replaces the first. NULL unregisters - do it
  * before your module unloads. Contain your own faults in it (the add-on does not wrap it: fault guards of two
- * modules must not nest). Version 2. */
+ * modules must not nest). Version 2.
+ * Every millisecond in it is a millisecond of every frame of the game: keep it well under one. No call that waits
+ * on the process's address-space lock there - WriteProcessMemory, VirtualQuery, VirtualProtect, VirtualAlloc: a game
+ * streaming its world holds that lock all the time, and five WriteProcessMemory calls a frame cost The Witcher 3
+ * 14 ms of every frame (33-38 fps where it made 144, 2026-12-07). The add-on logs the callback's time every 10 s
+ * (`pace:`) and warns when it passes a millisecond. */
 ASTRA_PROVIDER_API void astra_provider_on_present(void (*callback)(void *context), void *context);
 
 #ifdef __cplusplus

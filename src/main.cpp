@@ -189,6 +189,15 @@ namespace
 				logf("%s; this add-on at Present %.2f ms mean, %.1f worst (waiting on her passes %.2f, the link %.2f - of it the "
 					 "provider's callback %.2f -, after %.2f)",
 					line, g_presentMsSum / n, g_presentMsWorst, g_beginsMs / n, g_linkMs / n, g_callbackMs / n, g_presentedMs / n);
+				// a provider's present callback is paid at every frame of the game (astra_provider.h): say so once a minute
+				static ULONGLONG warned_at = 0;
+				if (g_callbackMs / n > 1.0 && GetTickCount64() - warned_at > 60000)
+				{
+					warned_at = GetTickCount64();
+					logf("WARNING: the provider's present callback takes %.2f ms of every frame: the game loses that much of each one "
+						 "(no WriteProcessMemory, VirtualQuery or other address-space calls there: astra_provider.h)",
+						g_callbackMs / n);
+				}
 				g_presentMsSum = g_presentMsWorst = g_beginsMs = g_linkMs = g_callbackMs = g_presentedMs = 0.0;
 				g_presentN = 0;
 			}
