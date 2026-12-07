@@ -91,6 +91,10 @@ void logf(const char *fmt, ...)
 	{
 		tried = true;
 		f = _wfsopen((g_dir + L"AstraW3.log").c_str(), L"w", _SH_DENYWR);
+		// a game restarted at once: the old process may still hold the log while it exits, and this one then logged
+		// nothing for its whole run (2026-12-07 12:49) - so a log of its own instead
+		if (!f)
+			f = _wfsopen((g_dir + L"AstraW3." + std::to_wstring(GetCurrentProcessId()) + L".log").c_str(), L"w", _SH_DENYWR);
 	}
 	if (!f)
 		return;
@@ -122,9 +126,11 @@ struct Settings
 	float keep = 1.6f, follow_start = 3.5f, roam_radius = 5.0f, max_speed = 7.0f; // the follow brain's numbers
 	int free_spot = 1; // her spot moved off fences and walls by the game's navmesh
 	int paths = 1;     // her way around a fence (Geralt's trail, a corner) instead of through it
-	// the sun from the game's clock (common/sun.hpp): its path's numbers fitted to Geralt's own shadow
+	// the sun from the game's clock (common/sun.hpp): between marks measured from Geralt's own shadow, or - with
+	// `[sun] Marks=off` - the astronomical path of Latitude/Declination/Yaw/Noon
 	int sun = 1;       // 0: no sun is sent (her light from the picture, no shadow)
 	astra::sun::Path sun_path{ 50, 15, 0, 12 };
+	std::vector<astra::sun::Mark> sun_marks;
 	int moon_shadow = 1; // a moonlit night casts her shadow too
 	float sun_hour = -1; // debug: >= 0 is the clock the sun is computed for, whatever the game's says
 	float place_ahead = 0; // debug: > 0 puts her this far ahead of the camera, once per value
@@ -168,6 +174,24 @@ void read_settings()
 	g_set.sun_path.decl = ini_float(L"sun", L"Declination", 15, p);
 	g_set.sun_path.yaw = ini_float(L"sun", L"Yaw", 0, p);
 	g_set.sun_path.noon = ini_float(L"sun", L"Noon", 12, p);
+	{
+		// Velen and Novigrad, measured 2026-12-07 from Geralt's shadow (shots\sun-fit, tools\sun_from_shadow.py):
+		// 12:05 -179/42, 15:03 -135/35, 18:07 -92/18, 19:41 -70/11 (azimuth from +y toward +x / degrees up); at 21:00
+		// the game has let the sun go (its shadows all but gone). The morning is the afternoon mirrored about noon (the
+		// azimuth at 9:05, ~136, agrees; its height could not be read through the haze); the night marks put the sun
+		// under the horizon, so the moon (its opposite) is up.
+		static const char *kVelen = "0:0:-35:0 3:50:-2:0 4.32:69.6:10.7:1 5.88:91.8:18:1 8.95:134.9:35:1 12:180:41.7:1 "
+									"15.05:-134.9:35:1 18.12:-91.8:18:1 19.68:-69.6:10.7:1 21:-50:-2:0";
+		wchar_t w[1024];
+		GetPrivateProfileStringW(L"sun", L"Marks", L"", w, 1024, p.c_str());
+		char a[1024];
+		size_t n = 0;
+		for (; w[n] && n + 1 < sizeof a; ++n)
+			a[n] = w[n] < 128 ? static_cast<char>(w[n]) : ' ';
+		a[n] = 0;
+		g_set.sun_marks = !a[0] ? astra::sun::parse_marks(kVelen)
+			: (_stricmp(a, "off") == 0 ? std::vector<astra::sun::Mark>{} : astra::sun::parse_marks(a));
+	}
 	g_set.moon_shadow = static_cast<int>(ini_float(L"sun", L"MoonShadow", 1, p));
 	g_set.sun_hour = ini_float(L"sun", L"Hour", -1, p);
 	g_set.place_ahead = ini_float(L"debug", L"PlaceAhead", 0, p);
@@ -523,8 +547,26 @@ void frame()
 	{
 		const double hour = g_set.sun_hour >= 0 ? g_set.sun_hour : s[kClock];
 		const bool indoors = (flags & kIndoors) != 0;
-		const double in_sun = indoors ? 0.0 : s[kInSun + 1] > 0.5f ? s[kInSun] : -1.0;
-		const astra::sun::Light l = astra::sun::light_at(g_set.sun_path, hour, s[kClock + 1], in_sun, g_set.moon_shadow != 0);
+		// the script's ray answers 0 or 1 every 3rd frame; at a low sun it skims the ground and the grass's edges, and
+		// a raw answer switched her shadow on and off between frames - so it is eased over a quarter of a second
+		static double in_sun_eased = -1.0;
+		const double ray = indoors ? 0.0 : s[kInSun + 1] > 0.5f ? s[kInSun] : -1.0;
+		if (ray < 0.0 || in_sun_eased < 0.0)
+			in_sun_eased = ray;
+		else
+			in_sun_eased += (ray - in_sun_eased) * std::min(1.0, dt / 0.25);
+		const double in_sun = in_sun_eased;
+		// the sky's clearness comes from the weather's NAME, a step; the game blends one weather into the next over a
+		// minute or so, and her shadow vanished in one frame where the game's faded (Nikita, 2026-12-07) - so it is eased
+		// over ~20 s
+		static double sky_eased = -1.0;
+		const double sky = std::clamp(static_cast<double>(s[kClock + 1]), 0.0, 1.0);
+		if (sky_eased < 0.0)
+			sky_eased = sky;
+		else
+			sky_eased += (sky - sky_eased) * std::min(1.0, dt / 20.0);
+		const astra::sun::Light l =
+			astra::sun::light_at(g_set.sun_path, g_set.sun_marks, hour, sky_eased, in_sun, g_set.moon_shadow != 0);
 		float toward[3];
 		to_gl(l.toward[0], l.toward[1], l.toward[2], toward);
 		g_addon.light(toward, l.color, l.intensity, l.visible);
@@ -536,7 +578,7 @@ void frame()
 			said = now_ms + 2000;
 			logf("  %s at %.2f h: azimuth %.0f (from +y, toward +x), %.0f up | sky %.2f, in its light %.2f%s -> intensity %.2f, shadow %.2f",
 				l.moon ? "the moon" : "the sun", hour, std::atan2(l.toward[0], l.toward[1]) * 180.0 / astra::follow::PI,
-				std::asin(std::clamp(l.toward[2], -1.0, 1.0)) * 180.0 / astra::follow::PI, s[kClock + 1], in_sun, indoors ? " (indoors)" : "",
+				std::asin(std::clamp(l.toward[2], -1.0, 1.0)) * 180.0 / astra::follow::PI, sky_eased, in_sun, indoors ? " (indoors)" : "",
 				l.intensity, l.visible);
 		}
 	}

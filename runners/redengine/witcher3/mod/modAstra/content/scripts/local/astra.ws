@@ -303,38 +303,31 @@ var astraGroundGroups : array<name>;
 	astraOut[63] = seq;
 }
 
-// How clear the sky is in this weather: 1 clear, less the more clouds, 0.1 in rain, fog or snow (her shadow's strength
-// and her sun's follow it)
+// How clear the sky is in this weather: 1 wherever the game's sun still shines through, 0.1 in rain, fog or snow (her
+// shadow's strength and her sun's follow it)
 @addMethod(CR4Player) function AstraSkyClear(w : name) : float
 {
-	// how much the sun's disc shows: the game's own shadows stay sharp and dark under its scattered clouds (the HUD
-	// calls WT_Mid_Clouds "Clear"), fade under a grey sky and go under rain and fog
-	if (w == 'WT_Clear' || w == 'Clear' || w == 'WT_Light_Clouds' || w == 'WT_Sun_Shower')
+	var s : string;
+	// the game's sun is never DIMMED by its clouds, only covered by them from time to time: Geralt's shadow was as
+	// sharp and dark as on a clear day at 18:07 (grey sky) and 13:00 (heavy clouds), and gone a few seconds later under
+	// a passing cloud (2026-12-07). A weaker shadow of hers matched neither: at 0.7 it was half as dark as his. So every
+	// weather the sun shows in casts her shadow in full; only rain, fog and snow, where the game's own shadows go, put
+	// it out - by name, so a region's own weathers (Skellige's, Toussaint's) are caught by the same words.
+	if (w == 'WT_Mid_Clouds_Fog' || w == 'WT_Sun_Shower')
 	{
 		return 1.0;
 	}
-	if (w == 'WT_Mid_Clouds' || w == 'WT_Mid_Clouds_Fog' || w == 'WT_lessun_forest')
-	{
-		return 0.9;
-	}
-	if (w == 'WT_Mid_Clouds_Dark' || w == 'WT_Heavy_Distant')
-	{
-		return 0.6;
-	}
-	if (w == 'WT_Grey_Sky')
-	{
-		return 0.35;
-	}
-	if (w == 'WT_Heavy_Clouds' || w == 'WT_Heavy_Clouds_Dark')
-	{
-		return 0.2;
-	}
-	if (w == 'WT_Rain_Storm' || w == 'WT_Light_Rain' || w == 'WT_Fog' || w == 'WT_Snow' || w == 'WT_Blizzard' ||
-		w == 'WT_Wild_Hunt' || w == 'WT_Battle' || w == 'WT_Battle_Forest')
+	if (w == 'WT_Wild_Hunt' || w == 'WT_Battle' || w == 'WT_Battle_Forest')
 	{
 		return 0.1;
 	}
-	return 0.7;
+	s = StrLower(NameToString(w));
+	if (StrFindFirst(s, "rain") >= 0 || StrFindFirst(s, "storm") >= 0 || StrFindFirst(s, "fog") >= 0 ||
+		StrFindFirst(s, "snow") >= 0 || StrFindFirst(s, "blizzard") >= 0)
+	{
+		return 0.1;
+	}
+	return 1.0;
 }
 
 // Is the straight way from a to b clear on the navmesh for her (0.3 m wide)? The end points' heights are ours, not the
