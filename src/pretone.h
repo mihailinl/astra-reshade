@@ -24,6 +24,7 @@
 namespace reshade::api
 {
 	struct swapchain;
+	struct command_list;
 }
 
 namespace pretone
@@ -38,7 +39,22 @@ namespace pretone
 	/// At the start of every Present: the frame ends; the presented picture's size and colour space are read, where
 	/// she is drawn is decided again.
 	void presented(reshade::api::swapchain *swap, uint32_t width, uint32_t height);
-	/// 0: auto - before the tonemapper where the game's engine allows (default), 1: always at Present ([tone] Path).
+	/// upscaler.cpp: the game evaluated its upscaler on a command list this add-on knows ([tone] Path=upscaler may draw).
+	void upscaler_seen();
+	/// A resource the game tagged for its upscaler: its handle (0: none tagged), the state it is in when the upscaler runs
+	/// (D3D12_RESOURCE_STATES, the values of resource_usage), and its image w x h at the corner (0: all of it).
+	struct Tagged
+	{
+		uint64_t native = 0;
+		uint32_t state = 0, w = 0, h = 0;
+	};
+	/// upscaler.cpp, right before the game's upscaler runs on `cmd` (with [tone] Path=upscaler): her pass into its input
+	/// colour - before the game's antialiasing and everything after it - tested against the depth the game hands the
+	/// upscaler (copied in step through `cmd`; none tagged: ReShade's depth add-on's pick). PRE-TAA-PLAN.md (the lane's):
+	/// her colour through the tone curve tone.h stands in with.
+	void at_upscaler(reshade::api::command_list *cmd, const Tagged &colour, const Tagged &depth);
+	/// 0: auto - before the tonemapper where the game's engine allows (default), 1: always at Present, 2: before the
+	/// game's upscaler ([tone] Path=upscaler, a prototype).
 	int &path();
 	/// One line for the overlay: where she is drawn and why.
 	const char *status();

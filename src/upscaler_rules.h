@@ -119,4 +119,102 @@ namespace upscaler_rules
 		Jitter m_newest, m_lastPresented;
 		int m_sinceEval = kStale;
 	};
+
+	/// Streamline's buffer types (sl_core_types.h) that matter for drawing her into the frame before the upscaler.
+	inline const char *buffer_name(uint32_t type)
+	{
+		switch (type)
+		{
+		case 0: return "depth";
+		case 1: return "motion vectors";
+		case 2: return "HUD-less colour";
+		case 3: return "input colour";
+		case 4: return "output colour";
+		case 13: return "exposure";
+		case 23: return "UI colour+alpha";
+		case 34: return "alpha";
+		case 35: return "opaque colour";
+		case 36: return "reactive mask";
+		case 37: return "transparency+composition mask";
+		case 39: return "colour before particles";
+		default: return "other";
+		}
+	}
+
+	/// What a game tags for its upscaler (Streamline's slSetTag / slSetTagForFrame, or a tag among slEvaluateFeature's
+	/// inputs), read to see what drawing her into the frame BEFORE the upscaler takes (PRE-TAA-PLAN.md in the lane): the
+	/// input colour's format (HDR before the tonemapper, or already toned), its size (the render resolution), the depth
+	/// and motion vectors. Tags come every frame and a game may alternate two resources per type (a history pair), so a
+	/// line is logged only when a type shows a description not seen for it before - and kLines at most a session.
+	struct Tag
+	{
+		uint32_t type = 0;
+		uint64_t native = 0;
+		uint32_t format = 0, width = 0, height = 0, state = 0, lifecycle = 0;
+		uint32_t ex = 0, ey = 0, ew = 0, eh = 0; // the extent used (0 x 0: all of it)
+	};
+
+	/// Not thread-safe: the hooks call it under one lock (upscaler.cpp).
+	class TagBook
+	{
+	public:
+		static constexpr uint32_t kTypes = 40;
+		static constexpr int kKinds = 4;   // descriptions remembered per type
+		static constexpr int kNatives = 8; // resources counted per type
+		static constexpr int kLines = 48;
+
+		/// A tag seen. True: log it (a description new for its type, lines left); `resources`: how many distinct
+		/// resources this type has been given so far (up to kNatives).
+		bool seen(const Tag &t, int *resources = nullptr)
+		{
+			if (t.type >= kTypes)
+				return false;
+			PerType &p = m_types[t.type];
+			if (!knows(t.type, t.native) && p.natives < kNatives)
+				p.native[p.natives++] = t.native;
+			if (resources != nullptr)
+				*resources = p.natives;
+			for (int i = 0; i < p.kinds; ++i)
+				if (same(p.kind[i], t))
+					return false;
+			p.kind[p.next] = t;
+			p.next = (p.next + 1) % kKinds;
+			if (p.kinds < kKinds)
+				++p.kinds;
+			if (m_lines >= kLines)
+				return false;
+			++m_lines;
+			return true;
+		}
+
+		/// Has `native` been tagged as `type`? (Its description was read already: no need to ask the resource again.)
+		bool knows(uint32_t type, uint64_t native) const
+		{
+			if (type >= kTypes)
+				return false;
+			const PerType &p = m_types[type];
+			for (int i = 0; i < p.natives; ++i)
+				if (p.native[i] == native)
+					return true;
+			return false;
+		}
+
+	private:
+		static bool same(const Tag &a, const Tag &b)
+		{
+			return a.format == b.format && a.width == b.width && a.height == b.height && a.state == b.state && a.lifecycle == b.lifecycle &&
+				   a.ex == b.ex && a.ey == b.ey && a.ew == b.ew && a.eh == b.eh;
+		}
+
+		struct PerType
+		{
+			Tag kind[kKinds];
+			int kinds = 0, next = 0;
+			uint64_t native[kNatives] = {};
+			int natives = 0;
+		};
+
+		PerType m_types[kTypes];
+		int m_lines = 0;
+	};
 }

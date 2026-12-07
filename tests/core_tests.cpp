@@ -892,6 +892,24 @@ static void test_pretone_rules()
 	hdr.declared = "unreal";
 	hdr.hdr_output = true;
 	CHECK(pretone_rules::choose(hdr).where == Where::present);
+	// before the upscaler only when asked for, and only once an upscaler was evaluated on a list the add-on knows - a
+	// provider that writes its camera at presentation (The Witcher 3, Cyberpunk) allowed: the effect reprojects her
+	Facts up;
+	up.path_upscaler = true;
+	up.present_callback = true;
+	CHECK(pretone_rules::choose(up).where == Where::present);
+	up.upscaler_seen = true;
+	CHECK(pretone_rules::choose(up).where == Where::upscaler);
+	up.hdr_output = true;
+	CHECK(pretone_rules::choose(up).where == Where::present);
+	up.hdr_output = false;
+	up.path_present = true;
+	CHECK(pretone_rules::choose(up).where == Where::present);
+	Facts seen; // an upscaler seen is no reason by itself: Unreal stays at its tonemapper, anything else at Present
+	seen.upscaler_seen = true;
+	CHECK(pretone_rules::choose(seen).where == Where::present);
+	seen.declared = "unreal";
+	CHECK(pretone_rules::choose(seen).where == Where::before);
 
 	// her pass at the tonemapper that did not draw (ReShade compiling the effects for the scene colour): one frame lost,
 	// then the Present path held, longer each time, then given up - never a run of frames without her
@@ -1665,8 +1683,11 @@ static void test_her_edge()
 	const std::string fx = ss.str();
 	CHECK(std::regex_search(fx, std::regex(R"(if \(AstraHdr\)\s*return float4\(max\(cover_scene\(shaded, display_to_scene\(lit\), cover\))")));
 	CHECK(std::regex_search(fx, std::regex(R"(zs = her_depth_footprint\(suv\);)")));
-	CHECK(std::regex_search(fx, std::regex(R"(float visible = astra\.a > 0\.0 \? her_visibility\(uv, za, allow\))")));
-	CHECK(fx.find("za < zh + allow ?") == std::string::npos);
+	// the filtered test at presentation and before a tonemapper; the one hard test only into the upscaler's input, where each
+	// pixel is one sample and the upscaler averages them (a hard test of a pixel's centre cut her feet into blocks in
+	// Scarlet Skips)
+	CHECK(std::regex_search(fx, std::regex(R"(visible = input \? \(za < zh \+ allow \? 1\.0 : 0\.0\) : sampled \? her_visibility_sampled\(uv, za, gz, allow\) : her_visibility\(uv, za, allow\);)")));
+	CHECK(fx.find("za < zh + allow ?") == fx.rfind("za < zh + allow ?"));
 	// the effect's cover_scene is tone::cover_scene: both ends exact, the mix in display space, each end's round trip error
 	// carried by its own weight
 	const auto body = [&fx](const char *head) {
@@ -1780,6 +1801,51 @@ static void test_wait_gate()
 		late.waited(true, Gate::kCheapMs + 1.0);
 	}
 	CHECK(late.skipping());
+}
+
+static void test_tag_book()
+{
+	using upscaler_rules::Tag;
+	using upscaler_rules::TagBook;
+	TagBook book;
+	Tag colour;
+	colour.type = 3, colour.native = 0x1000, colour.format = 10, colour.width = 1920, colour.height = 1080, colour.state = 0x80;
+	int resources = 0;
+	// the first tag of a type is logged; the same again every frame is not
+	CHECK(book.seen(colour, &resources) && resources == 1);
+	for (int i = 0; i < 100; ++i)
+		CHECK(!book.seen(colour));
+	// a history pair: a second resource of the same description is counted, not logged - alternating every frame
+	Tag other = colour;
+	other.native = 0x2000;
+	CHECK(!book.seen(other, &resources) && resources == 2);
+	for (int i = 0; i < 50; ++i)
+		CHECK(!book.seen(i % 2 ? colour : other));
+	// a new size (the render resolution changed) is logged once; so is a new extent or state
+	Tag bigger = colour;
+	bigger.width = 2560, bigger.height = 1440;
+	CHECK(book.seen(bigger) && !book.seen(bigger));
+	Tag cut = colour;
+	cut.ew = 1280, cut.eh = 720;
+	CHECK(book.seen(cut) && !book.seen(cut));
+	// types are kept apart: depth of the same size is a first of its own type
+	Tag depth = colour;
+	depth.type = 0, depth.format = 40;
+	CHECK(book.seen(depth) && book.knows(0, 0x1000) && !book.knows(1, 0x1000));
+	// a type out of range is ignored, never written past the book
+	Tag odd = colour;
+	odd.type = TagBook::kTypes + 5;
+	CHECK(!book.seen(odd) && !book.knows(odd.type, odd.native));
+	// a game that flips a description endlessly runs out of lines, never floods the log
+	int lines = 0;
+	for (uint32_t i = 0; i < 1000; ++i)
+	{
+		Tag t = colour;
+		t.width = 100 + i;
+		lines += book.seen(t) ? 1 : 0;
+	}
+	CHECK(lines > 0 && lines <= TagBook::kLines);
+	CHECK(std::string(upscaler_rules::buffer_name(3)) == "input colour" && std::string(upscaler_rules::buffer_name(999)) == "other");
 }
 
 static void test_upscaler_jitter()
@@ -1937,6 +2003,23 @@ static void test_frame_meta()
 	frame_meta::pack(jv, t);
 	CHECK(at(frame_meta::kJitter, 0) == 0.25f && at(frame_meta::kJitter, 1) == -0.375f && at(frame_meta::kJitter, 2) == 1.0f);
 	CHECK(at(frame_meta::kJitterPrev, 0) == -0.125f && at(frame_meta::kJitterPrev, 2) == 3.0f);
+	CHECK(at(frame_meta::kInput, 0) == 0.0f); // at presentation, or before a tonemapper
+	jv.input = true;
+	frame_meta::pack(jv, t);
+	CHECK(at(frame_meta::kInput, 0) == 1.0f); // into the upscaler's input
+	CHECK(at(frame_meta::kInput, 1) == 0.0f); // its depth not copied: the depth add-on's pick
+	jv.input_depth = true;
+	frame_meta::pack(jv, t);
+	CHECK(at(frame_meta::kInput, 1) == 1.0f);
+	jv.input = false;
+	frame_meta::pack(jv, t);
+	CHECK(at(frame_meta::kInput, 1) == 0.0f); // a copied depth is read only by her pass into the input
+	jv.input = true, jv.tone_pair = true;
+	frame_meta::pack(jv, t);
+	CHECK(at(frame_meta::kInput, 2) == 1.0f); // the picture shown of the pass before's scene: its tone curve measured
+	jv.input = false;
+	frame_meta::pack(jv, t);
+	CHECK(at(frame_meta::kInput, 2) == 0.0f);
 
 	std::ifstream f(ASTRA_FX);
 	CHECK(f.good());
@@ -1952,7 +2035,7 @@ static void test_frame_meta()
 		{"Warp1", frame_meta::kWarp1}, {"Warp2", frame_meta::kWarp2}, {"WarpT", frame_meta::kWarpT}, {"WarpTan", frame_meta::kWarpTan},
 		{"SunCenter", frame_meta::kSunCenter}, {"SunRight", frame_meta::kSunRight}, {"SunUp", frame_meta::kSunUp}, {"SunDir", frame_meta::kSunDir},
 		{"SunParams", frame_meta::kSunParams}, {"DepthScale", frame_meta::kDepthScale}, {"Jitter", frame_meta::kJitter},
-		{"JitterPrev", frame_meta::kJitterPrev}};
+		{"JitterPrev", frame_meta::kJitterPrev}, {"Input", frame_meta::kInput}};
 	for (const auto &x : texels)
 	{
 		std::smatch m;
@@ -1971,7 +2054,8 @@ static void test_frame_meta()
 		{"AstraWarpT", "WarpT", "xyz"}, {"AstraWarpIdentity", "Host", "w"}, {"AstraWarpTan", "WarpTan", "xyz"}, {"SunVActive", "SunParams", "w"},
 		{"SunVCenter", "SunCenter", "xyz"}, {"SunVRight", "SunRight", "xyz"}, {"SunVUp", "SunUp", "xyz"}, {"SunVDir", "SunDir", "xyz"},
 		{"SunVParams", "SunParams", "xyz"}, {"AstraShadow", "SunCenter", "w"}, {"AstraDepthScaleAuto", "DepthScale", "xy"},
-		{"AstraJitter", "Jitter", "xy"}, {"AstraJitterApi", "Jitter", "z"}, {"AstraJitterPrev", "JitterPrev", "xy"}, {"AstraJitterPrevApi", "JitterPrev", "z"}};
+		{"AstraJitter", "Jitter", "xy"}, {"AstraJitterApi", "Jitter", "z"}, {"AstraJitterPrev", "JitterPrev", "xy"}, {"AstraJitterPrevApi", "JitterPrev", "z"},
+		{"AstraInput", "Input", "x"}, {"AstraInputDepth", "Input", "y"}, {"AstraTonePair", "Input", "z"}};
 	for (const auto &r : reads)
 	{
 		const std::string want = std::string(R"(#define )") + r.macro + R"(\s+\(?ASTRA_FRAME\(AstraFrame)" + r.texel + R"(\))" +
@@ -2167,6 +2251,7 @@ int main(int argc, char **argv)
 	test_tone_in_effect();
 	test_frame_meta();
 	test_upscaler_jitter();
+	test_tag_book();
 	test_present_pace();
 	test_wait_gate();
 	test_her_edge();

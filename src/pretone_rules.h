@@ -31,13 +31,16 @@ namespace pretone_rules
 
 	enum class Where : uint8_t
 	{
-		present, // over the presented picture (and over the game's UI)
-		before,  // into the game's HDR scene colour, before its tonemapper (its grade, bloom and UI apply to her)
+		present,  // over the presented picture (and over the game's UI)
+		before,   // into the game's HDR scene colour, before its tonemapper (its grade, bloom and UI apply to her)
+		upscaler, // into the input colour of the game's upscaler (DLSS/DLAA): its antialiasing, then all its post, apply to her
 	};
 
 	struct Facts
 	{
 		bool path_present = false;     // [tone] Path=present (ASTRA_TONE_PATH)
+		bool path_upscaler = false;    // [tone] Path=upscaler: the prototype of her pass before the upscaler (PRE-TAA-PLAN.md)
+		bool upscaler_seen = false;    // the game evaluated its upscaler on a command list this add-on knows (upscaler.cpp)
 		std::string declared;          // the provider's engine (astra_provider_engine, pipe line "E"); "" none
 		std::string ini;               // [tone] Engine= of the launcher's ini (ASTRA_TONE_ENGINE); "" none
 		bool hdr_output = false;       // the game presents HDR
@@ -56,6 +59,11 @@ namespace pretone_rules
 			return {Where::present, "[tone] Path=present"};
 		if (f.hdr_output)
 			return {Where::present, "the game presents HDR"};
+		// asked for by hand only (a prototype): the camera is the newest the provider wrote, as at Present - her picture
+		// is reprojected to the frame's camera in the effect either way
+		if (f.path_upscaler)
+			return f.upscaler_seen ? Choice{Where::upscaler, "[tone] Path=upscaler: into the game's upscaler's input colour"}
+								   : Choice{Where::present, "[tone] Path=upscaler, but no upscaler evaluated on a command list this add-on knows yet"};
 		const std::string &engine = !f.declared.empty() ? f.declared : f.ini;
 		if (engine.empty())
 			return {Where::present, "no game engine declared (by the provider, or [tone] Engine=)"};

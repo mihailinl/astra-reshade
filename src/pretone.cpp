@@ -120,6 +120,15 @@ namespace pretone
 		std::atomic<bool> g_on{false};
 		std::atomic<uint64_t> g_onEpoch{1};
 		const char *g_why = "";
+		// where her pass goes while on: the tonemapper found in the command stream (Where::before), or the game's upscaler
+		// (Where::upscaler: at_upscaler, from upscaler.cpp's slEvaluateFeature hook; the tonemapper is not looked for)
+		std::atomic<uint8_t> g_where{uint8_t(pretone_rules::Where::present)};
+		std::atomic<bool> g_upscalerSeen{false};
+
+		bool at_tonemapper()
+		{
+			return g_where.load(std::memory_order_relaxed) == uint8_t(pretone_rules::Where::before);
+		}
 
 		// ReShade picks her effects' target by whether ANY thread is inside Present (a runtime-wide flag): a pass drawn
 		// on a recording thread while the present thread is in ReShade's Present would draw into the back buffer's
@@ -1032,8 +1041,13 @@ namespace pretone
 		};
 
 		/// The tonemapper is about to draw: her pass into its input (a copy of it, copied back).
-		void draw_before(command_list *cmd, ListState &s, const passfind::Tex &scene, uint32_t scene_state)
+		/// Her pass into `scene` (in `scene_state`), its image vp_w x vp_h at its corner: before the game's tonemapper (its
+		/// draw found in the command stream) or before its upscaler (at_upscaler: `depth`, the depth the game hands it) -
+		/// the same copy, effects, copy back.
+		void draw_before(command_list *cmd, ListState &s, const passfind::Tex &scene, uint32_t scene_state, uint32_t image_w, uint32_t image_h,
+			const Tagged *depth = nullptr)
 		{
+			const bool upscaler = !at_tonemapper();
 			++g_found;
 			const uint64_t frame = g_presents.load();
 			if (g_drawnAt.load() == frame || !on())
@@ -1084,7 +1098,7 @@ namespace pretone
 			// g_stability (like g_fallback above) is touched only here, past the Recording guard: one thread at a time.
 			{
 				const bool gave_up_before = g_stability.given_up;
-				const bool ready = g_stability.ready(s.find.vp_w, s.find.vp_h, g_outW, g_outH);
+				const bool ready = g_stability.ready(image_w, image_h, g_outW, g_outH);
 				if (!gave_up_before && g_stability.given_up && !g_loggedResChanges)
 				{
 					g_loggedResChanges = true;
@@ -1101,7 +1115,7 @@ namespace pretone
 			// her copy (and the effects' target) is the tonemapper's IMAGE - its viewport - never the padded target it
 			// may sit inside (Unreal's pool): clamped defensively to the target's own size (the exact-size case tolerates
 			// the viewport overshooting it by 1 px, a float-rounding slop; the copy and the box below never do)
-			const uint32_t vp_w = s.find.vp_w < scene.w ? s.find.vp_w : scene.w, vp_h = s.find.vp_h < scene.h ? s.find.vp_h : scene.h;
+			const uint32_t vp_w = image_w < scene.w ? image_w : scene.w, vp_h = image_h < scene.h ? image_h : scene.h;
 			std::lock_guard<std::mutex> lock(g_targetLock);
 			if (!ensure_copy(dev, game, vp_w, vp_h, frame))
 			{
@@ -1116,9 +1130,14 @@ namespace pretone
 			{
 				g_loggedFound = true;
 				const resource_desc d = dev->get_resource_desc(game);
-				logf("pretone: the game's tonemapper found (%s): it reads a %ux%u scene colour (format %u), its image %ux%u of the presented "
-					 "%ux%u; she is drawn into it, before the game's tone curve, grade, bloom and UI",
-					api_name(api), scene.w, scene.h, uint32_t(d.texture.format), vp_w, vp_h, g_outW.load(), g_outH.load());
+				if (upscaler)
+					logf("pretone: the game's upscaler (%s) takes a %ux%u input colour (format %u), its image %ux%u of the presented %ux%u; she is "
+						 "drawn into it, before the game's antialiasing, tone curve, grade, bloom and UI",
+						api_name(api), scene.w, scene.h, uint32_t(d.texture.format), vp_w, vp_h, g_outW.load(), g_outH.load());
+				else
+					logf("pretone: the game's tonemapper found (%s): it reads a %ux%u scene colour (format %u), its image %ux%u of the presented "
+						 "%ux%u; she is drawn into it, before the game's tone curve, grade, bloom and UI",
+						api_name(api), scene.w, scene.h, uint32_t(d.texture.format), vp_w, vp_h, g_outW.load(), g_outH.load());
 			}
 			g_api = uint32_t(api);
 			const resource_usage was = resource_usage(scene_state);
@@ -1140,7 +1159,11 @@ namespace pretone
 			if (api == device_api::d3d11)
 				d3d11_capture(ctx11, snap11);
 			const unsigned long long runs = layer::her_runs();
-			layer::set_hdr_pass(true, frame, vp_w, vp_h);
+			// before the upscaler: the depth it takes, copied in step (ReShade's depth add-on picked at the last Present -
+			// in The Witcher 3, which alternates two, the frame before's)
+			if (upscaler && depth != nullptr)
+				layer::copy_input_depth(runtime, cmd, depth->native, depth->state, depth->w, depth->h);
+			layer::set_hdr_pass(true, frame, vp_w, vp_h, upscaler);
 			runtime->render_effects(cmd, g_copyRtv, g_copyRtv);
 			layer::set_hdr_pass(false, frame);
 			// her technique drew - not: the effects compile for this target or reload. ReShade has marked this frame's
@@ -1224,6 +1247,8 @@ namespace pretone
 			device *dev = cmd->get_device();
 			const bool d3d11 = dev->get_api() == device_api::d3d11;
 			const uint32_t window = take_window(*s); // D3D12 only; a no-op bookkeeping call on every other API
+			if (!at_tonemapper())
+				return false; // her pass goes before the upscaler (at_upscaler): no tonemapper is looked for
 			const bool shape = passfind::tonemapper_shape(s->find, vertices, instances, g_outW, g_outH);
 			const bool trace = tracing() && vertices <= 6 && s->find.target.id != 0 &&
 							   passfind::trace_candidate_size(s->find.target.w, s->find.target.h, g_outW, g_outH);
@@ -1277,7 +1302,7 @@ namespace pretone
 				g_loggedAmbiguous = true;
 				logf("pretone: the tonemapper reads more than one HDR picture of its size: the first one bound is taken");
 			}
-			draw_before(cmd, *s, scene, uint32_t(read_state(scene.id, true)));
+			draw_before(cmd, *s, scene, uint32_t(read_state(scene.id, true)), s->find.vp_w, s->find.vp_h);
 			return false; // the game's draw always runs
 		}
 
@@ -1292,7 +1317,7 @@ namespace pretone
 			device *dev = cmd->get_device();
 			const bool d3d11 = dev->get_api() == device_api::d3d11;
 			const uint32_t window = take_window(*s);
-			if (!tracing() || (!d3d11 && s->cmp.layout.handle == 0))
+			if (!at_tonemapper() || !tracing() || (!d3d11 && s->cmp.layout.handle == 0))
 				return false; // only looked at in a trace: a game's frame has hundreds of dispatches
 			passfind::Tex bound[24];
 			const size_t n = d3d11 ? d3d11_reads(cmd, true, bound, 24) : draw_reads(cmd, s->cmp, window, bound, 24);
@@ -1367,22 +1392,29 @@ namespace pretone
 		void decide()
 		{
 			pretone_rules::Facts f;
-			f.path_present = g_path != 0;
+			f.path_present = g_path == 1;
+			f.path_upscaler = g_path == 2;
+			f.upscaler_seen = g_upscalerSeen.load();
 			f.declared = provider::state().engine();
 			f.ini = g_iniEngine;
 			f.hdr_output = g_hdrOutput;
 			f.present_callback = provider::state().present_callback().fn != nullptr;
 			const pretone_rules::Choice c = pretone_rules::choose(f);
-			const bool before = c.where == pretone_rules::Where::before;
+			const bool before = c.where != pretone_rules::Where::present;
+			const bool upscaler = c.where == pretone_rules::Where::upscaler;
 			if (before != g_on.load() || c.why != g_why)
 			{
 				if (before && !g_on.load())
 					++g_onEpoch; // lists reset from now on are tracked whole
+				g_where.store(uint8_t(c.where));
 				g_on.store(before);
 				layer::set_tone_wanted(before);
 				g_why = c.why;
-				logf("pretone: %s: %s%s", before ? "her pass goes before the game's tonemapper when it is found" : "she is drawn at presentation", c.why,
-					before ? (f.declared.empty() ? " ([tone] Engine= of the launcher's ini)" : " (declared by the provider)") : "");
+				logf("pretone: %s: %s%s",
+					upscaler ? "her pass goes into the game's upscaler's input colour"
+					: before ? "her pass goes before the game's tonemapper when it is found"
+							 : "she is drawn at presentation",
+					c.why, before && !upscaler ? (f.declared.empty() ? " ([tone] Engine= of the launcher's ini)" : " (declared by the provider)") : "");
 			}
 		}
 	}
@@ -1418,6 +1450,24 @@ namespace pretone
 		reshade::register_event<reshade::addon_event::init_effect_runtime>(on_init_effect_runtime);
 		reshade::register_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_effect_runtime);
 		reshade::register_event<reshade::addon_event::reshade_present>(on_reshade_present);
+	}
+
+	void upscaler_seen()
+	{
+		g_upscalerSeen.store(true);
+	}
+
+	void at_upscaler(command_list *cmd, const Tagged &colour, const Tagged &depth)
+	{
+		if (!on() || at_tonemapper() || cmd == nullptr || colour.native == 0)
+			return;
+		ListState *s = state(cmd);
+		if (s == nullptr)
+			return;
+		const passfind::Tex scene = describe(cmd->get_device(), resource{colour.native});
+		if (scene.id == 0)
+			return; // not a plain 2D texture
+		draw_before(cmd, *s, scene, colour.state, colour.w != 0 ? colour.w : scene.w, colour.h != 0 ? colour.h : scene.h, &depth);
 	}
 
 	void present_begins()
@@ -1471,10 +1521,11 @@ namespace pretone
 			g_nextStats = now + 30000;
 			const uint64_t b = g_periodBefore.exchange(0), p = g_periodPresent.exchange(0), l = g_periodLost.exchange(0), c = g_contended.exchange(0);
 			if (b + p + l > 0)
-				logf("pretone: last 30 s: %llu frames drawn before the tonemapper, %llu at presentation, %llu without effects (compiling); %llu "
-					 "tonemapper passes met Present in progress",
-					(unsigned long long)b, (unsigned long long)p, (unsigned long long)l, (unsigned long long)c);
-			if (g_found == 0 && !g_loggedNone && g_on.load())
+				logf("pretone: last 30 s: %llu frames drawn before the %s, %llu at presentation, %llu without effects (compiling); %llu "
+					 "passes met Present in progress",
+					(unsigned long long)b, at_tonemapper() ? "tonemapper" : "upscaler", (unsigned long long)p, (unsigned long long)l,
+					(unsigned long long)c);
+			if (g_found == 0 && !g_loggedNone && g_on.load() && at_tonemapper())
 			{
 				g_loggedNone = true;
 				logf("pretone: no tonemapper pass found in 30 s: she is drawn at presentation (over the game's UI)");
@@ -1483,13 +1534,15 @@ namespace pretone
 		if (!g_on.load())
 			std::snprintf(g_status, sizeof(g_status), "drawn at presentation (over the game's UI): %s", g_why);
 		else if (g_before > 0)
-			std::snprintf(g_status, sizeof(g_status),
-				"drawn before the game's tonemapper (%s; its grade, bloom and UI apply): %llu frames, %llu at presentation, %llu without effects",
-				api_name(device_api(g_api.load())), (unsigned long long)g_before.load(), (unsigned long long)g_atPresent.load(),
-				(unsigned long long)g_lost.load());
+			std::snprintf(g_status, sizeof(g_status), "drawn before the game's %s (%s; %s apply): %llu frames, %llu at presentation, %llu without effects",
+				at_tonemapper() ? "tonemapper" : "upscaler", api_name(device_api(g_api.load())),
+				at_tonemapper() ? "its grade, bloom and UI" : "its antialiasing, grade, bloom and UI", (unsigned long long)g_before.load(),
+				(unsigned long long)g_atPresent.load(), (unsigned long long)g_lost.load());
 		else
 			std::snprintf(g_status, sizeof(g_status), "drawn at presentation (over the game's UI): %s",
-				g_found > 0 ? "a tonemapper is found, her pass is not drawn there yet" : "no tonemapper pass found yet");
+				!at_tonemapper() ? "her pass before the upscaler is not drawn yet"
+				: g_found > 0	 ? "a tonemapper is found, her pass is not drawn there yet"
+								 : "no tonemapper pass found yet");
 		g_presents = frame + 1;
 	}
 

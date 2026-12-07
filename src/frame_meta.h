@@ -40,6 +40,14 @@ namespace frame_meta
 	// kJitterPrev: the one given at the run before (the effect's JitterFrame picks it: for checking a game's frame order)
 	constexpr int kJitter = 15;
 	constexpr int kJitterPrev = 16;
+	// x = 1: her pass draws into the game's upscaler's INPUT (pretone's Path=upscaler): each pixel is one sample of the
+	// frame at its centre moved by kJitter, the upscaler averages them over frames - so the effect takes her picture at that
+	// very point, tests her against the game's depth texel of this pixel alone, and keeps nothing from frame to frame.
+	// y = 1: the depth the upscaler takes was copied for this pass (ASTRAINPUTDEPTH, layer::copy_input_depth) and is the
+	// one to test her against; 0: ReShade's depth add-on's pick.
+	// z = 1: ASTRASHOWN holds the picture the game presented of the scene colour the pass before this one sampled
+	// (layer::shown_at_present): this pass may add that pair to the game's measured tone curve.
+	constexpr int kInput = 17;
 
 	struct Values
 	{
@@ -58,6 +66,9 @@ namespace frame_meta
 		float depth_scale[2] = {0, 0}; // viewport / depth-buffer size this run (hdr only); (0, 0): not measured
 		float jitter[2] = {0, 0}, jitter_prev[2] = {0, 0};
 		int jitter_api = 0, jitter_prev_api = 0;
+		bool input = false;       // into the upscaler's input (hdr only)
+		bool input_depth = false; // ... with the depth it takes copied (input only)
+		bool tone_pair = false;   // ... with the picture shown of the pass before's scene (input only)
 	};
 
 	inline void put(float *out, int texel, float x, float y, float z, float w)
@@ -100,5 +111,6 @@ namespace frame_meta
 		put(out, kDepthScale, v.depth_scale[0], v.depth_scale[1], 0.0f, 0.0f);
 		put(out, kJitter, v.jitter[0], v.jitter[1], float(v.jitter_api), 0.0f);
 		put(out, kJitterPrev, v.jitter_prev[0], v.jitter_prev[1], float(v.jitter_prev_api), 0.0f);
+		put(out, kInput, v.input ? 1.0f : 0.0f, v.input && v.input_depth ? 1.0f : 0.0f, v.input && v.tone_pair ? 1.0f : 0.0f, 0.0f);
 	}
 }

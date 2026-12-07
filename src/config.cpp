@@ -109,14 +109,14 @@ namespace config
 		{
 			s.log_path = dir_of(effective_ini) + L"astra-reshade.log";
 			read_exposure(ini_value(effective_ini, L"tone", L"Exposure"), s.tone_exposure);
-			s.tone_present = _wcsicmp(ini_value(effective_ini, L"tone", L"Path").c_str(), L"present") == 0;
+			s.tone_path = tone_path_of(ini_value(effective_ini, L"tone", L"Path").c_str());
 			s.tone_engine = config_rules::clean_token(ini_value(effective_ini, L"tone", L"Engine"));
 		}
 		else
 		{
 			bool set2 = false;
 			read_exposure(steam_env::env_value(L"ASTRA_TONE_EXPOSURE", set2), s.tone_exposure);
-			s.tone_present = _wcsicmp(steam_env::env_value(L"ASTRA_TONE_PATH", set2).c_str(), L"present") == 0;
+			s.tone_path = tone_path_of(steam_env::env_value(L"ASTRA_TONE_PATH", set2).c_str());
 			s.tone_engine = config_rules::clean_token(steam_env::env_value(L"ASTRA_TONE_ENGINE", set2));
 		}
 		return s;

@@ -7,10 +7,17 @@
 // The Witcher 3 (5.02) and Cyberpunk 2077 (2.3) import all three by name (2026-12-07). A game that loads its SDK by
 // GetProcAddress instead is not seen: the effect then tests her as with no upscaler. [ASTRA] UpscalerJitter=0 in
 // ReShade.ini leaves the game's imports alone.
+// Read and logged too, for drawing her into the frame before the upscaler later (PRE-TAA-PLAN.md in the lane): what
+// the game tags for it (slSetTag / slSetTagForFrame, tags among slEvaluateFeature's inputs: the input colour, depth,
+// motion vectors - their sizes and formats), the frame constants beside the jitter, and whether the command list it
+// evaluates on is one this add-on knows. Nothing of it changes a call.
 #include "upscaler_rules.h"
 
 namespace upscaler
 {
+	/// From DllMain: marks every Direct3D 12 command list at its creation (private data), so the one the game evaluates
+	/// its upscaler on is recognised behind any wrapper.
+	void register_events();
 	/// Points the imports at the hooks. At the first present (the game's executable bound its imports at its start).
 	void install();
 	/// Puts the game's own entries back where ours still are: by DLL_PROCESS_DETACH of a FreeLibrary (ReShade unloads

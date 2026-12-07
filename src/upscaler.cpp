@@ -1,7 +1,10 @@
 #include "upscaler.h"
 #include "guard.h"
 #include "log.h"
+#include "pretone.h"
 #include <windows.h>
+#include <d3d12.h>
+#include <reshade.hpp>
 #include <atomic>
 #include <cstdarg>
 #include <cstdint>
@@ -33,11 +36,30 @@ namespace
 	constexpr size_t kFfxJitter = 16 + 8 + 7 * 48;
 	// XeSS (xess_d3d12.h): xess_d3d12_execute_params_t { six ID3D12Resource *; float jitterOffsetX, jitterOffsetY; ... }.
 	constexpr size_t kXessJitter = 6 * 8;
+	// Streamline, the rest of sl::Constants after the jitter: float2 mvecScale, cameraPinholeOffset; float3 cameraPos,
+	// Up, Right, Fwd; float cameraNear, Far, FOV, AspectRatio, motionVectorsInvalidValue; then sl::Boolean (a char:
+	// 0 false, 1 true, 2 invalid) depthInverted, cameraMotionIncluded, motionVectors3D, reset, orthographicProjection,
+	// motionVectorsDilated, motionVectorsJittered.
+	constexpr size_t kSlMvecScale = kSlJitter + 8;
+	constexpr size_t kSlNear = kSlJitter + 3 * 8 + 4 * 12;
+	constexpr size_t kSlDepthInverted = kSlNear + 5 * 4;
+	// sl::ResourceTag: BaseStructure; Resource *resource; BufferType type (uint32_t); ResourceLifecycle lifecycle (an
+	// enum); Extent extent {top, left, width, height} - 64 bytes, laid out in arrays. {4C6A5AAD-B445-496C-87FF-1AF3845BE653}.
+	constexpr size_t kSlTagSize = kSlBase + 8 + 4 + 4 + 16;
+	constexpr uint8_t kSlTagGuid[16] = {0xad, 0x5a, 0x6a, 0x4c, 0x45, 0xb4, 0x6c, 0x49, 0x87, 0xff, 0x1a, 0xf3, 0x84, 0x5b, 0xe6, 0x53};
+	// sl::Resource: BaseStructure; ResourceType type (a char, 0: a 2D texture); void *native, *memory, *view; uint32_t
+	// state (D3D12_RESOURCE_STATES), width, height, nativeFormat, ...
+	constexpr size_t kSlResNative = kSlBase + 8;
+	constexpr size_t kSlResState = kSlBase + 32;
+	constexpr size_t kSlResWidth = kSlBase + 36;
+	constexpr size_t kSlResFormat = kSlBase + 44;
 
 	using SetConstantsFn = int (*)(const void *values, const void *frame, const void *viewport);
 	using EvaluateFn = int (*)(uint32_t feature, const void *frame, const void **inputs, uint32_t count, void *cmd);
 	using FfxDispatchFn = uint32_t (*)(void *context, const void *desc);
 	using XessExecuteFn = int (*)(void *context, void *command_list, const void *params);
+	using SetTagFn = int (*)(const void *viewport, const void *tags, uint32_t count, void *cmd);
+	using SetTagForFrameFn = int (*)(const void *frame, const void *viewport, const void *tags, uint32_t count, void *cmd);
 
 	enum Which
 	{
@@ -45,6 +67,8 @@ namespace
 		kEvaluate,
 		kFfxDispatch,
 		kXessExecute,
+		kSetTag,
+		kSetTagForFrame,
 		kImports
 	};
 
@@ -60,16 +84,33 @@ namespace
 	int hook_evaluate(uint32_t feature, const void *frame, const void **inputs, uint32_t count, void *cmd);
 	uint32_t hook_ffx_dispatch(void *context, const void *desc);
 	int hook_xess_execute(void *context, void *command_list, const void *params);
+	int hook_set_tag(const void *viewport, const void *tags, uint32_t count, void *cmd);
+	int hook_set_tag_for_frame(const void *frame, const void *viewport, const void *tags, uint32_t count, void *cmd);
 
 	Import g_imports[kImports] = {
 		{"sl.interposer.dll", "slSetConstants", reinterpret_cast<void *>(&hook_set_constants)},
 		{"sl.interposer.dll", "slEvaluateFeature", reinterpret_cast<void *>(&hook_evaluate)},
 		{"amd_fidelityfx_loader_dx12.dll", "ffxDispatch", reinterpret_cast<void *>(&hook_ffx_dispatch)},
 		{"libxess.dll", "xessD3D12Execute", reinterpret_cast<void *>(&hook_xess_execute)},
+		{"sl.interposer.dll", "slSetTag", reinterpret_cast<void *>(&hook_set_tag)},
+		{"sl.interposer.dll", "slSetTagForFrame", reinterpret_cast<void *>(&hook_set_tag_for_frame)},
 	};
 
-	std::mutex g_lock; // the keeper, the trace, the status
+	std::mutex g_lock; // the keeper, the trace, the status, the tag book
 	Keeper g_keep;
+	upscaler_rules::TagBook g_tags;
+	// a Direct3D 12 command list was created: the game's resources are ID3D12Resource, its command lists answer
+	// GetPrivateData (on_init_command_list)
+	std::atomic<bool> g_d3d12{false};
+	// ours, on every Direct3D 12 command list at its creation: the add-on's reshade::api::command_list of it. The list
+	// a game hands its upscaler may be wrapped by ReShade, by Streamline's interposer, or both, in either order; each
+	// wrapper passes private data on to the list it wraps, so this finds ReShade's list behind any of them.
+	// {7B3E2A91-5C64-4D1F-9E08-A2B4C6D8E0F1}
+	const GUID kListGuid = {0x7b3e2a91, 0x5c64, 0x4d1f, {0x9e, 0x08, 0xa2, 0xb4, 0xc6, 0xd8, 0xe0, 0xf1}};
+	int g_listVerdict = -1; // the last logged: 1 the evaluated list is known, 0 it is not
+	int g_listLines = 0;
+	int g_constLines = 0;
+	char g_constLast[160] = "";
 	std::atomic<bool> g_off{false}; // a read of a game's call faulted: the hooks only call on from then
 	bool g_installed = false;
 	bool g_seen[kImports] = {};
@@ -125,6 +166,216 @@ namespace
 		return v;
 	}
 
+	uint32_t u32_at(const void *p, size_t offset)
+	{
+		uint32_t v;
+		std::memcpy(&v, static_cast<const uint8_t *>(p) + offset, sizeof v);
+		return v;
+	}
+
+	// ---- what the game tags for its upscaler: read and logged only, for drawing her before it later ---------------
+	// (PRE-TAA-PLAN.md in the lane). Nothing here changes a call: the tags go on to Streamline as they came.
+	constexpr uint32_t kTagsAtOnce = 16;
+
+	struct TagRead
+	{
+		upscaler_rules::Tag tag[kTagsAtOnce];
+		uint32_t n = 0;
+		bool foreign = false; // a structure that is no sl::ResourceTag (a newer SDK's layout): not read
+	};
+
+	/// One sl::ResourceTag at `t`. Under a guard: a pointer of the game's that faults ends the reading, not the game.
+	void read_tag(const uint8_t *t, TagRead &out)
+	{
+		if (std::memcmp(t + kSlGuidAt, kSlTagGuid, sizeof kSlTagGuid) != 0)
+		{
+			out.foreign = true;
+			return;
+		}
+		upscaler_rules::Tag g;
+		g.type = u32_at(t, kSlBase + 8);
+		g.lifecycle = u32_at(t, kSlBase + 12);
+		g.ey = u32_at(t, kSlBase + 16);
+		g.ex = u32_at(t, kSlBase + 20);
+		g.ew = u32_at(t, kSlBase + 24);
+		g.eh = u32_at(t, kSlBase + 28);
+		const uint8_t *res = nullptr;
+		std::memcpy(&res, t + kSlBase, sizeof res);
+		if (res != nullptr)
+		{
+			void *native = nullptr;
+			std::memcpy(&native, res + kSlResNative, sizeof native);
+			g.native = uint64_t(uintptr_t(native));
+			g.state = u32_at(res, kSlResState);
+			g.width = u32_at(res, kSlResWidth);
+			g.height = u32_at(res, kSlResWidth + 4);
+			g.format = u32_at(res, kSlResFormat);
+			// the game need not fill size and format in Direct3D 12: the resource itself says them
+			if (native != nullptr && g_d3d12.load() && res[kSlBase] == 0)
+			{
+				const D3D12_RESOURCE_DESC d = static_cast<ID3D12Resource *>(native)->GetDesc();
+				g.width = uint32_t(d.Width);
+				g.height = d.Height;
+				g.format = uint32_t(d.Format);
+			}
+		}
+		if (out.n < kTagsAtOnce)
+			out.tag[out.n++] = g;
+	}
+
+	const char *lifecycle_name(uint32_t l)
+	{
+		return l == 0 ? "valid only now" : l == 1 ? "valid until present" : l == 2 ? "valid until evaluated" : "lifecycle ?";
+	}
+
+	bool g_loggedForeign = false;
+	// the newest input colour tagged (Streamline's buffer type 3): what her pass before the upscaler draws into; the newest
+	// depth (type 0): what she is tested against there
+	upscaler_rules::Tag g_colour, g_depthTag;
+
+	void log_tags(const TagRead &r, const char *via)
+	{
+		std::lock_guard<std::mutex> hold(g_lock);
+		for (uint32_t i = 0; i < r.n; ++i)
+		{
+			const upscaler_rules::Tag &t = r.tag[i];
+			if (t.type == 3)
+				g_colour = t;
+			else if (t.type == 0)
+				g_depthTag = t;
+			int resources = 0;
+			if (!g_tags.seen(t, &resources))
+				continue;
+			char extent[64] = "";
+			if (t.ew != 0 && t.eh != 0)
+				std::snprintf(extent, sizeof extent, ", extent %ux%u at %u,%u", t.ew, t.eh, t.ex, t.ey);
+			logf("upscaler: tag by %s: %u %s %ux%u, DXGI format %u, state 0x%x, %s%s (%d resource%s so far as this type)", via, t.type,
+				upscaler_rules::buffer_name(t.type), t.width, t.height, t.format, t.state, lifecycle_name(t.lifecycle), extent, resources,
+				resources == 1 ? "" : "s");
+		}
+		if (r.foreign && !g_loggedForeign)
+		{
+			g_loggedForeign = true;
+			logf("upscaler: a tag by %s is no sl::ResourceTag of the layout this add-on reads (a newer Streamline?): not read", via);
+		}
+	}
+
+	/// The tags of one slSetTag / slSetTagForFrame call, read and logged.
+	void tags_seen(const void *tags, uint32_t count, Which w, const char *via)
+	{
+		if (g_off || tags == nullptr || count == 0)
+			return;
+		TagRead r;
+		struct
+		{
+			const void *tags;
+			uint32_t count;
+			TagRead *r;
+		} a{tags, count, &r};
+		if (!guard::run(via, [&a] {
+				for (uint32_t i = 0; i < a.count && i < kTagsAtOnce; ++i)
+					read_tag(static_cast<const uint8_t *>(a.tags) + i * kSlTagSize, *a.r);
+			}))
+		{
+			fault(via);
+			return;
+		}
+		{
+			std::lock_guard<std::mutex> hold(g_lock);
+			char what[48];
+			std::snprintf(what, sizeof what, "(%u tag%s)", count, count == 1 ? "" : "s");
+			first_call(w, what);
+		}
+		log_tags(r, via);
+	}
+
+	int hook_set_tag(const void *viewport, const void *tags, uint32_t count, void *cmd)
+	{
+		tags_seen(tags, count, kSetTag, "slSetTag");
+		return reinterpret_cast<SetTagFn>(g_imports[kSetTag].original)(viewport, tags, count, cmd);
+	}
+
+	int hook_set_tag_for_frame(const void *frame, const void *viewport, const void *tags, uint32_t count, void *cmd)
+	{
+		tags_seen(tags, count, kSetTagForFrame, "slSetTagForFrame");
+		return reinterpret_cast<SetTagForFrameFn>(g_imports[kSetTagForFrame].original)(frame, viewport, tags, count, cmd);
+	}
+
+	/// The frame constants beside the jitter that drawing her into the frame needs (her motion vectors, her depth),
+	/// logged at the first call and whenever one changes (`reset`, a camera cut, is left out: it changes on its own).
+	void log_constants(const void *values)
+	{
+		struct
+		{
+			const void *values;
+			float mx, my, nearz, farz, fov;
+			uint8_t b[7];
+		} r{values, 0, 0, 0, 0, 0, {}};
+		if (!guard::run("upscaler: slSetConstants (the rest)", [&r] {
+				r.mx = float_at(r.values, kSlMvecScale);
+				r.my = float_at(r.values, kSlMvecScale + 4);
+				r.nearz = float_at(r.values, kSlNear);
+				r.farz = float_at(r.values, kSlNear + 4);
+				r.fov = float_at(r.values, kSlNear + 8);
+				std::memcpy(r.b, static_cast<const uint8_t *>(r.values) + kSlDepthInverted, sizeof r.b);
+			}))
+			return;
+		auto yn = [](uint8_t b) { return b == 0 ? "no" : b == 1 ? "yes" : "?"; };
+		char line[160];
+		std::snprintf(line, sizeof line, "mvecScale %.5f %.5f, depth inverted %s, camera motion in the vectors %s, 3D vectors %s, dilated %s, jittered %s",
+			r.mx, r.my, yn(r.b[0]), yn(r.b[1]), yn(r.b[2]), yn(r.b[5]), yn(r.b[6]));
+		std::lock_guard<std::mutex> hold(g_lock);
+		if (g_constLines >= 8 || std::strcmp(line, g_constLast) == 0)
+			return;
+		++g_constLines;
+		std::memcpy(g_constLast, line, sizeof line);
+		logf("upscaler: frame constants: %s; near %.3f far %.1f fov %.3f", line, r.nearz, r.farz, r.fov);
+	}
+
+	/// The command list the game evaluates its upscaler on: is it one of ReShade's this add-on can draw her pass on
+	/// (kListGuid)? Logged at the first evaluation and whenever the answer changes. Returns ReShade's list, or null.
+	reshade::api::command_list *check_list(void *cmd)
+	{
+		if (!g_d3d12.load() || cmd == nullptr)
+			return nullptr;
+		struct
+		{
+			void *cmd;
+			void *found;
+			HRESULT hr;
+		} r{cmd, nullptr, E_FAIL};
+		if (!guard::run("upscaler: the evaluated command list", [&r] {
+				UINT size = sizeof r.found;
+				r.hr = static_cast<ID3D12Object *>(r.cmd)->GetPrivateData(kListGuid, &size, &r.found);
+			}))
+			return nullptr;
+		const int verdict = SUCCEEDED(r.hr) && r.found != nullptr ? 1 : 0;
+		auto *const list = verdict ? static_cast<reshade::api::command_list *>(r.found) : nullptr;
+		std::lock_guard<std::mutex> hold(g_lock);
+		if (verdict == g_listVerdict || g_listLines >= 8)
+			return list;
+		g_listVerdict = verdict;
+		++g_listLines;
+		if (verdict)
+			logf("upscaler: the game evaluates its upscaler on a command list this add-on knows (ReShade's %p, the game's %p): her pass "
+				 "can be drawn there",
+				r.found, r.cmd);
+		else
+			logf("upscaler: the game evaluates its upscaler on a command list this add-on does not know (%p, GetPrivateData 0x%08lx)", r.cmd,
+				(unsigned long)r.hr);
+		return list;
+	}
+
+	void on_init_command_list(reshade::api::command_list *cmd)
+	{
+		if (cmd->get_device()->get_api() != reshade::api::device_api::d3d12)
+			return;
+		g_d3d12 = true;
+		auto *native = reinterpret_cast<ID3D12GraphicsCommandList *>(cmd->get_native());
+		if (native != nullptr)
+			native->SetPrivateData(kListGuid, sizeof cmd, &cmd);
+	}
+
 	int hook_set_constants(const void *values, const void *frame, const void *viewport)
 	{
 		if (!g_off && values != nullptr && frame != nullptr)
@@ -152,6 +403,8 @@ namespace
 			}
 			else
 				fault("slSetConstants");
+			if (!g_off)
+				log_constants(values);
 		}
 		return reinterpret_cast<SetConstantsFn>(g_imports[kSetConstants].original)(values, frame, viewport);
 	}
@@ -165,24 +418,62 @@ namespace
 				const void *frame;
 				const void **inputs;
 				uint32_t count, index, vp;
-			} r{frame, inputs, count, 0, upscaler_rules::kAnyViewport};
+				TagRead *tags;
+				uint32_t kinds[8]; // the inputs' structure types (their GUIDs' first 32 bits), for the first call's line
+			} r{frame, inputs, count, 0, upscaler_rules::kAnyViewport, nullptr, {}};
+			TagRead local; // tags handed with the evaluation itself
+			r.tags = &local;
 			if (guard::run("upscaler: slEvaluateFeature", [&r] {
 					r.index = frame_index(r.frame);
 					for (uint32_t i = 0; r.inputs != nullptr && i < r.count; ++i)
 					{
 						const uint8_t *s = static_cast<const uint8_t *>(r.inputs[i]);
-						if (s != nullptr && std::memcmp(s + kSlGuidAt, kSlViewportGuid, sizeof kSlViewportGuid) == 0)
+						if (s == nullptr)
+							continue;
+						if (i < 8)
+							r.kinds[i] = u32_at(s, kSlGuidAt);
+						if (std::memcmp(s + kSlGuidAt, kSlViewportGuid, sizeof kSlViewportGuid) == 0)
 							std::memcpy(&r.vp, s + kSlBase, sizeof r.vp);
+						else if (std::memcmp(s + kSlGuidAt, kSlTagGuid, sizeof kSlTagGuid) == 0)
+							read_tag(s, *r.tags);
 					}
 				}))
 			{
-				std::lock_guard<std::mutex> hold(g_lock);
-				const bool known = g_keep.evaluated(r.vp, r.index) || (r.vp != upscaler_rules::kAnyViewport && g_keep.evaluated(upscaler_rules::kAnyViewport, r.index));
-				g_evaluations += known ? 1 : 0;
-				char what[96];
-				std::snprintf(what, sizeof what, "(feature %u, viewport %u, frame %u%s)", feature, r.vp, r.index, known ? "" : ": no constants for it");
-				first_call(kEvaluate, what);
-				trace(" E%u%s", r.index, known ? "" : "?");
+				{
+					std::lock_guard<std::mutex> hold(g_lock);
+					const bool known = g_keep.evaluated(r.vp, r.index) || (r.vp != upscaler_rules::kAnyViewport && g_keep.evaluated(upscaler_rules::kAnyViewport, r.index));
+					g_evaluations += known ? 1 : 0;
+					char what[200];
+					int used = std::snprintf(what, sizeof what, "(feature %u, viewport %u, frame %u%s; %u input%s:", feature, r.vp, r.index,
+						known ? "" : ": no constants for it", count, count == 1 ? "" : "s");
+					for (uint32_t i = 0; i < count && i < 8 && used > 0 && size_t(used) + 12 < sizeof what; ++i)
+						used += std::snprintf(what + used, sizeof what - size_t(used), " %08x", r.kinds[i]);
+					if (used > 0 && size_t(used) + 2 < sizeof what)
+						std::snprintf(what + used, sizeof what - size_t(used), ")");
+					first_call(kEvaluate, what);
+					trace(" E%u%s", r.index, known ? "" : "?");
+				}
+				log_tags(local, "slEvaluateFeature");
+				// her pass into the input colour, before the upscaler runs ([tone] Path=upscaler; pretone decides)
+				if (reshade::api::command_list *list = check_list(cmd))
+				{
+					upscaler_rules::Tag colour, depth;
+					{
+						std::lock_guard<std::mutex> hold(g_lock);
+						colour = g_colour;
+						depth = g_depthTag;
+					}
+					pretone::upscaler_seen();
+					// an image off the resource's corner is not drawn into (pretone draws at the corner), nor tested against
+					if (colour.native != 0 && colour.ex == 0 && colour.ey == 0)
+					{
+						pretone::Tagged c, d;
+						c.native = colour.native, c.state = colour.state, c.w = colour.ew, c.h = colour.eh;
+						if (depth.native != 0 && depth.ex == 0 && depth.ey == 0)
+							d.native = depth.native, d.state = depth.state, d.w = depth.ew, d.h = depth.eh;
+						pretone::at_upscaler(list, c, d);
+					}
+				}
 			}
 			else
 				fault("slEvaluateFeature");
@@ -301,6 +592,11 @@ namespace
 
 namespace upscaler
 {
+	void register_events()
+	{
+		reshade::register_event<reshade::addon_event::init_command_list>(on_init_command_list);
+	}
+
 	void install()
 	{
 		if (g_installed)

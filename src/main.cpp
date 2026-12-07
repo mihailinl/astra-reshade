@@ -135,7 +135,7 @@ namespace
 		float exposure = g_settings.tone_exposure;
 		reshade::get_config_value(nullptr, "ASTRA", "ToneExposure", exposure);
 		layer::tone_exposure() = std::clamp(exposure, 0.1f, 8.0f);
-		pretone::path() = g_settings.tone_present ? 1 : 0;
+		pretone::path() = g_settings.tone_path;
 	}
 
 	void save_overlay_settings()
@@ -163,7 +163,7 @@ namespace
 	/// At the start of Present, before ReShade renders its effects: her placement and the newest camera go to
 	/// the engine, and the compositor learns the camera of the frame being presented. (After the effects - the
 	/// reshade_present event - her picture would land one frame behind the world: a ghost on every fast turn.)
-	void on_present(command_queue *, swapchain *swap, const rect *, const rect *, uint32_t, const rect *)
+	void on_present(command_queue *queue, swapchain *swap, const rect *, const rect *, uint32_t, const rect *)
 	{
 		LARGE_INTEGER began, hz, mark;
 		QueryPerformanceCounter(&began);
@@ -178,6 +178,8 @@ namespace
 		mark = began;
 		pretone::present_begins(); // first: no pass of hers on a recording thread from here to ReShade's Present work's end
 		g_beginsMs += since(mark);
+		layer::shown_at_present(queue, swap); // what the game shows of the scene her pass before its upscaler sampled
+		g_presentedMs += since(mark);
 		++g_frame;
 		{
 			present_pace::Report r;
@@ -367,7 +369,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 			g_settings = config::load(astra);
 			g_log = _wfsopen(g_settings.log_path.c_str(), L"a", _SH_DENYWR); // readable while the game runs (_wfopen_s shares nothing)
 			logf("---- Astra (astra-reshade) loaded; settings from %ls; engine port %d%s; tone: exposure %.2f, path %s%s%s", g_settings.source.c_str(),
-				g_settings.port, g_settings.token.empty() ? "" : ", token set", g_settings.tone_exposure, g_settings.tone_present ? "present" : "auto",
+				g_settings.port, g_settings.token.empty() ? "" : ", token set", g_settings.tone_exposure, g_settings.tone_path == 1 ? "present" : g_settings.tone_path == 2 ? "upscaler" : "auto",
 				g_settings.tone_engine.empty() ? "" : ", engine ", g_settings.tone_engine.c_str());
 			if (!seeded.empty())
 				logf("ReShade.ini: set what her effect needs and it lacked:%s", seeded.c_str());
@@ -377,6 +379,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 		layer::install();
 		livetune::install(g_settings.log_path.substr(0, g_settings.log_path.find_last_of(L"\\/") + 1)); // astra-tune.ini beside the log
 		pretone::install(begin_frame, g_settings.tone_engine);
+		upscaler::register_events();
 		reshade::register_event<reshade::addon_event::present>(on_present);
 		reshade::register_event<reshade::addon_event::destroy_device>(on_destroy_device);
 		reshade::register_overlay("Astra", on_overlay);

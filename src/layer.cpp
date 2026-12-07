@@ -34,7 +34,7 @@ namespace layer
 			resource_view srv = {0};
 		};
 
-		std::atomic<bool> g_active{false}, g_hdrPass{false};
+		std::atomic<bool> g_active{false}, g_hdrPass{false}, g_inputPass{false}; // input: into the upscaler's input (hdr only)
 		std::atomic<uint32_t> g_hdrVpW{0}, g_hdrVpH{0}; // the tonemapper's viewport this hdr pass (0, 0: none/Present)
 		// the depth buffer ReShade's depth add-on had bound at the last run of the effects (0, 0: none) - read by
 		// pretone on a recording thread to tell the main view's tonemapper from a scene capture's (passfind.h)
@@ -58,6 +58,21 @@ namespace layer
 		ULONGLONG g_nextOpen = 0;
 
 		Layer g_world, g_depth, g_sunMap;
+		// her pass into the upscaler's input: the depth the game hands its upscaler, copied in step (ASTRAINPUTDEPTH,
+		// copy_input_depth); its description, whether it was copied for the pass about to run and the image of it the
+		// upscaler reads (the tag's extent)
+		Layer g_inputDepth;
+		resource_desc g_inputDepthDesc;
+		bool g_inputDepthCopied = false;
+		uint32_t g_inputDepthW = 0, g_inputDepthH = 0;
+		bool g_inputDepthFailSaid = false;
+		// ... and the game's tone curve measured (ASTRASHOWN, shown_at_present): the picture it presented, copied at the
+		// Present after a pass into the upscaler's input ran - the effect pairs it with the scene colour it sampled in that
+		// pass (AstraToneHdr) at the next one. g_inputRan: a pass into the input ran since the last Present; g_shownPair:
+		// the copy holds the picture of the frame whose scene colour that pass sampled
+		Layer g_shown;
+		resource_desc g_shownDesc;
+		bool g_inputRan = false, g_shownPair = false, g_shownBind = false, g_shownFailSaid = false;
 		Layer g_frameMeta; // frame_meta.h: what the effect reads in step with the frame it draws (ASTRAFRAME)
 		bool g_frameMetaFailed = false;
 		float g_metaHeld[frame_meta::kTexels * 4] = {}; // what the texture holds (once g_metaKnown)
@@ -196,6 +211,12 @@ namespace layer
 			destroy(dev, g_sunMap);
 			destroy(dev, g_toneLut);
 			destroy(dev, g_frameMeta);
+			destroy(dev, g_inputDepth);
+			g_inputDepthDesc = resource_desc();
+			g_inputDepthCopied = false;
+			destroy(dev, g_shown);
+			g_shownDesc = resource_desc();
+			g_inputRan = g_shownPair = g_shownBind = false;
 			g_frameMetaFailed = false;
 			g_metaKnown = false;
 			g_retiredLayers.collect(~uint64_t(0) >> 1, [dev](Layer &l) { destroy(dev, l); }); // the GPU was waited for
@@ -256,6 +277,9 @@ namespace layer
 			runtime->update_texture_bindings("ASTRASUN", g_sunMap.srv, g_sunMap.srv);
 			runtime->update_texture_bindings("ASTRATONE", g_toneLut.srv, g_toneLut.srv);
 			runtime->update_texture_bindings("ASTRAFRAME", g_frameMeta.srv, g_frameMeta.srv);
+			runtime->update_texture_bindings("ASTRAINPUTDEPTH", g_inputDepth.srv, g_inputDepth.srv);
+			runtime->update_texture_bindings("ASTRASHOWN", g_shown.srv, g_shown.srv);
+			g_shownBind = false;
 		}
 
 		/// tone.h's model into the effect's uniforms (only her pass before the tonemapper reads them).
@@ -640,6 +664,11 @@ namespace layer
 				make_tone_lut(runtime); // on the present thread only (an upload): pretone waits for it (tone_ready)
 			if (!make_frame_meta(runtime))
 				return; // the effect reads zeros: she is not drawn, the game passes through
+			if (g_shownBind)
+			{
+				runtime->update_texture_bindings("ASTRASHOWN", g_shown.srv, g_shown.srv); // made at a Present (no runtime there)
+				g_shownBind = false;
+			}
 			bool on = g_active && (!hdr || g_toneLut.tex.handle != 0) && open_mapping();
 			if (hdr && on)
 				set_tone(runtime);
@@ -659,6 +688,9 @@ namespace layer
 			frame_meta::Values v;
 			v.run = g_runs;
 			v.hdr = hdr;
+			v.input = hdr && g_inputPass;
+			v.input_depth = v.input && g_inputDepthCopied;
+			v.tone_pair = v.input && g_shownPair; // the picture shown after the pass before, of the scene it sampled
 			view::Pose host;
 			float shadow;
 			{
@@ -731,7 +763,13 @@ namespace layer
 					v.jitter_prev[0] = before.x, v.jitter_prev[1] = before.y, v.jitter_prev_api = before.api;
 				}
 			}
-			if (hdr)
+			if (v.input_depth)
+			{
+				// the depth the upscaler takes: the part of it the game drew is the tag's extent
+				v.depth_scale[0] = float(g_inputDepthW) / float(g_inputDepthDesc.texture.width);
+				v.depth_scale[1] = float(g_inputDepthH) / float(g_inputDepthDesc.texture.height);
+			}
+			else if (hdr)
 			{
 				// the depth buffer may be on its own padded grid, never assumed the same as the scene colour's: measured
 				// fresh this run (at its top), against whatever size ReShade's own depth add-on actually picked
@@ -765,7 +803,11 @@ namespace layer
 			char name[64] = "";
 			runtime->get_technique_effect_name(technique, name);
 			if (std::strcmp(name, kEffect) == 0)
+			{
 				++g_herRuns;
+				if (g_inputPass)
+					g_inputRan = true; // its scene colour sampled (AstraToneHdr): the coming Present copies what the game shows of it
+			}
 		}
 
 		void on_destroy_effect_runtime(effect_runtime *runtime)
@@ -793,12 +835,142 @@ namespace layer
 		return g_active;
 	}
 
-	void set_hdr_pass(bool hdr, unsigned long long frame, uint32_t vp_w, uint32_t vp_h)
+	void set_hdr_pass(bool hdr, unsigned long long frame, uint32_t vp_w, uint32_t vp_h, bool input)
 	{
 		g_passFrame = frame;
 		g_hdrPass = hdr;
+		g_inputPass = hdr && input;
 		g_hdrVpW = vp_w;
 		g_hdrVpH = vp_h;
+		if (!hdr || !input)
+			g_inputDepthCopied = false; // copied for one pass only
+	}
+
+	bool copy_input_depth(effect_runtime *runtime, command_list *cmd, uint64_t depth, uint32_t state, uint32_t w, uint32_t h)
+	{
+		g_inputDepthCopied = false;
+		// D3D12_RESOURCE_STATES has no bit this high: Streamline's "state unknown" (a menu's tag)
+		if (runtime == nullptr || cmd == nullptr || depth == 0 || state >= 0x80000000u)
+			return false;
+		device *dev = cmd->get_device();
+		if (dev->get_api() != device_api::d3d12 || runtime->get_device() != dev)
+			return false;
+		const resource game = {depth};
+		const resource_desc d = dev->get_resource_desc(game);
+		const format typeless = format_to_typeless(d.texture.format);
+		const format typed = format_to_default_typed(typeless);
+		if (d.type != resource_type::texture_2d || d.texture.samples != 1 || d.texture.depth_or_layers != 1 || typed == typeless)
+		{
+			if (!g_inputDepthFailSaid)
+			{
+				g_inputDepthFailSaid = true;
+				logf("layer: the depth the game's upscaler takes is no plain 2D texture with a view format this add-on knows (format %u, %u "
+					 "samples): ReShade's depth add-on's pick instead",
+					uint32_t(d.texture.format), uint32_t(d.texture.samples));
+			}
+			return false;
+		}
+		if (g_inputDepth.tex.handle == 0 || g_inputDepthDesc.texture.width != d.texture.width || g_inputDepthDesc.texture.height != d.texture.height ||
+			g_inputDepthDesc.texture.levels != d.texture.levels || g_inputDepthDesc.texture.format != typeless)
+		{
+			retire(g_inputDepth); // a frame in flight may still read it
+			g_inputDepthDesc = resource_desc(d.texture.width, d.texture.height, 1, d.texture.levels, typeless, 1, memory_heap::default_,
+				resource_usage::shader_resource | resource_usage::copy_dest);
+			if (!dev->create_resource(g_inputDepthDesc, nullptr, resource_usage::shader_resource, &g_inputDepth.tex))
+			{
+				g_inputDepth = Layer();
+				g_inputDepthDesc = resource_desc();
+				return false;
+			}
+			dev->set_resource_name(g_inputDepth.tex, "Astra: the depth the game's upscaler takes");
+			if (!dev->create_resource_view(g_inputDepth.tex, resource_usage::shader_resource, resource_view_desc(typed), &g_inputDepth.srv))
+			{
+				dev->destroy_resource(g_inputDepth.tex); // never used by the GPU
+				g_inputDepth = Layer();
+				g_inputDepthDesc = resource_desc();
+				return false;
+			}
+			// a new texture: bound once (the descriptor is written now; the copy below fills it in step from here on)
+			runtime->update_texture_bindings("ASTRAINPUTDEPTH", g_inputDepth.srv, g_inputDepth.srv);
+			logf("layer: the depth the game's upscaler takes (%ux%u, format %u) is copied for her pass before it", d.texture.width,
+				d.texture.height, uint32_t(d.texture.format));
+		}
+		const resource_usage was = resource_usage(state);
+		if (was != resource_usage::copy_source)
+			cmd->barrier(game, was, resource_usage::copy_source);
+		cmd->barrier(g_inputDepth.tex, resource_usage::shader_resource, resource_usage::copy_dest);
+		cmd->copy_resource(game, g_inputDepth.tex);
+		cmd->barrier(g_inputDepth.tex, resource_usage::copy_dest, resource_usage::shader_resource);
+		if (was != resource_usage::copy_source)
+			cmd->barrier(game, resource_usage::copy_source, was);
+		g_inputDepthW = w != 0 && w <= d.texture.width ? w : d.texture.width;
+		g_inputDepthH = h != 0 && h <= d.texture.height ? h : d.texture.height;
+		g_inputDepthCopied = true;
+		return true;
+	}
+
+	void shown_at_present(command_queue *queue, swapchain *swap)
+	{
+		const bool ran = g_inputRan;
+		g_inputRan = false;
+		g_shownPair = false;
+		if (!ran || queue == nullptr || swap == nullptr)
+			return; // no pass into the upscaler's input this frame: nothing to pair the picture with
+		device *dev = swap->get_device();
+		if (dev == nullptr || dev->get_api() != device_api::d3d12)
+			return;
+		const resource bb = swap->get_current_back_buffer();
+		if (bb.handle == 0)
+			return;
+		const resource_desc d = dev->get_resource_desc(bb);
+		const format typeless = format_to_typeless(d.texture.format);
+		const format typed = format_to_default_typed(typeless, 0); // the values as stored (an sRGB picture stays encoded)
+		if (d.type != resource_type::texture_2d || d.texture.samples != 1 || typed == typeless)
+		{
+			if (!g_shownFailSaid)
+			{
+				g_shownFailSaid = true;
+				logf("layer: the presented picture (format %u, %u samples) cannot be copied: the game's tone curve is not measured",
+					uint32_t(d.texture.format), uint32_t(d.texture.samples));
+			}
+			return;
+		}
+		if (g_shown.tex.handle == 0 || g_shownDesc.texture.width != d.texture.width || g_shownDesc.texture.height != d.texture.height ||
+			g_shownDesc.texture.levels != d.texture.levels || g_shownDesc.texture.depth_or_layers != d.texture.depth_or_layers ||
+			g_shownDesc.texture.format != typeless)
+		{
+			retire(g_shown); // a frame in flight may still read it
+			g_shownDesc = resource_desc(d.texture.width, d.texture.height, d.texture.depth_or_layers, d.texture.levels, typeless, 1,
+				memory_heap::default_, resource_usage::shader_resource | resource_usage::copy_dest);
+			if (!dev->create_resource(g_shownDesc, nullptr, resource_usage::shader_resource, &g_shown.tex))
+			{
+				g_shown = Layer();
+				g_shownDesc = resource_desc();
+				return;
+			}
+			dev->set_resource_name(g_shown.tex, "Astra: the picture the game presented, for its tone curve");
+			if (!dev->create_resource_view(g_shown.tex, resource_usage::shader_resource, resource_view_desc(typed), &g_shown.srv))
+			{
+				dev->destroy_resource(g_shown.tex); // never used by the GPU
+				g_shown = Layer();
+				g_shownDesc = resource_desc();
+				return;
+			}
+			g_shownBind = true; // bound at the next run of the effects
+			logf("layer: the presented picture (%ux%u, format %u) is copied after her passes into the upscaler's input: the game's tone "
+				 "curve is measured from it",
+				d.texture.width, d.texture.height, uint32_t(d.texture.format));
+		}
+		command_list *cmd = queue->get_immediate_command_list();
+		if (cmd == nullptr)
+			return;
+		const resource r[2] = {bb, g_shown.tex};
+		const resource_usage from[2] = {resource_usage::present, resource_usage::shader_resource};
+		const resource_usage to[2] = {resource_usage::copy_source, resource_usage::copy_dest};
+		cmd->barrier(2, r, from, to);
+		cmd->copy_resource(bb, g_shown.tex);
+		cmd->barrier(2, r, to, from);
+		g_shownPair = !g_shownBind; // a texture made just now is bound at the next run: paired from the one after
 	}
 
 	void set_tone_wanted(bool wanted)
