@@ -107,6 +107,15 @@ depth (1 m bands)". Expect stripes 1 m apart that sit still on walls and the flo
 
 Set `DebugView` back to "Composite".
 
+**The upscaler's jitter** (grass or a fence at her feet under DLSS/DLAA, FSR or XeSS): the log says `upscaler: the
+game calls ...` (which of Streamline, FidelityFX, XeSS it imports) and, once, a trace of the first frames' events. With
+her linked, `DebugView` "Game depth, jitter undone by JitterSign" should show bands that hold still on the ground
+where "Game depth" shimmers; "Game depth moved since the frame before" is near black on flat ground with the right
+`JitterSign` (The Witcher 3: -1, -1). `[ASTRA] UpscalerJitter=0` in `ReShade.ini` leaves the game's imports alone.
+Knobs can be changed without the overlay while the game runs: `astra-tune.ini` beside the add-on, `Name=value` lines
+(`DebugView=4`, `JitterSign=-1,-1`), `retrace=<anything new>` for a fresh event trace; an edited
+`AstraPassthrough.fx` in the game's shader folder is reloaded by itself.
+
 Seen 2026-10-14 with no depth setting changed (the `ReShade.ini` the manual install shipped then, the keys the add-on now sets; native resolution, TSR at the game's
 defaults): the bands sat still on the ground and the trees, finer near the camera, the sky clear; no Generic Depth
 pick, no copy before clears, no `r.RDG.TransientAllocator=0`. `DebugView` can be set without the overlay:

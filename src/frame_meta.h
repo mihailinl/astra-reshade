@@ -14,7 +14,7 @@
 
 namespace frame_meta
 {
-	constexpr int kTexels = 16; // one row of RGBA32F: 256 bytes, D3D12's row pitch alignment
+	constexpr int kTexels = 32; // one row of RGBA32F: 512 bytes, a multiple of D3D12's row pitch alignment (256)
 
 	// what each texel holds (x, y, z, w); the effect declares the same indices as `static const int AstraFrame<Name>`
 	constexpr int kRect = 0;      // her rectangle of the whole picture in uv: x, y, width, height (0 0 1 1: no crop)
@@ -35,6 +35,11 @@ namespace frame_meta
 	// pick, per axis - the depth buffer's uv scale, for a game whose depth is on a padded grid too (phase B). (0, 0):
 	// not measured this run (the Present path, or no depth add-on bound one) - the effect falls back to its own knob.
 	constexpr int kDepthScale = 14;
+	// the game's upscaler (upscaler_rules.h): the sub-pixel jitter its depth was drawn with, in its render pixels as the game
+	// gave it to the upscaler, and which upscaler (upscaler_rules::Api; 0: none known - she is tested as with no upscaler).
+	// kJitterPrev: the one given at the run before (the effect's JitterFrame picks it: for checking a game's frame order)
+	constexpr int kJitter = 15;
+	constexpr int kJitterPrev = 16;
 
 	struct Values
 	{
@@ -51,6 +56,8 @@ namespace frame_meta
 		bool sun = false;
 		uint64_t run = 0;
 		float depth_scale[2] = {0, 0}; // viewport / depth-buffer size this run (hdr only); (0, 0): not measured
+		float jitter[2] = {0, 0}, jitter_prev[2] = {0, 0};
+		int jitter_api = 0, jitter_prev_api = 0;
 	};
 
 	inline void put(float *out, int texel, float x, float y, float z, float w)
@@ -91,5 +98,7 @@ namespace frame_meta
 		put(out, kSunParams, v.sun_half, v.sun_near, v.sun_n, v.sun ? 1.0f : 0.0f);
 		put(out, kRun, float(v.run & 0xFFFFFF), 0.0f, 0.0f, 0.0f);
 		put(out, kDepthScale, v.depth_scale[0], v.depth_scale[1], 0.0f, 0.0f);
+		put(out, kJitter, v.jitter[0], v.jitter[1], float(v.jitter_api), 0.0f);
+		put(out, kJitterPrev, v.jitter_prev[0], v.jitter_prev[1], float(v.jitter_prev_api), 0.0f);
 	}
 }

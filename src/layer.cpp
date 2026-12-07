@@ -6,6 +6,7 @@
 #include "pretone_rules.h"
 #include "ring.h"
 #include "tone.h"
+#include "upscaler.h"
 #include <windows.h>
 #include <algorithm>
 #include <atomic>
@@ -662,6 +663,16 @@ namespace layer
 					v.shadow = shadow;
 				}
 				v.sun = sun_map;
+			}
+			// the game's upscaler's jitter: where in each pixel its depth was sampled this frame (asked at every run: it ages there)
+			{
+				upscaler_rules::Jitter before;
+				const upscaler_rules::Jitter j = upscaler::at_present(&before);
+				if (v.active)
+				{
+					v.jitter[0] = j.x, v.jitter[1] = j.y, v.jitter_api = j.api;
+					v.jitter_prev[0] = before.x, v.jitter_prev[1] = before.y, v.jitter_prev_api = before.api;
+				}
 			}
 			if (hdr)
 			{

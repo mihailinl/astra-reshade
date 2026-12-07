@@ -3,10 +3,12 @@
 #include "camera_pace.h"
 #include "config_rules.h"
 #include "frame_meta.h"
+#include "upscaler_rules.h"
 #include "hello_rules.h"
 #include "lines.h"
 #include "outbox.h"
 #include "passfind.h"
+#include "present_pace.h"
 #include "pretone_rules.h"
 #include "provider_core.h"
 #include "ring.h"
@@ -1692,6 +1694,71 @@ static void test_her_edge()
 	CHECK(std::regex_search(gd, std::regex(R"(uv \* EffectiveDepthUvScale\(\))")));
 }
 
+/// The jitter given to her effect at a present is the one of the frame the upscaler evaluated - with several frames in
+/// flight, never simply the newest constants set - and none once the upscaler stops (the player turned it off).
+static void test_present_pace()
+{
+	using namespace present_pace;
+	Window w(1.0);
+	Report r;
+	double t = 0.0;
+	CHECK(!w.present(t, r));
+	// 99 even frames of 10 ms and one of 60 ms: a window of a second
+	int closed = 0;
+	for (int i = 1; i <= 100 && !closed; ++i)
+	{
+		t += i == 50 ? 0.060 : 0.010;
+		closed += w.present(t, r);
+	}
+	CHECK(closed == 1);
+	CHECK(r.frames >= 95 && r.worst_ms > 59.0 && r.worst_ms < 61.0);
+	CHECK(r.over20 == 1 && r.over33 == 1 && r.over50 == 1);
+	CHECK(r.low1_fps > 15.0 && r.low1_fps < 18.0); // the slowest 1% is the 60 ms frame
+	// a pause of seconds restarts the window instead of counting as a stutter
+	CHECK(!w.present(t + 5.0, r));
+	t += 5.0;
+	for (int i = 0; i < 99; ++i)
+		CHECK(!w.present(t += 0.010, r));
+	CHECK(w.present(t += 0.015, r) && r.worst_ms < 16.0 && r.over20 == 0);
+}
+
+static void test_upscaler_jitter()
+{
+	using namespace upscaler_rules;
+	Keeper k;
+	CHECK(k.present().api == kNone); // nothing evaluated yet
+	// Streamline: frames 10 and 11 set, 10 evaluated: 10's jitter
+	k.constants(0, 10, 0.25f, -0.125f);
+	k.constants(0, 11, -0.375f, 0.0625f);
+	CHECK(k.evaluated(0, 10));
+	Jitter before;
+	Jitter j = k.present(&before);
+	CHECK(j.api == kStreamline && j.x == 0.25f && j.y == -0.125f && before.api == kNone);
+	// another viewport's constants of a frame are not this viewport's; an evaluation naming no viewport takes the frame's
+	k.constants(1, 12, 0.5f, 0.5f);
+	CHECK(!k.evaluated(0, 12));
+	CHECK(k.evaluated(kAnyViewport, 12));
+	CHECK(k.evaluated(0, 11));
+	j = k.present(&before);
+	CHECK(j.x == -0.375f && j.y == 0.0625f && before.x == 0.25f);
+	// constants set again for a frame replace its jitter
+	k.constants(0, 13, 0.1f, 0.1f);
+	k.constants(0, 13, 0.2f, 0.2f);
+	CHECK(k.evaluated(0, 13) && k.present().x == 0.2f);
+	// FidelityFX, XeSS: the evaluation carries it
+	k.evaluated_with(kXess, 0.3f, -0.3f);
+	j = k.present();
+	CHECK(j.api == kXess && j.y == -0.3f);
+	// kStale presents in all after the last evaluation, then none
+	for (int i = 1; i < Keeper::kStale; ++i)
+		CHECK(k.present().api == kXess);
+	CHECK(k.present().api == kNone);
+	// kSlots frames' constants are kept: the oldest goes
+	for (uint32_t f = 100; f < 100 + Keeper::kSlots + 1; ++f)
+		k.constants(0, f, float(f), 0.0f);
+	CHECK(!k.evaluated(0, 100) && k.evaluated(0, 101) && k.present().x == 101.0f);
+}
+
 /// layer.cpp commits the frame's values with every run (removing the commit drew her with stale values and stayed
 /// green): on_begin_effects packs and commits them; commit uploads the values only when they draw differently, and at
 /// Present on D3D12 from the staging ring - never through ReShade's update_texture_region, which waits for the GPU.
@@ -1803,6 +1870,13 @@ static void test_frame_meta()
 	frame_meta::pack(off, t);
 	CHECK(at(frame_meta::kPlanes, 3) == 0.0f && at(frame_meta::kHost, 2) == 0.0f && at(frame_meta::kSunParams, 3) == 0.0f);
 	CHECK(at(frame_meta::kDepthScale, 0) == 0.0f && at(frame_meta::kDepthScale, 1) == 0.0f); // (0, 0): not measured
+	CHECK(at(frame_meta::kJitter, 2) == 0.0f && at(frame_meta::kJitterPrev, 2) == 0.0f); // no upscaler known: she is tested as before
+	frame_meta::Values jv;
+	jv.jitter[0] = 0.25f, jv.jitter[1] = -0.375f, jv.jitter_api = upscaler_rules::kStreamline;
+	jv.jitter_prev[0] = -0.125f, jv.jitter_prev_api = upscaler_rules::kXess;
+	frame_meta::pack(jv, t);
+	CHECK(at(frame_meta::kJitter, 0) == 0.25f && at(frame_meta::kJitter, 1) == -0.375f && at(frame_meta::kJitter, 2) == 1.0f);
+	CHECK(at(frame_meta::kJitterPrev, 0) == -0.125f && at(frame_meta::kJitterPrev, 2) == 3.0f);
 
 	std::ifstream f(ASTRA_FX);
 	CHECK(f.good());
@@ -1817,7 +1891,8 @@ static void test_frame_meta()
 	} texels[] = {{"Rect", frame_meta::kRect}, {"Planes", frame_meta::kPlanes}, {"Host", frame_meta::kHost}, {"Warp0", frame_meta::kWarp0},
 		{"Warp1", frame_meta::kWarp1}, {"Warp2", frame_meta::kWarp2}, {"WarpT", frame_meta::kWarpT}, {"WarpTan", frame_meta::kWarpTan},
 		{"SunCenter", frame_meta::kSunCenter}, {"SunRight", frame_meta::kSunRight}, {"SunUp", frame_meta::kSunUp}, {"SunDir", frame_meta::kSunDir},
-		{"SunParams", frame_meta::kSunParams}, {"DepthScale", frame_meta::kDepthScale}};
+		{"SunParams", frame_meta::kSunParams}, {"DepthScale", frame_meta::kDepthScale}, {"Jitter", frame_meta::kJitter},
+		{"JitterPrev", frame_meta::kJitterPrev}};
 	for (const auto &x : texels)
 	{
 		std::smatch m;
@@ -1835,7 +1910,8 @@ static void test_frame_meta()
 		{"AstraRect", "Rect", ""}, {"AstraWarpRow0", "Warp0", "xyz"}, {"AstraWarpRow1", "Warp1", "xyz"}, {"AstraWarpRow2", "Warp2", "xyz"},
 		{"AstraWarpT", "WarpT", "xyz"}, {"AstraWarpIdentity", "Host", "w"}, {"AstraWarpTan", "WarpTan", "xyz"}, {"SunVActive", "SunParams", "w"},
 		{"SunVCenter", "SunCenter", "xyz"}, {"SunVRight", "SunRight", "xyz"}, {"SunVUp", "SunUp", "xyz"}, {"SunVDir", "SunDir", "xyz"},
-		{"SunVParams", "SunParams", "xyz"}, {"AstraShadow", "SunCenter", "w"}, {"AstraDepthScaleAuto", "DepthScale", "xy"}};
+		{"SunVParams", "SunParams", "xyz"}, {"AstraShadow", "SunCenter", "w"}, {"AstraDepthScaleAuto", "DepthScale", "xy"},
+		{"AstraJitter", "Jitter", "xy"}, {"AstraJitterApi", "Jitter", "z"}, {"AstraJitterPrev", "JitterPrev", "xy"}, {"AstraJitterPrevApi", "JitterPrev", "z"}};
 	for (const auto &r : reads)
 	{
 		const std::string want = std::string(R"(#define )") + r.macro + R"(\s+\(?ASTRA_FRAME\(AstraFrame)" + r.texel + R"(\))" +
@@ -2030,6 +2106,8 @@ int main(int argc, char **argv)
 	test_tone();
 	test_tone_in_effect();
 	test_frame_meta();
+	test_upscaler_jitter();
+	test_present_pace();
 	test_her_edge();
 	test_config_rules();
 	if (argc > 1)

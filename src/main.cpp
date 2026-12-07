@@ -17,16 +17,21 @@
 #include "config_rules.h"
 #include "guard.h"
 #include "layer.h"
+#include "livetune.h"
 #include "link.h"
 #include "log.h"
 #include "pipe.h"
+#include "present_pace.h"
 #include "pretone.h"
 #include "provider.h"
+#include "upscaler.h"
 #include <windows.h>
+#include <share.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -41,6 +46,7 @@ namespace
 {
 	FILE *g_log = nullptr;
 	uint64_t g_frame = 0;
+	present_pace::Window g_presentPace; // how evenly the game presents, logged every 10 s (present_pace.h)
 	config::Settings g_settings;
 	uint32_t g_bbWidth = 0, g_bbHeight = 0;
 	bool g_started = false;
@@ -158,12 +164,29 @@ namespace
 	{
 		pretone::present_begins(); // first: no pass of hers on a recording thread from here to ReShade's Present work's end
 		++g_frame;
+		{
+			LARGE_INTEGER now, hz;
+			QueryPerformanceCounter(&now);
+			QueryPerformanceFrequency(&hz);
+			present_pace::Report r;
+			if (g_presentPace.present(double(now.QuadPart) / double(hz.QuadPart), r))
+			{
+				char line[200];
+				present_pace::format(r, line, sizeof line);
+				logf("%s", line);
+			}
+		}
 		if (!g_started)
 		{
 			g_started = true; // threads start here, not in DllMain (loader lock)
 			g_presenter = swap != nullptr ? swap->get_device() : nullptr;
 			pipeserver::start();
 			enginelink::start(g_settings.port, g_settings.token);
+			// the game's upscaler's jitter (upscaler.h); [ASTRA] UpscalerJitter=0 leaves the game's imports alone
+			if (std::strcmp(reshade_ini_value("ASTRA", "UpscalerJitter").c_str(), "0") != 0)
+				upscaler::install();
+			else
+				logf("upscaler: [ASTRA] UpscalerJitter=0: the game's imports are left alone");
 		}
 		if (swap != nullptr)
 		{
@@ -229,6 +252,7 @@ namespace
 			ps.malformed, provider::refused() ? "  REFUSED values" : "");
 		ImGui::TextDisabled("%s", layer::status());
 		ImGui::TextDisabled("%s", pretone::status());
+		ImGui::TextDisabled("%s", upscaler::status());
 		bool changed = false;
 		changed |= ImGui::Checkbox("Show Astra", &enginelink::enabled());
 		ImGui::SameLine();
@@ -304,7 +328,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 			const std::string seeded = seed_reshade_ini();
 			const config::ReShadeKeys astra { widen(reshade_ini_value("ASTRA", "Port")), widen(reshade_ini_value("ASTRA", "Token")) };
 			g_settings = config::load(astra);
-			_wfopen_s(&g_log, g_settings.log_path.c_str(), L"a");
+			g_log = _wfsopen(g_settings.log_path.c_str(), L"a", _SH_DENYWR); // readable while the game runs (_wfopen_s shares nothing)
 			logf("---- Astra (astra-reshade) loaded; settings from %ls; engine port %d%s; tone: exposure %.2f, path %s%s%s", g_settings.source.c_str(),
 				g_settings.port, g_settings.token.empty() ? "" : ", token set", g_settings.tone_exposure, g_settings.tone_present ? "present" : "auto",
 				g_settings.tone_engine.empty() ? "" : ", engine ", g_settings.tone_engine.c_str());
@@ -314,6 +338,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 		guard::install();
 		load_overlay_settings();
 		layer::install();
+		livetune::install(g_settings.log_path.substr(0, g_settings.log_path.find_last_of(L"\\/") + 1)); // astra-tune.ini beside the log
 		pretone::install(begin_frame, g_settings.tone_engine);
 		reshade::register_event<reshade::addon_event::present>(on_present);
 		reshade::register_event<reshade::addon_event::destroy_device>(on_destroy_device);
@@ -325,6 +350,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 			pipeserver::stop(); // already stopped with their device (on_destroy_device): nothing to join
 			enginelink::stop();
 		}
+		upscaler::uninstall(); // the game's imports back before this module is unmapped (with the guard its reads run under)
 		guard::uninstall(); // never leave a vectored handler pointing into this module once it is unmapped
 		reshade::unregister_addon(module);
 		if (g_log)

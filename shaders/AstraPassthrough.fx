@@ -95,6 +95,8 @@ static const int AstraFrameSunUp = 10;
 static const int AstraFrameSunDir = 11;
 static const int AstraFrameSunParams = 12;
 static const int AstraFrameDepthScale = 14;
+static const int AstraFrameJitter = 15;
+static const int AstraFrameJitterPrev = 16;
 #define ASTRA_FRAME(i) tex2Dfetch(sAstraFrame, int2(i, 0))
 // she is drawn this frame
 #define AstraActive (ASTRA_FRAME(AstraFramePlanes).w > 0.5)
@@ -127,6 +129,13 @@ static const int AstraFrameDepthScale = 14;
 // tonemapper's viewport / ReShade's own depth add-on's pick) - (0, 0) when not measured (the Present path, or no
 // depth add-on bound one yet), in which case EffectiveDepthUvScale falls back to the user's own knob below
 #define AstraDepthScaleAuto ASTRA_FRAME(AstraFrameDepthScale).xy
+// the game's upscaler (DLSS/DLAA, FSR, XeSS), as the add-on saw the game call it (src/upscaler.h): the sub-pixel jitter
+// this frame's depth was drawn with, in the game's render pixels as the game handed it over, and which upscaler (0:
+// none known - she is tested as with no upscaler); ...Prev: what was handed over at the present before
+#define AstraJitter ASTRA_FRAME(AstraFrameJitter).xy
+#define AstraJitterApi ASTRA_FRAME(AstraFrameJitter).z
+#define AstraJitterPrev ASTRA_FRAME(AstraFrameJitterPrev).xy
+#define AstraJitterPrevApi ASTRA_FRAME(AstraFrameJitterPrev).z
 
 uniform float2 DepthUvScale < ui_type = "drag"; ui_min = 0.1; ui_max = 1.0; ui_step = 0.001; ui_label = "Depth buffer part used";
 	ui_tooltip = "Under upscaling (TSR, DLSS, FSR) a game may draw its depth into the top-left part of a larger buffer.\n"
@@ -166,7 +175,19 @@ uniform float Steady < ui_type = "drag"; ui_min = 0.0; ui_max = 0.95; ui_step = 
 				 "antialiasing jitters its depth every frame. 0: each frame on its own."; > = 0.75;
 uniform float ReprojectThickness < ui_type = "drag"; ui_min = 0.05; ui_max = 3.0; ui_step = 0.01; ui_label = "Her depth for re-projection (m)";
 	ui_tooltip = "When her picture is a frame older than the camera, a point this far behind her front still counts as her."; > = 0.35;
-uniform int DebugView < ui_type = "combo"; ui_items = "Composite\0Her depth (1 m bands)\0Game depth (1 m bands)\0"; > = 0;
+uniform bool UseJitter < ui_label = "Test her where the game sampled its depth";
+	ui_tooltip = "With the game's upscaler known (DLSS/DLAA, FSR, XeSS: the add-on reads its jitter), what hides her is tested at the very\n"
+				 "point of each pixel the game drew its depth at this frame and averaged over frames as the game averages its picture:\n"
+				 "grass at her feet no longer flickers. Off (or no upscaler known): tested at the pixel's centre."; > = true;
+uniform float2 JitterSign < ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 2.0; ui_label = "Upscaler jitter's direction (x, y)";
+	ui_tooltip = "Where the game's sample lies from the pixel's centre: the jitter the game hands its upscaler times this. Check it with\n"
+				 "the debug view \"Game depth, jitter undone\": with the right one its bands hold still where the ground recedes\n"
+				 "(0, 0: as drawn)."; > = float2(-1.0, -1.0);
+uniform int JitterFrame < ui_type = "combo"; ui_items = "This present's\0The present before's\0"; ui_label = "Upscaler jitter of";
+	ui_tooltip = "Which jitter belongs to the depth presented: a game whose render thread evaluates its next frame before presenting\n"
+				 "this one needs the one before."; > = 0;
+uniform int DebugView < ui_type = "combo";
+	ui_items = "Composite\0Her depth (1 m bands)\0Game depth (1 m bands)\0Game depth, jitter undone by JitterSign (25 cm bands)\0How much of her shows (steadied)\0Game depth moved since the frame before (texels)\0"; > = 0;
 
 float src_linear(float d, float3 planes)
 {
@@ -321,6 +342,15 @@ bool reproject(float2 uv, float zFar, out float2 suv, out float zs)
 	return false;
 }
 
+/// Her depth at this game pixel as her picture has it, her camera taken for the game's (it moved little since she was
+/// drawn): a bound for reproject's search where she may be; 1e9 where she isn't there.
+float her_depth_here(float2 uv)
+{
+	const float3 tanv = AstraWarpTan;
+	const float2 ndc = float2((uv.x * 2.0 - 1.0) * tanv.x * BUFFER_WIDTH * BUFFER_RCP_HEIGHT, (1.0 - uv.y * 2.0) * tanv.x);
+	return her_depth_footprint(src_uv(ndc / float2(tanv.y * tanv.z, tanv.y), AstraPlanes));
+}
+
 /// The game's depth -> metres along its view axis (reversed Z; with no far plane, near / depth).
 float host_linear(float d)
 {
@@ -365,6 +395,101 @@ float her_visibility(float2 uv, float za, float allow)
 		seen[i] = za < host_linear(tex2Dfetch(ReShade::DepthBuffer, t).x) + allow ? 1.0 : 0.0;
 	}
 	return lerp(lerp(seen.x, seen.y, f.x), lerp(seen.z, seen.w, f.x), f.y);
+}
+
+// ---- where the game sampled its depth this frame: its upscaler's jitter ------------------------------------------
+// A game with an upscaler (DLSS/DLAA, FSR, XeSS) draws each frame with its camera moved by a fraction of a pixel and its
+// upscaler averages the frames: a texel of its depth is the scene at the texel's centre moved by that frame's jitter.
+// The add-on reads the jitter the game hands its upscaler (src/upscaler.h): JitterSign turns it into where the sample
+// was, JitterFrame picks the present it belongs to - both checked live with DebugView 3.
+
+/// An upscaler's jitter is known this frame and is to be used.
+bool jitter_known()
+{
+	return UseJitter && (JitterFrame == 0 ? AstraJitterApi : AstraJitterPrevApi) > 0.5;
+}
+
+/// From a depth texel's centre to where the game sampled it this frame (its render pixels).
+float2 game_jitter()
+{
+	return (JitterFrame == 0 ? AstraJitter : AstraJitterPrev) * JitterSign;
+}
+
+/// The game's depth texel under this pixel (t, inside the part the game drew: last), and where in this effect's uv the
+/// game sampled its scene for it this frame - the texel's centre moved by the jitter.
+float2 game_sample(float2 uv, out int2 t, out int2 last)
+{
+	const float2 duv = EffectiveDepthUvScale();
+	const int2 size = tex2Dsize(ReShade::DepthBuffer);
+	last = max(int2(duv * float2(size) + 0.5) - 1, int2(0, 0));
+	t = clamp(int2(floor(uv * duv * float2(size))), int2(0, 0), last);
+	return (float2(t) + 0.5 + game_jitter()) / (float2(size) * duv);
+}
+
+/// A texel of the game's depth as stored (reversed Z), kept inside the part the game drew.
+float game_raw(int2 t, int2 last)
+{
+	return tex2Dfetch(ReShade::DepthBuffer, clamp(t, int2(0, 0), last)).x;
+}
+
+/// For the jitter checks (DebugView 3, 5): the game's depth as stored at this pixel's texel centre - its sample moved
+/// back by `j` along the depth's slope there (g: the slope, per texel in x and y). Reversed Z is an affine function of
+/// the screen over a plane, so on the ground and on walls this is exact when `j` is the sample's offset; across an edge
+/// it means nothing.
+float game_raw_unjittered(float2 uv, float2 j, out float2 g)
+{
+	int2 t, last;
+	game_sample(uv, t, last);
+	const float d = game_raw(t, last);
+	g = 0.5 * float2(game_raw(t + int2(1, 0), last) - game_raw(t - int2(1, 0), last), game_raw(t + int2(0, 1), last) - game_raw(t - int2(0, 1), last));
+	return d - dot(j, g);
+}
+
+/// How much of her is in front of the game's surfaces here, the game's upscaler known: her_visibility's four depth texels
+/// and bilinear weights, each texel tested where the game sampled it this frame - her depth carried there along its
+/// slope `gz` (metres per pixel) - so her sole against the ground under it gives the same answer frame after frame,
+/// and a blade of grass hides her by how much of the frames' samples it covers once PS_MaskSteady averages them.
+float her_visibility_sampled(float2 uv, float za, float2 gz, float allow)
+{
+	const float2 duv = EffectiveDepthUvScale();
+	const int2 size = tex2Dsize(ReShade::DepthBuffer);
+	const int2 last = max(int2(duv * float2(size) + 0.5) - 1, int2(0, 0));
+	const float2 p = uv * duv * float2(size) - 0.5; // texel centres at whole numbers
+	const int2 c = int2(floor(p));
+	const float2 f = p - float2(c);
+	const float2 pixels_per_texel = float2(BUFFER_WIDTH, BUFFER_HEIGHT) / (duv * float2(size));
+	const float2 j = game_jitter();
+	float4 seen;
+	[unroll] for (int i = 0; i < 4; ++i)
+	{
+		const int2 o = int2(i & 1, i >> 1);
+		// from this pixel's centre to where the game sampled texel c + o, in this effect's pixels
+		const float2 d = (float2(o) - f + j) * pixels_per_texel;
+		seen[i] = za + dot(d, gz) < host_linear(game_raw(c + o, last)) + allow ? 1.0 : 0.0;
+	}
+	return lerp(lerp(seen.x, seen.y, f.x), lerp(seen.z, seen.w, f.x), f.y);
+}
+
+float game_depth_unjittered(float2 uv, float2 j)
+{
+	float2 g;
+	return host_linear(game_raw_unjittered(uv, j, g));
+}
+
+/// The jitter as given, of the present JitterFrame names.
+float2 jitter_given()
+{
+	return JitterFrame == 0 ? AstraJitter : AstraJitterPrev;
+}
+
+// DebugView 5: this frame's depth (the jitter undone by JitterSign) against the frame before's, kept here
+texture AstraDepthPrevTex { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = R32F; };
+sampler sAstraDepthPrev { Texture = AstraDepthPrevTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
+
+float PS_DepthKeep(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+	float2 g;
+	return DebugView == 5 ? game_raw_unjittered(uv, jitter_given() * JitterSign, g) : 0.0;
 }
 
 float luma(float3 c)
@@ -719,6 +844,10 @@ float4 PS_LightMean(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 // they are averaged over frames as the game averages its own picture: each frame's value moves the kept one by
 // 1 - Steady, and the kept one is first held within what this frame shows in the 3x3 pixels around - so where nothing
 // flickers (she walked off, her shadow moved on) the kept value cannot lag behind, and only the flicker is averaged.
+// Where she isn't, her share is kNotHer, never a value: kept as "all of her shows", it was handed to the pixels her
+// moving edge came onto and held near 1 there for frames - her outline showed through Geralt and the grass (The Witcher
+// 3, 2026-12-07). A pixel she just came onto starts from this frame's value; one she isn't on keeps nothing.
+static const float kNotHer = -1.0;
 texture AstraHerAtTex { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA32F; };
 sampler sAstraHerAt { Texture = AstraHerAtTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
 texture AstraMaskNowTex { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RG16F; };
@@ -729,23 +858,52 @@ texture AstraMaskPrevTex { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format 
 sampler sAstraMaskPrev { Texture = AstraMaskPrevTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
 
 /// Where she is under this pixel (her picture's uv, her depth, her coverage) and, this frame: how much of her shows in
-/// front of the game's surfaces (1 where she isn't) and how much her shadow darkens the game's surface here.
+/// front of the game's surfaces (kNotHer where she isn't) and how much her shadow darkens the game's surface here.
 void PS_HerAt(float4 pos : SV_Position, float2 uv : TEXCOORD, out float4 outAt : SV_Target0, out float2 outMask : SV_Target1)
 {
 	outAt = float4(0.0, 0.0, 1e9, 0.0);
-	outMask = float2(1.0, 0.0);
+	outMask = float2(kNotHer, 0.0);
 	if (!AstraActive)
 		return;
 	const float zh = game_depth(uv);
 	const float allow = min(DepthBias + SlopeBias * abs(ddy(zh)), max(MaxBias, DepthBias));
-	const float zFar = max(min(zh + allow, 400.0), 0.5);
+	// her presence and colour here: found in front of the game's surface here - or, with the game's upscaler known, of
+	// the farthest of its surfaces in the 3x3 texels around: a blade of grass or a wire a texel or two wide in front of
+	// her no longer cuts her off in the frames its jittered depth covers this pixel (a wall, a plank still do), and what
+	// hides her is tested where the game sampled its depth (below)
+	const bool sampled = jitter_known();
+	int2 t, last;
+	game_sample(uv, t, last);
+	float zbound = zh;
+	if (sampled)
+	{
+		[unroll] for (int y = -1; y <= 1; ++y)
+			[unroll] for (int x = -1; x <= 1; ++x)
+				zbound = max(zbound, host_linear(game_raw(t + int2(x, y), last)));
+	}
+	float zFar = max(min(zbound + allow, 400.0), 0.5);
+	// ... and with it known, her own depth at this pixel bounds the search, not the game's: in thick grass at her feet
+	// all nine texels lay in front of her soles and cut her out in square blocks of them, frame by frame, past
+	// MaskSteady (The Witcher 3 under DLSS, 2026-12-07) - what hides her is the visibility below, which is steadied
+	if (sampled)
+	{
+		const float zme = her_depth_here(uv);
+		if (zme < 1e8)
+			zFar = max(zFar, min(zme + ReprojectThickness + 0.5, 400.0));
+	}
 	float2 auv = 0.0;
 	float za = 1e9;
 	float4 astra = 0.0;
 	if (reproject(uv, zFar, auv, za))
 		astra = her_colour(auv);
+	// her depth's slope across the screen (metres per pixel; none along her outline, where a neighbour is not her)
+	float2 gz = float2(ddx(za), ddy(za));
+	if (any(abs(gz) > 0.5))
+		gz = 0.0;
 	// behind the game's surfaces (and another compositor's, where it drew nearer)
 	float visible = astra.a > 0.0 ? her_visibility(uv, za, allow) : 1.0;
+	if (sampled && astra.a > 0.0)
+		visible = her_visibility_sampled(uv, za, gz, allow);
 #ifdef ASTRA_OCCLUDER_TEX
 	if (AstraOccluderActive)
 	{
@@ -764,11 +922,11 @@ void PS_HerAt(float4 pos : SV_Position, float2 uv : TEXCOORD, out float4 outAt :
 		const float tg = fog_transmittance(zh, fogc); // the fog over that ground fills her shadow in
 		shadow = ShadowStrength * AstraShadow * tg * her_shadow_map(p);
 	}
-	outMask = float2(visible, shadow);
+	outMask = float2(astra.a > 0.0 ? visible : kNotHer, shadow);
 }
 
-/// This frame's mask into the kept one: the kept value held within this frame's 3x3 around, then moved toward this
-/// frame's by 1 - Steady.
+/// This frame's mask into the kept one: the kept value held within this frame's 3x3 around (her share: within her
+/// pixels' there), then moved toward this frame's by 1 - Steady.
 float2 PS_MaskSteady(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
 	const int2 c = int2(pos.xy);
@@ -779,11 +937,22 @@ float2 PS_MaskSteady(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 		[unroll] for (int x = -1; x <= 1; ++x)
 		{
 			const float2 m = tex2Dfetch(sAstraMaskNow, clamp(c + int2(x, y), int2(0, 0), last)).xy;
-			lo = min(lo, m);
-			hi = max(hi, m);
+			lo.y = min(lo.y, m.y);
+			hi.y = max(hi.y, m.y);
+			if (m.x >= 0.0)
+			{
+				lo.x = min(lo.x, m.x);
+				hi.x = max(hi.x, m.x);
+			}
 		}
-	const float2 kept = clamp(tex2Dfetch(sAstraMaskPrev, c).xy, lo, hi);
-	return lerp(kept, now, 1.0 - Steady);
+	const float2 prev = tex2Dfetch(sAstraMaskPrev, c).xy;
+	float2 kept = clamp(prev, lo, hi);
+	if (prev.x < 0.0)
+		kept.x = now.x; // she just came onto this pixel: nothing of hers to keep
+	float2 steady = lerp(kept, now, 1.0 - Steady);
+	if (now.x < 0.0)
+		steady.x = kNotHer;
+	return steady;
 }
 
 float2 PS_MaskKeep(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
@@ -801,6 +970,29 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 		const float zh = game_depth(uv);
 		return float4(AstraHdr ? display_to_scene(bands(zh)) : bands(zh), host4.a);
 	}
+	if (DebugView == 3) // the jitter check: the game's depth in 25 cm bands with the jitter undone by JitterSign (0, 0: as
+	{                   // drawn). Where the ground recedes, the bands' edges shimmer with the jitter as drawn and hold
+		                // still with the right sign (she must be linked: the add-on sends the jitter only then)
+		const float3 c = bands(4.0 * game_depth_unjittered(uv, jitter_given() * JitterSign));
+		return float4(AstraHdr ? display_to_scene(c) : c, host4.a);
+	}
+	if (DebugView == 5) // the jitter check that a moving camera does not spoil: how far this frame's depth (the jitter
+	{                   // undone by JitterSign) moved along its slope since the frame before, in texels (white: 1). On
+		                // smooth ground the jitter moves it about half a texel a frame as drawn (0, 0) and nearly
+		                // nothing with the right sign; across edges it means nothing
+		// (red: where the depth slopes more across the screen than up it, green: the other way, blue 1 marking the red
+		// ones; blue 0.5: not a plane here - an edge, grass - left out)
+		float2 g;
+		const float d = game_raw_unjittered(uv, jitter_given() * JitterSign, g);
+		const float moved = saturate(abs(d - tex2Dlod(sAstraDepthPrev, float4(uv, 0, 0)).x) / max(length(g), 1e-12));
+		int2 t, last;
+		game_sample(uv, t, last);
+		const float lap = abs(game_raw(t + int2(1, 0), last) + game_raw(t - int2(1, 0), last) - 2.0 * game_raw(t, last)) +
+						  abs(game_raw(t + int2(0, 1), last) + game_raw(t - int2(0, 1), last) - 2.0 * game_raw(t, last));
+		const bool across = abs(g.x) > abs(g.y);
+		const float3 c = lap > 0.1 * (abs(g.x) + abs(g.y)) ? float3(0.0, 0.0, 0.5) : across ? float3(moved, 0.0, 1.0) : float3(0.0, moved, 0.0);
+		return float4(AstraHdr ? display_to_scene(c) : c, host4.a);
+	}
 	if (!AstraActive)
 		return host4;
 	// where she is here (PS_HerAt), and how much of her shows and of her shadow lands, steadied (PS_MaskSteady)
@@ -814,7 +1006,12 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 		return float4(AstraHdr ? display_to_scene(d) : d, host4.a);
 	}
 	const float2 mask = tex2Dlod(sAstraMask, float4(uv, 0, 0)).xy;
-	const float visible = astra.a > 0.0 ? mask.x : 0.0;
+	const float visible = astra.a > 0.0 ? saturate(mask.x) : 0.0;
+	if (DebugView == 4) // how much of her shows, steadied: white all of her, near black hidden; black where she is not
+	{
+		const float3 d = astra.a > 0.0 ? max(visible, 0.02).xxx : 0.0;
+		return float4(AstraHdr ? display_to_scene(d) : d, host4.a);
+	}
 	const float cover = astra.a * visible;
 	const float3 shaded = host * (1.0 - mask.y);
 	// (her colour is premultiplied: relight it as straight colour, then by her coverage again; before the tonemapper,
@@ -897,5 +1094,11 @@ technique AstraPassthrough < enabled = true; ui_tooltip = "Astra, drawn by her e
 	{
 		VertexShader = PostProcessVS;
 		PixelShader = PS_Astra;
+	}
+	pass DepthKeep
+	{
+		VertexShader = PostProcessVS;
+		PixelShader = PS_DepthKeep;
+		RenderTarget = AstraDepthPrevTex;
 	}
 }
