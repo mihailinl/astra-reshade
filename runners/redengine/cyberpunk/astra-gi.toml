@@ -81,7 +81,10 @@ to = "${profile}/reshade/"
 [launch]
 # Astra's start, as our plugin reads it (loader/start_win.h): -AstraConfig, the ini below - its PATH only, never the
 # token. A start that drops it (the game's own launcher) is armed by ${profile}/play-arm.json instead.
-args = ["-AstraConfig", "${profile}/astra-reshade.ini"]
+# --launcher-skip: Steam starts Cyberpunk through CD Projekt's REDprelauncher, which otherwise opens REDlauncher and waits
+# for its Play button (the Link stand, 2026-12-09: Astra's Play left REDlauncher on the screen, -AstraConfig in its
+# command line); with it the game starts at once and gets the rest of the arguments.
+args = ["--launcher-skip", "-AstraConfig", "${profile}/astra-reshade.ini"]
 
 # written at every Play, in the profile only; the add-on reads [bridge] (src/config.h)
 [[config_writes]]

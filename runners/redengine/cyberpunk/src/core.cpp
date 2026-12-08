@@ -1497,7 +1497,18 @@ void tick()
 	{
 		g_identity_sent = true;
 		if (g_addon.identity)
-			g_addon.identity("astra.cyberpunk2077", "Cyberpunk 2077");
+		{
+			// [debug] Integration: the [integration] id this game's integration is installed under when it is not Astra's
+			// own - a test release in another repository may not carry the astra. prefix (the catalogue refuses it
+			// reserved-id) - for Astra Link's hello and its link file name the installed id
+			char id[64] = "astra.cyberpunk2077";
+			wchar_t w[64];
+			GetPrivateProfileStringW(L"debug", L"Integration", L"", w, 64, (g_dir + L"AstraRED4.ini").c_str());
+			if (w[0])
+				WideCharToMultiByte(CP_UTF8, 0, w, -1, id, sizeof id, nullptr, nullptr);
+			logf("identity %s", id);
+			g_addon.identity(id, "Cyberpunk 2077");
+		}
 		if (g_addon.engine)
 			g_addon.engine("redengine4");
 		// a core loaded again (hot reload, a new session) starts on her feet: the seat it may have left her in is undone
