@@ -3,6 +3,7 @@
 #include "camera_pace.h"
 #include "config_rules.h"
 #include "cue_rules.h"
+#include "feet_rules.h"
 #include "frame_meta.h"
 #include "upscaler_rules.h"
 #include "hello_rules.h"
@@ -673,6 +674,105 @@ static void test_ring()
 	float sv;
 	std::memcpy(&sv, sun.data() + 4 * 5, 4);
 	CHECK(near(sv, 3.25));
+
+	// the pose of the bones the hello named (flag 256), from where +124 says - an EMPTY picture carries them too
+	const size_t d5 = ring::kDescBase + ring::kDescStride * 5, b5 = ring::kHeader + size_t(fr.stride) * 5 + 4096;
+	const auto with_bones = [&](int64_t counter, uint32_t flags) {
+		fr.publish(5, counter, 14, 256, 128, true, 0, 0, 0, 0);
+		fr.put<uint32_t>(d5 + 44, flags);
+		fr.put<uint32_t>(d5 + 124, 4096);
+	};
+	with_bones(9, 8 | 16 | 128 | 256);
+	fr.put<uint32_t>(b5, ring::kBoneMagic);
+	fr.put<uint32_t>(b5 + 4, 2);
+	fr.put<uint32_t>(b5 + 8, 3); // REV
+	fr.put<double>(b5 + 16, 100.0);
+	fr.put<double>(b5 + 24, 2.0);
+	fr.put<double>(b5 + 32, -50.0);
+	fr.put<uint16_t>(b5 + 48, 1); // hello.bones[1], valid
+	fr.put<uint16_t>(b5 + 50, 1);
+	fr.put<float>(b5 + 48 + 12, 0.2f);
+	fr.put<float>(b5 + 48 + 28, 1.0f);
+	fr.put<uint16_t>(b5 + 80, 0); // hello.bones[0], her body lacks it
+	fr.put<uint16_t>(b5 + 82, 0);
+	CHECK(ring::read_latest(fr.mem.data(), h, 8, plain_copy, f, colour, depth, sun) == ring::Result::ok);
+	CHECK(f.empty && f.bones.valid && f.bones.rev == 3 && f.bones.n == 2 && near(f.bones.origin[0], 100.0) && near(f.bones.origin[2], -50.0));
+	CHECK(f.bones.bone[0].index == 1 && f.bones.bone[0].valid && near(f.bones.bone[0].pos[2], 0.2) && near(f.bones.bone[0].rot[3], 1.0));
+	CHECK(f.bones.bone[1].index == 0 && !f.bones.bone[1].valid);
+	// no flag 256 (her 2D body, a ring with no room left): none, whatever +124 says
+	with_bones(10, 8 | 16 | 128);
+	CHECK(ring::read_latest(fr.mem.data(), h, 9, plain_copy, f, colour, depth, sun) == ring::Result::ok && !f.bones.valid);
+	// a section that is not one (no magic, more than 8 bones): none - the picture itself still reads
+	with_bones(11, 8 | 16 | 128 | 256);
+	fr.put<uint32_t>(b5 + 4, 9);
+	CHECK(ring::read_latest(fr.mem.data(), h, 10, plain_copy, f, colour, depth, sun) == ring::Result::ok && !f.bones.valid);
+	with_bones(12, 8 | 16 | 128 | 256);
+	fr.put<uint32_t>(b5 + 4, 2);
+	fr.put<uint32_t>(b5, ring::kSunMagic);
+	CHECK(ring::read_latest(fr.mem.data(), h, 11, plain_copy, f, colour, depth, sun) == ring::Result::ok && !f.bones.valid);
+	// past the slot's end: none
+	with_bones(13, 8 | 16 | 128 | 256);
+	fr.put<uint32_t>(b5, ring::kBoneMagic);
+	fr.put<uint32_t>(d5 + 124, uint32_t(fr.stride - 40));
+	CHECK(ring::read_latest(fr.mem.data(), h, 12, plain_copy, f, colour, depth, sun) == ring::Result::ok && !f.bones.valid);
+}
+
+/// Her feet out of a frame's bones, and the ground a provider finds under them as her placement says it (feet_rules.h).
+static void test_feet_rules()
+{
+	ring::Bones b;
+	b.valid = true;
+	b.rev = 3;
+	b.n = 3;
+	b.origin[0] = 1, b.origin[1] = 2, b.origin[2] = 3;
+	b.bone[0] = { hello_rules::kRightFoot, true, { 0.1f, 0.08f, 0.2f }, { 0, 0, 0, 1 } };
+	b.bone[1] = { hello_rules::kLeftFoot, true, { -0.1f, 0.09f, -0.2f }, { 0, 0, 0, 1 } };
+	b.bone[2] = { 7, true, { 9, 9, 9 }, { 0, 0, 0, 1 } }; // no foot
+	const double origin[3] = { 1000, 0, -2000 }, moved[3] = { 0.5, 0, 0 };
+	provider::Feet f;
+	// absolute: the floating origin + the section's origin + the bone, moved along with her as the picture is
+	CHECK(feet_rules::feet_from(b, 3, origin, moved, f) && f.mask == 3);
+	CHECK(near(f.right[0], 1001.6) && near(f.right[1], 2.08) && near(f.right[2], -1996.8) && near(f.left[2], -1997.2));
+	// a section of another list's revision (frames drawn before the engine took the hello's), or none streamed: not read
+	CHECK(!feet_rules::feet_from(b, 4, origin, moved, f) && !feet_rules::feet_from(b, 0, origin, moved, f));
+	// a foot her body lacks is not known; neither: none
+	b.bone[0].valid = false;
+	CHECK(feet_rules::feet_from(b, 3, origin, moved, f) && f.mask == 1);
+	b.bone[1].valid = false;
+	CHECK(!feet_rules::feet_from(b, 3, origin, moved, f));
+	b.valid = false;
+	b.bone[0].valid = b.bone[1].valid = true;
+	CHECK(!feet_rules::feet_from(b, 3, origin, moved, f));
+
+	// what a provider gives: its up made a unit vector, a zero or unusable one straight up (the engine refuses a zero up
+	// and with it her whole placement); a side whose point is not finite is dropped
+	const double l[6] = { 10, 1, 5, 0, 2, 0 }, r[6] = { 10.3, 1.2, 5.1, 0, 0, 0 };
+	provider::Ground g;
+	CHECK(feet_rules::ground_from(l, r, 3, g) && g.mask == 3 && near(g.left_up[1], 1.0) && near(g.right_up[1], 1.0) && near(g.right_up[0], 0.0));
+	const double tilted[6] = { 0, 0, 0, 1, 1, 0 }, nan_up[6] = { 0, 0, 0, NAN, 1, 0 }, bad[6] = { NAN, 0, 0, 0, 1, 0 };
+	CHECK(feet_rules::ground_from(tilted, nullptr, 1, g) && g.mask == 1 && near(g.left_up[0], 0.70710678) && near(g.left_up[1], 0.70710678));
+	CHECK(feet_rules::ground_from(nullptr, nan_up, 2, g) && g.mask == 2 && near(g.right_up[1], 1.0) && near(g.right_up[0], 0.0));
+	CHECK(!feet_rules::ground_from(bad, r, 3, g) && g.mask == 2);
+	CHECK(!feet_rules::ground_from(nullptr, r, 3, g) && g.mask == 2);
+	CHECK(feet_rules::ground_from(l, r, 0, g) && g.mask == 0);
+
+	// her placement's field: each given side's point in the engine's world (absolute - the floating origin); none: nothing
+	const double o[3] = { 10, 0, 5 }, her[3] = { 10.1, 1, 5 };
+	feet_rules::ground_from(l, r, 3, g);
+	CHECK(feet_rules::ground_json(g, o, her) ==
+		",\"ground\":{\"left\":{\"pos\":[0.0000,1.0000,0.0000],\"up\":[0.0000,1.0000,0.0000]},\"right\":{\"pos\":[0.3000,1.2000,0.1000],\"up\":[0.0000,"
+		"1.0000,0.0000]}}");
+	feet_rules::ground_from(nullptr, r, 2, g);
+	CHECK(feet_rules::ground_json(g, o, her) == ",\"ground\":{\"right\":{\"pos\":[0.3000,1.2000,0.1000],\"up\":[0.0000,1.0000,0.0000]}}");
+	feet_rules::ground_from(l, r, 0, g);
+	CHECK(feet_rules::ground_json(g, o, her).empty());
+	// a provider's point a world away (the engine would refuse her whole placement for it) or merely metres off: not under
+	// her feet, dropped
+	const double far[6] = { 1e30, 1, 5, 0, 1, 0 }, off[6] = { 10, 1, 9, 0, 1, 0 };
+	feet_rules::ground_from(far, r, 3, g);
+	CHECK(g.mask == 3 && feet_rules::ground_json(g, o, her) == ",\"ground\":{\"right\":{\"pos\":[0.3000,1.2000,0.1000],\"up\":[0.0000,1.0000,0.0000]}}");
+	feet_rules::ground_from(far, off, 3, g);
+	CHECK(feet_rules::ground_json(g, o, her).empty());
 }
 
 /// Lines the AstraUE Lua mod really wrote (tests/astraue_tests.lua against a stub of UE4SS): every one must parse.
@@ -1260,24 +1360,28 @@ static void test_hello_rules()
 			CHECK(p.w >= 16 && p.h >= 16 && p.w <= hello_rules::kMaxW && p.h <= hello_rules::kMaxH && p.w <= std::max(w, 16) && p.h <= std::max(h, 16));
 		}
 
-	// the hello's bytes: `want` after `crop`, the token last; no `want` before the back buffer is known
+	// the hello's bytes: her feet's bones and `want` after `crop`, the token last; no `want` before the back buffer is known
 	CHECK(hello_rules::hello("ScarletSkips", "0.2.0", "astra.unreal", "", Size{ 2560, 1440 }) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/ScarletSkips\",\"game\":\"ScarletSkips\",\"foundation\":\"0.2.0\",\"integration\":"
-		"\"astra.unreal\",\"crop\":true,\"want\":[2560,1440]}");
+		"\"astra.unreal\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\"],\"want\":[2560,1440]}");
 	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "t0k", Size{ 3840, 1080 }) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
-		"\"crop\":true,\"want\":[3840,1080],\"token\":\"t0k\"}");
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\"],\"want\":[3840,1080],\"token\":\"t0k\"}");
 	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "", Size{}) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
-		"\"crop\":true}");
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\"]}");
 
 	// the reply (BRIDGE.md's own example), an engine before `want`, and `want` outside caps is not the word
 	hello_rules::Reply r = hello_rules::read_reply("{\"t\":\"hello\",\"v\":1,\"engine\":\"astra-avatar-engine\",\"ver\":\"0.2.0\",\"shm\":\"/dev/shm/astra-frame\","
 												   "\"maxW\":2560,\"maxH\":1440,\"views\":8,\"caps\":[\"views\",\"caster\",\"crop\",\"capture-live\",\"want\"],"
 												   "\"inbox\":\"/home/u/x\"}");
-	CHECK((r.ring == Size{ 2560, 1440 }) && r.takes_want);
+	CHECK((r.ring == Size{ 2560, 1440 }) && r.takes_want && r.bones_rev == 0);
 	r = hello_rules::read_reply("{\"t\":\"hello\",\"maxW\":1920,\"maxH\":1080,\"caps\":[\"views\",\"crop\"],\"inbox\":\"/home/u/\\\"want\\\"\"}");
 	CHECK((r.ring == Size{ 1920, 1080 }) && !r.takes_want);
+	// the bones it streams (her feet): the revision a frame's section must carry to be read
+	r = hello_rules::read_reply("{\"t\":\"hello\",\"maxW\":2560,\"maxH\":1440,\"caps\":[\"want\",\"bones\",\"ground\"],\"bones\":[\"leftFoot\","
+								"\"rightFoot\"],\"bones_rev\":4711}");
+	CHECK((r.ring == Size{ 2560, 1440 }) && r.takes_want && r.bones_rev == 4711);
 	r = hello_rules::read_reply("{\"t\":\"hello\",\"shm\":\"/dev/shm/a\"}");
 	CHECK(!r.ring.known() && !r.takes_want);
 	r = hello_rules::read_reply("{\"t\":\"hello\",\"maxW\":-5,\"maxH\":99999999,\"caps\":[\"want\"]}");
@@ -2487,6 +2591,7 @@ int main(int argc, char **argv)
 	test_view();
 	test_camera_pace();
 	test_ring();
+	test_feet_rules();
 	test_passfind();
 	test_pretone_rules();
 	test_outbox();

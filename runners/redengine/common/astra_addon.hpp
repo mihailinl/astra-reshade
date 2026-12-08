@@ -29,6 +29,8 @@ struct Addon
 	void (*anchor)(const char *) = nullptr;
 	void (*carried)(int) = nullptr;
 	void (*time)(float) = nullptr;
+	int (*feet)(double[3], double[3]) = nullptr;
+	void (*ground)(const double[6], const double[6], int) = nullptr;
 	void (*log)(const char *) = nullptr;
 	void (*on_present)(void (*)(void *), void *) = nullptr;
 	ULONGLONG next_try = 0;
@@ -59,6 +61,8 @@ struct Addon
 		get(anchor, "astra_provider_anchor");
 		get(carried, "astra_provider_carried");
 		get(time, "astra_provider_time");
+		get(feet, "astra_provider_feet");
+		get(ground, "astra_provider_ground");
 		get(log, "astra_provider_log");
 		get(on_present, "astra_provider_on_present");
 		if (!camera || !avatar)

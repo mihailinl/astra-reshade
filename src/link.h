@@ -27,6 +27,9 @@ namespace enginelink
 	/// Her feet (absolute world) in the picture of the camera being presented: how far she moved from one frame to the
 	/// next, for her motion vectors into the game's upscaler.
 	bool shown_feet(double out[3]);
+	/// The revision of the bone list (her feet, hello_rules::Bone) the last hello reply on this connection streams: a
+	/// frame's bone section is read only while its REV is this (0: none - no reply yet, or an engine without bones).
+	int bones_rev();
 
 	/// Milliseconds old the provider camera matched to the presented frame must be (CameraRing::get_by_age), when
 	/// camera_delay_auto() is off (the overlay's slider, saved in ReShade.ini as CameraDelayMs); ignored while

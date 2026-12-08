@@ -1,9 +1,11 @@
 #include "layer.h"
+#include "feet_rules.h"
 #include "frame_meta.h"
 #include "guard.h"
 #include "link.h"
 #include "log.h"
 #include "pretone_rules.h"
+#include "provider.h"
 #include "ring.h"
 #include "tone.h"
 #include "upscaler.h"
@@ -509,6 +511,24 @@ namespace layer
 			out.ok = true;
 		}
 
+		/// Her feet as the picture just taken shows them (its bone section), absolute world and moved along with her as the
+		/// picture is, for the provider's rays down (astra_provider_feet). A frame without them leaves the last feet to age
+		/// out (provider::kFeetStaleMs).
+		void publish_feet(const ring::Frame &f)
+		{
+			view::Pose pose;
+			float aspect = 1.0f;
+			double origin[3] = {}, moved[3] = {0, 0, 0};
+			if (!f.bones.valid || !enginelink::pose_of(f.host_frame, pose, aspect, origin))
+				return;
+			enginelink::moved_since(f.host_frame, moved);
+			provider::Feet feet;
+			if (!feet_rules::feet_from(f.bones, enginelink::bones_rev(), origin, moved, feet))
+				return;
+			feet.at_ms = provider::now_ms();
+			provider::state().feet.write(feet);
+		}
+
 		/// The fetched picture (if any) and the frame's values (when they changed) into their textures, in the command
 		/// stream the effects are drawn in: through `cmd` from the staging ring (upload_through) before the game's
 		/// tonemapper and at Present on D3D12 - ReShade's update_texture_region there makes an upload buffer and WAITS for
@@ -556,6 +576,7 @@ namespace layer
 			{
 				g_lastPublish = next.frame.publish;
 				g_frame = next.frame;
+				publish_feet(next.frame);
 				g_hasFrame = true;
 				++g_frames;
 				++g_statPictures;

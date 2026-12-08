@@ -1,6 +1,7 @@
 #include "link.h"
 #include "camera_pace.h"
 #include "cue_rules.h"
+#include "feet_rules.h"
 #include "hello_rules.h"
 #include "layer.h"
 #include "log.h"
@@ -9,6 +10,7 @@
 #include "ws.h"
 #include <windows.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -43,7 +45,9 @@ namespace enginelink
 		std::string g_token;
 		int g_generation = -1;
 		bool g_answered = false; // the engine's hello came for this connection
-		bool g_capsLight = false, g_capsCues = false, g_capsTime = false;
+		bool g_capsLight = false, g_capsCues = false, g_capsTime = false, g_capsGround = false;
+		// the revision of the bone list (her feet) the last hello reply streams: 0 - none, or no reply on this connection yet
+		std::atomic<int> g_bonesRev{0};
 		// the world's time scale this connection's engine was told (NaN: its own rate - what a new connection starts at)
 		float g_timeSaid = std::numeric_limits<float>::quiet_NaN();
 		double g_origin[3] = {};
@@ -85,7 +89,7 @@ namespace enginelink
 
 		void sendf(const char *fmt, ...)
 		{
-			char buffer[1536];
+			char buffer[2048]; // her placement with 16 parameters and the ground under both feet: ~1300
 			va_list args;
 			va_start(args, fmt);
 			const int n = std::vsnprintf(buffer, sizeof(buffer), fmt, args);
@@ -197,7 +201,9 @@ namespace enginelink
 			g_capsLight = list.find("\"light\"") != std::string::npos;
 			g_capsCues = list.find("\"cues\"") != std::string::npos;
 			g_capsTime = list.find("\"time\"") != std::string::npos;
+			g_capsGround = list.find("\"ground\"") != std::string::npos;
 			const hello_rules::Reply reply = hello_rules::read_reply(m);
+			g_bonesRev = reply.bones_rev;
 			g_asked.answered(reply);
 			g_backoff.answered();
 			g_helloUnanswered = false;
@@ -380,7 +386,8 @@ namespace enginelink
 			// a new connection: say who we are and how large her picture is; her pose follows with the next frame
 			g_generation = g_ws.generation();
 			g_answered = false;
-			g_capsLight = g_capsCues = g_capsTime = false;
+			g_capsLight = g_capsCues = g_capsTime = g_capsGround = false;
+			g_bonesRev = 0;
 			g_timeSaid = std::numeric_limits<float>::quiet_NaN();
 			g_sentIndex = ~uint64_t(0);
 			g_camSaid = false;
@@ -434,8 +441,14 @@ namespace enginelink
 			}
 			used += size_t(n);
 		}
-		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
-			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, carried, scale, av.speed, av.airborne ? "true" : "false", extra);
+		// the ground the provider found under her feet (a ray down at each), to an engine that takes it, while it is fresh and
+		// she stands on her feet: her legs put her feet on it (stairs, a kerb, a slope)
+		std::string ground;
+		provider::Ground found;
+		if (g_capsGround && !av.airborne && anchor[0] == 0 && ps.ground.read(found) && now - found.at_ms <= provider::kFeetStaleMs)
+			ground = feet_rules::ground_json(found, g_origin, av.pos);
+		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
+			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, carried, ground.c_str(), scale, av.speed, av.airborne ? "true" : "false", extra);
 
 
 		// the game's sun, a few times a second; and her shadow's strength on the game's ground
@@ -581,6 +594,11 @@ namespace enginelink
 			return false;
 		std::copy(g_shownFeet, g_shownFeet + 3, out);
 		return true;
+	}
+
+	int bones_rev()
+	{
+		return g_bonesRev;
 	}
 
 	Stats stats()

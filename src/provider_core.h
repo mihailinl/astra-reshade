@@ -48,6 +48,27 @@ namespace provider
 		int64_t at_ms = 0;
 	};
 
+	/// Her feet (the bones leftFoot and rightFoot) as the picture the add-on composited last showed them: glTF world,
+	/// absolute, moved along with her as the picture is. For a provider that finds the ground under each.
+	struct Feet
+	{
+		double left[3] = {}, right[3] = {};
+		int mask = 0; // 1: left known, 2: right
+		int64_t at_ms = 0;
+	};
+
+	/// The ground a provider found under her feet (astra_provider_ground): per foot a point of it (glTF world,
+	/// absolute) and its up there (any length).
+	struct Ground
+	{
+		double left[3] = {}, right[3] = {};
+		float left_up[3] = {0, 1, 0}, right_up[3] = {0, 1, 0};
+		int mask = 0; // 1: left given, 2: right; 0: none (she is in the air, nothing found)
+		int64_t at_ms = 0;
+	};
+	/// Feet older than this are not handed out, ground older than this is not sent: a picture of her or a ray that stopped.
+	constexpr int64_t kFeetStaleMs = 250;
+
 	/// One value behind a seqlock: any number of writer threads (serialised by a spin flag, writes are a
 	/// copy), one or more readers that retry while a write is in flight.
 	template <class T>
@@ -242,6 +263,8 @@ namespace provider
 		CameraRing cameras;
 		SeqLocked<Avatar> avatar;
 		SeqLocked<Light> light;
+		SeqLocked<Feet> feet;     // written by the present thread (layer.cpp), read by the provider
+		SeqLocked<Ground> ground; // written by the provider, read by the link
 		std::atomic<bool> visible{true};
 		std::atomic<uint64_t> calls{0}, refused{0};
 

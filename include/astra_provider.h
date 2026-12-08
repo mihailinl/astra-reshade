@@ -35,7 +35,8 @@
  *   E <engine>                                                                            astra_provider_engine
  *   M <text>                                                                              astra_provider_log
  * A frame's lines may come in one write ("A ...\nC ...\n"); send the avatar BEFORE the camera.
- * astra_provider_on_present has no line: a pipe cannot call back.
+ * astra_provider_on_present has no line: a pipe cannot call back. Nor have astra_provider_feet and astra_provider_ground:
+ * a pipe cannot read her feet back to cast its rays from.
  */
 #ifndef ASTRA_PROVIDER_H
 #define ASTRA_PROVIDER_H
@@ -48,8 +49,9 @@ extern "C" {
  * 2: + camera2 (the far plane), anchor, param, log, on_present.
  * 3: + engine.
  * 4: + carried.
- * 5: + time. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
-#define ASTRA_PROVIDER_VERSION 5
+ * 5: + time.
+ * 6: + feet, ground. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
+#define ASTRA_PROVIDER_VERSION 6
 
 #ifdef ASTRA_PROVIDER_EXPORTS
 #define ASTRA_PROVIDER_API __declspec(dllexport)
@@ -103,6 +105,22 @@ ASTRA_PROVIDER_API void astra_provider_param(const char *name, float value);
  * engine connection; call it when the rate CHANGES (a level, not a stream). A paused world is no scale: hide her
  * (astra_provider_visible) instead. Refused: a negative or infinite scale. Version 5. */
 ASTRA_PROVIDER_API void astra_provider_time(float scale);
+
+/* Her feet - the ankles of her body, the bones leftFoot and rightFoot - where the picture of her the add-on composited last
+ * shows them (absolute world, glTF metres; moved along with her as that picture is): to find the ground under each
+ * (astra_provider_ground). Returns which it wrote: 1 = left, 2 = right, 3 = both; 0 = none known (no picture of her for a
+ * quarter of a second, a 2D character, an engine that streams no bones). Either pointer may be NULL. Version 6. */
+ASTRA_PROVIDER_API int astra_provider_feet(double left[3], double right[3]);
+
+/* The ground under her feet, as the game found it - a ray down from a little above each foot (astra_provider_feet),
+ * through the game's static world, never her own collider. Per foot six numbers: a point of the ground under it
+ * (absolute world, glTF) and the ground's up there (its surface normal, any length; zero = straight up). mask: 1 = left
+ * is given, 2 = right; a side you found nothing under is left out. Her legs set her feet on it: her pelvis goes down to
+ * the lower foot's ground, the other leg bends onto the higher, a planted foot lies on a slope; ground farther from her
+ * `pos` than about a stair and a half is not hers and is ignored. Sent with her placement while younger than a quarter
+ * of a second and while her anchor is her feet: call it each frame you have rays, and stop while she is in the air or
+ * seated (without it she stands on the flat floor at her `pos`). Version 6. */
+ASTRA_PROVIDER_API void astra_provider_ground(const double left[6], const double right[6], int mask);
 
 /* 0: she is not shown (a menu, a loading screen, the game paused). Default 1. A provider that stops
  * sending cameras hides her too (after ~0.3 s). */

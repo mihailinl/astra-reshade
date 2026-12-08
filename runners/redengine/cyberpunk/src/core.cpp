@@ -84,6 +84,7 @@ struct Settings
 	float scale = 1.0f;
 	int probe = 0;          // write the camera every 100 ms into cam-now.txt (the FOV measurement)
 	int ground = 1;         // trace the ground under her
+	int foot_ground = 1;    // a ray under each of her feet, for her legs (stairs, a kerb, a slope; 0: she stands on one floor)
 	int ride = 1;           // in V's car she sits in the passenger seat (0: hidden while he drives)
 	int world_time = 1;     // her body slows with the world (a Sandevistan, the scanner): world_rate.hpp (0: never)
 	int photo_mode = 1;     // in the photo mode she stays on screen, standing still (0: hidden). The game's own photo
@@ -99,6 +100,7 @@ struct Settings
 	float seat_hips_up = kSeatHipsUp, seat_hips_forward = kSeatHipsForward;
 	float seat_dx = 0, seat_dy = 0, seat_dz = 0; // debug: her seat moved in the car's frame (right, forward, up)
 	float place_ahead = 0;  // debug: > 0 puts her this far ahead of the camera (on the ground there), once per value
+	float foot_lift = 0;    // debug: the ground sent under her LEFT foot raised this far (a step where there is none: her leg must take it)
 	float set_hour = -1;    // debug: >= 0 sets the game's clock to the next such hour, once per value (the sun at any hour)
 	int block_probe = 0;    // debug: log what stands at her spot (rays by collision group, the human navmesh) every 2 s
 	int free_spot = 1;      // her spot moved off parked cars and walls (0: she takes her spot whatever stands there)
@@ -150,7 +152,9 @@ void read_settings()
 	g_set.scale = ini_float(L"her", L"Scale", 1.0f, p);
 	g_set.probe = static_cast<int>(ini_float(L"debug", L"Probe", 0, p));
 	g_set.ground = static_cast<int>(ini_float(L"her", L"Ground", 1, p));
+	g_set.foot_ground = static_cast<int>(ini_float(L"her", L"FootGround", 1, p));
 	g_set.place_ahead = ini_float(L"debug", L"PlaceAhead", 0, p);
+	g_set.foot_lift = ini_float(L"debug", L"FootLift", 0, p);
 	g_set.set_hour = ini_float(L"debug", L"SetHour", -1, p);
 	g_set.cam_data = static_cast<int>(ini_float(L"debug", L"CamData", 0, p));
 	g_set.seat_hips_up = ini_float(L"her", L"SeatHipsUp", Settings::kSeatHipsUp, p);
@@ -775,6 +779,80 @@ double trace_ground(IScriptable *sq, double x, double y, double her_z, double hi
 			best = z;
 	}
 	return best;
+}
+
+// The ground under one of her feet (x, y, z: her ankle in the game's world): a ray down through the Static and Terrain
+// groups from half a metre above it to most of a metre below; the highest hit, with its normal. A hit more than a step
+// above her placement (`her_z`) is a railing, a bench, a car's bonnet - not hers. False: nothing found.
+bool trace_foot(IScriptable *sq, double x, double y, double z, double her_z, Vector3 &at, Vector3 &normal)
+{
+	if (!sq || !g_b.raycast)
+		return false;
+	Vector4 a{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z + 0.5), 1.0f };
+	Vector4 b{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z - 0.8), 1.0f };
+	static const char *const kGroups[] = { "Static", "Terrain" };
+	bool found = false;
+	for (const char *gname : kGroups)
+	{
+		CName group(gname);
+		bool static_only = true, dynamic_only = false, hit = false;
+		alignas(16) uint8_t res[0x80]{};
+		if (!invoke(sq, g_b.raycast, &hit, { &a, &b, &group, res, &static_only, &dynamic_only }) || !hit)
+			continue;
+		// physicsTraceResult: the point at 0x00, the surface normal at 0x0C
+		const Vector3 p = *reinterpret_cast<const Vector3 *>(res);
+		if (p.Z > her_z + 0.6 || (found && p.Z <= at.Z))
+			continue;
+		at = p;
+		normal = *reinterpret_cast<const Vector3 *>(res + 0x0C);
+		found = true;
+	}
+	return found;
+}
+
+// The ground under her feet for her legs (provider API 6): her feet as her picture last showed them, a ray down under
+// each, about 30 times a second - while she stands on them (the seat's branch never comes here). A foot farther than a
+// metre from where she is placed is from a picture before a teleport: no ray under it. An add-on before API 6 has neither
+// call: she stands on one floor at her placement, as before.
+void send_feet_ground(IScriptable *sq, ULONGLONG now_ms)
+{
+	if (!g_set.ground || !g_set.foot_ground || !g_her.placed || !g_addon.feet || !g_addon.ground)
+		return;
+	static ULONGLONG at = 0;
+	if (now_ms < at)
+		return;
+	at = now_ms + 33;
+	double feet[2][3];
+	const int known = g_addon.feet(feet[0], feet[1]);
+	double out[2][6] = {};
+	int mask = 0;
+	for (int k = 0; k < 2; ++k)
+	{
+		if (!(known & (1 << k)))
+			continue;
+		// glTF (x, y up, z) back to the game's (x, y, z up): to_gl's inverse
+		const double x = feet[k][0], y = -feet[k][2], z = feet[k][1];
+		if (std::hypot(x - g_her.x, y - g_her.y) > 1.0 || std::fabs(z - g_her.z) > 1.0)
+			continue;
+		Vector3 p{}, n{};
+		if (!trace_foot(sq, x, y, z, g_her.z, p, n))
+			continue;
+		if (k == 0)
+			p.Z += g_set.foot_lift; // [debug] FootLift: a step under her left foot where there is none
+		to_gl({ p.X, p.Y, p.Z }, out[k]);
+		double up[3];
+		to_gl({ n.X, n.Y, n.Z }, up);
+		std::copy(up, up + 3, out[k] + 3);
+		mask |= 1 << k;
+	}
+	g_addon.ground(out[0], out[1], mask);
+	static ULONGLONG said = 0;
+	if (now_ms >= said && mask != 0)
+	{
+		said = now_ms + 10000;
+		logf("her feet's ground: left %s %.2f, right %s %.2f (her placement %.2f)", (mask & 1) ? "at" : "none", out[0][1],
+			(mask & 2) ? "at" : "none", out[1][1], g_her.z);
+	}
 }
 
 // ---- her spot: free of parked cars and walls ----
@@ -1880,6 +1958,7 @@ void tick()
 	}
 	raise_her_puffs();
 
+	send_feet_ground(sq, now_ms);
 	send_sun(sq, times, g_her.x, g_her.y, g_her.z);
 
 	const double hy = g_her.yaw * astra::follow::PI / 180.0;
