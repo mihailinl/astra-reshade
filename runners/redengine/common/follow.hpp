@@ -489,6 +489,16 @@ inline void begin_teleport(Her &s, bool appear, double x, double y, double z)
 	s.vx = s.vy = s.speed = 0, s.acc = 0;
 }
 
+/// Her arrival's puff let go PUFF_DONE after it (teleport_done), on the clock `dt` is from. step() counts it; a caller
+/// that puts her somewhere itself instead of stepping her (Cyberpunk's car seat) counts it here, or her animation graph
+/// waits in its arrival for a token that never comes: a save that starts in a car kept her graph in `teleport_in` - no
+/// trail, no V-down glitch, none of her resting glitches - until V got out (live 2026-12-08).
+inline void count_puffs(Her &s, double dt)
+{
+	if (s.done_left > 0 && (s.done_left -= dt) <= 0)
+		s.puffs_done++;
+}
+
 /// The puff counts a caller has raised tokens for.
 struct PuffsSeen
 {
@@ -567,8 +577,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 		s.has_sample = false;
 		return;
 	}
-	if (s.done_left > 0 && (s.done_left -= dt) <= 0)
-		s.puffs_done++;
+	count_puffs(s, dt);
 	if (s.vanish_left > 0)
 	{
 		// vanishing in her puff: she stands in it, then is put where she goes

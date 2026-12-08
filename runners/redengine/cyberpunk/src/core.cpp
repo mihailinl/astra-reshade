@@ -712,6 +712,17 @@ void set_visible(int v)
 	logf("visible %d", v);
 }
 
+// Her teleport in a puff of smoke: the tokens her puffs ask for since the last call, told to her engine (her animation
+// set throws the smoke: astra-companion's teleport_* rows). Every tick she is shown, in the car seat too.
+void raise_her_puffs()
+{
+	astra::follow::raise_puffs(g_her, g_puffs, [](const char *token) {
+		if (g_addon.cue)
+			g_addon.cue("trigger", token);
+		logf("her teleport: %s at (%.2f %.2f %.2f)", token, g_her.x, g_her.y, g_her.z);
+	});
+}
+
 // How fast the game's world runs, told to the add-on when it changes: the simulation clock against the wall over a
 // quarter second (common/world_rate.hpp) - 0.15-0.41 while the scanner is up (measured 2026-12-08), lower under a
 // Sandevistan. Her body slows with it, her voice does not. `shown`: she is in the world this tick; a hidden tick, a
@@ -1654,6 +1665,10 @@ void tick()
 	if (seated)
 	{
 		g_her.x = seat.x, g_her.y = seat.y, g_her.z = seat.z;
+		// not stepped here, but her arrival's puff is still let go (a save that starts in the car: live 2026-12-08)
+		if (dt > 0)
+			astra::follow::count_puffs(g_her, dt);
+		raise_her_puffs();
 		send_sun(sq, times, seat.x, seat.y, seat.z - 0.6);
 		g_her.yaw = std::atan2(vfwd.y, vfwd.x) * 180.0 / astra::follow::PI;
 		double hips[3];
@@ -1863,12 +1878,7 @@ void tick()
 			g_her.yaw, std::hypot(cam.position.X - g_her.x, cam.position.Y - g_her.y), face,
 			std::fabs(astra::follow::wrap180(face - g_her.yaw)));
 	}
-	// her teleport in a puff of smoke: her animation set throws it (astra-companion's teleport_* rows)
-	astra::follow::raise_puffs(g_her, g_puffs, [](const char *token) {
-		if (g_addon.cue)
-			g_addon.cue("trigger", token);
-		logf("her teleport: %s at (%.2f %.2f %.2f)", token, g_her.x, g_her.y, g_her.z);
-	});
+	raise_her_puffs();
 
 	send_sun(sq, times, g_her.x, g_her.y, g_her.z);
 
