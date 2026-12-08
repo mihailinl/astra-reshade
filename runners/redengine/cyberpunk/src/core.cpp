@@ -1610,6 +1610,13 @@ void tick()
 	const bool photo_shown = photo && g_set.photo_mode;
 	if (photo && !photo_shown)
 		paused = true;
+	// ...and a raw fact for her pack, said when it changes: `photo` (she poses there - the pack's choice)
+	static int photo_said = -1;
+	if (int(photo_shown) != photo_said && g_addon.param)
+	{
+		photo_said = int(photo_shown);
+		g_addon.param("photo", photo_shown ? 1.0f : 0.0f);
+	}
 	const bool hidden = !have_cam || !have_player || ((paused || in_menu || world_still || settling) && !photo_shown) || (mounted && !seated);
 	// the photo mode holds the world still: her own time there (she poses)
 	say_world_rate(!hidden && !photo, sim_ticks);
