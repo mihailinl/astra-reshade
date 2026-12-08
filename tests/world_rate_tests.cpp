@@ -1,6 +1,7 @@
 // common/world_rate.hpp (how fast a REDengine game's world runs): a world at its own rate says nothing; the scanner's
-// slow-down (0.30-0.41 of the simulation clock, measured in Cyberpunk 2026-12-08) is said within a quarter second and
-// held through its wobble; a pause, a load or a hidden tick hands her own time back - never a frozen body.
+// slow-down (0.30-0.41 of the simulation clock, measured in Cyberpunk 2026-12-08) is said once it has lasted
+// Rate::kSettle and held through its wobble; a world that runs down to a stop (the photo mode) says nothing on its way; a
+// pause, a load or a hidden tick hands her own time back - never a frozen body.
 #include "../runners/redengine/common/world_rate.hpp"
 
 #include <cmath>
@@ -43,20 +44,38 @@ int main()
 	expect(changes == 0, "nothing said at its own rate");
 	// the scanner: about a third, wobbling - said as a short ramp down over the window (a slow-down, not a jump),
 	// then held through its wobble
-	run(r, wall, sim, 0.5, 0.35, 0.03, changes);
+	run(r, wall, sim, 0.7, 0.35, 0.03, changes); // kSettle, then the ramp
 	expect(changes <= 16, "a short ramp down");
 	const float scan = run(r, wall, sim, 1.0, 0.35, 0.03, changes);
 	expect(std::fabs(scan - 0.35f) < 0.051f, "the scanner's slow-down is said");
 	expect(changes == 0, "and held through its wobble");
-	// said within a quarter second of the slow-down (plus a tick)
+	// said once it has lasted kSettle (0.5 s: a ramp to a stop over 0.2 s reads as no rate only after the 0.25 s window),
+	// and not before
 	{
 		Rate q;
 		double w = 0.0, s = 0.0;
 		run(q, w, s, 1.0, 1.0, 0.0, changes);
-		const float early = run(q, w, s, 0.2, 0.3, 0.0, changes);
+		const float early = run(q, w, s, 0.48, 0.3, 0.0, changes);
 		const float soon = run(q, w, s, 0.1, 0.3, 0.0, changes);
-		expect(std::isnan(early) || std::fabs(early - 0.3f) > 0.01f, "not before a quarter second");
-		expect(std::fabs(soon - 0.3f) < 0.01f, "said by 0.3 s");
+		expect(std::isnan(early), "nothing said before kSettle");
+		expect(std::fabs(soon - 0.3f) < 0.01f, "said by 0.6 s");
+	}
+	// the photo mode: the world runs down from 0.9 to 0.2 in 0.2 s, then stands still - nothing is said on its way (said,
+	// the ramp flashed her slow-world trail as the photo mode began, live 2026-12-08), and nothing while it stands
+	{
+		Rate q;
+		double w = 0.0, s = 0.0;
+		run(q, w, s, 1.0, 1.0, 0.0, changes);
+		const double dt = 1.0 / 144.0;
+		bool said = false;
+		for (int i = 0; i < 144 * 2; ++i)
+		{
+			const double t = i * dt;
+			const double rate = t < 0.2 ? 0.9 - 3.5 * t : 0.0;
+			w += dt, s += dt * rate;
+			said = said || !std::isnan(q.tick(w, s, true));
+		}
+		expect(!said, "a world running down to a stop says nothing");
 	}
 	// back to its own rate
 	expect(std::isnan(run(r, wall, sim, 1.0, 1.0, 0.0, changes)), "its own rate again");
