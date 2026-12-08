@@ -15,6 +15,7 @@
 #include "camera_pace.h"
 #include "config.h"
 #include "config_rules.h"
+#include "gamelink.h"
 #include "guard.h"
 #include "layer.h"
 #include "livetune.h"
@@ -24,6 +25,7 @@
 #include "present_pace.h"
 #include "pretone.h"
 #include "provider.h"
+#include "steam_env.h"
 #include "upscaler.h"
 #include <windows.h>
 #include <share.h>
@@ -210,6 +212,8 @@ namespace
 			g_presenter = swap != nullptr ? swap->get_device() : nullptr;
 			pipeserver::start();
 			enginelink::start(g_settings.port, g_settings.token);
+			// Astra Link: from the link file Astra's launcher wrote into this game's profile (or beside the settings' ini)
+			gamelink::start(steam_env::profile_dir(), g_settings.log_path.substr(0, g_settings.log_path.find_last_of(L"\\/") + 1));
 			// the game's upscaler's jitter (upscaler.h); [ASTRA] UpscalerJitter=0 leaves the game's imports alone
 			if (std::strcmp(reshade_ini_value("ASTRA", "UpscalerJitter").c_str(), "0") != 0)
 				upscaler::install();
@@ -271,6 +275,7 @@ namespace
 			return;
 		pipeserver::stop();
 		enginelink::stop();
+		gamelink::stop();
 		g_started = false;
 		g_presenter = nullptr;
 		logf("the device the link started for is gone: its threads stopped");
@@ -290,6 +295,7 @@ namespace
 			ls.provider_visible ? "" : " (hidden by the game)", ls.camera_age_ms, ps.connected ? "connected" : (ps.serving ? "waiting" : "not serving"), ps.lines,
 			ps.malformed, provider::refused() ? "  REFUSED values" : "");
 		ImGui::TextDisabled("%s", layer::status());
+		ImGui::TextDisabled("Astra Link: %s", gamelink::status().c_str());
 		ImGui::TextDisabled("%s", pretone::status());
 		ImGui::TextDisabled("%s", upscaler::status());
 		bool changed = false;
@@ -400,6 +406,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 		{
 			pipeserver::stop(); // already stopped with their device (on_destroy_device): nothing to join
 			enginelink::stop();
+			gamelink::stop();
 		}
 		upscaler::uninstall(); // the game's imports back before this module is unmapped (with the guard its reads run under)
 		guard::uninstall(); // never leave a vectored handler pointing into this module once it is unmapped

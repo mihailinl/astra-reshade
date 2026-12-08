@@ -1,6 +1,7 @@
 #define ASTRA_PROVIDER_EXPORTS
 #include "astra_provider.h"
 #include "feet_rules.h"
+#include "gamelink.h"
 #include "log.h"
 #include "provider.h"
 #include <windows.h>
@@ -224,6 +225,29 @@ extern "C" void astra_provider_log(const char *line)
 	const unsigned n = lines++;
 	if (line != nullptr && (n < 1000 || n % 100 == 0))
 		logf("provider says: %.400s", line);
+}
+
+extern "C" void astra_provider_link_context(const char *json)
+{
+	++provider::state().calls;
+	gamelink::context(json);
+}
+
+extern "C" void astra_provider_link_event(const char *word, const char *json)
+{
+	++provider::state().calls;
+	gamelink::event(word, json);
+}
+
+extern "C" void astra_provider_link_quiet(int on)
+{
+	++provider::state().calls;
+	gamelink::quiet(on);
+}
+
+extern "C" int astra_provider_link_state(void)
+{
+	return gamelink::state();
 }
 
 extern "C" void astra_provider_on_present(void (*callback)(void *context), void *context)

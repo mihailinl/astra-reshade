@@ -20,7 +20,11 @@
 #      it placed beside the game's exe against its digest at each Play;
 #  10. the REDengine providers' sun (runners/redengine/common/sun.hpp): The Witcher 3's marks measured from Geralt's
 #      shadow, Cyberpunk's astronomical path; the world's rate (common/world_rate.hpp), V's health as raw facts
-#      (common/health_rules.hpp) and the ground under her feet (common/feet_ground.hpp) - native C++.
+#      (common/health_rules.hpp) and the ground under her feet (common/feet_ground.hpp) - native C++;
+#  11. Astra Link, the game's side (src/gamelink_rules.h: the link file, hello and resume, rates, the context, events,
+#      quiet) and what the REDengine providers tell her AI (common/link_facts.hpp) - native C++; then the add-on's real
+#      Link thread and socket against a stand-in daemon (tools/link-mock.py), built and skipped as tools/wstest.sh
+#      (tools/linktest.sh).
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 OUT="$HERE/build/tests"
@@ -48,6 +52,10 @@ $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/health_rules_tests.cpp" -o "$OUT/
 "$OUT/health_rules_tests"
 $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/feet_ground_tests.cpp" -o "$OUT/feet_ground_tests"
 "$OUT/feet_ground_tests"
+$CXX -std=c++20 -O1 -Wall -Wextra -pthread "$HERE/tests/gamelink_tests.cpp" -o "$OUT/gamelink_tests"
+"$OUT/gamelink_tests"
+$CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/link_facts_tests.cpp" -o "$OUT/link_facts_tests"
+"$OUT/link_facts_tests"
 "$HERE/tools/fxcheck.sh"
 # ...and with every game hook defined (tests/hooks/AstraGame.fxh in place of the foundation's empty one)
 mkdir -p "$OUT/hooks"
@@ -55,6 +63,7 @@ cp "$HERE/shaders/AstraPassthrough.fx" "$HERE/tests/hooks/AstraGame.fxh" "$OUT/h
 "$HERE/tools/fxcheck.sh" "$OUT/hooks/AstraPassthrough.fx"
 "$HERE/tools/winecheck.sh" "$HERE"/shaders/*.fx "$OUT/hooks/AstraPassthrough.fx"
 "$HERE/tools/wstest.sh"
+"$HERE/tools/linktest.sh"
 "$HERE/tools/relinktest.sh"
 "$HERE/tools/proxytest.sh"
 # UE4SS's per-game data merged into full settings files (tools/ue4ss-game-configs.py), and the real one when staged

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "hour": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 23,
+      "description": "The game's clock, the hour"
+    },
+    "health_pct": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "V's health, in steps of 5"
+    },
+    "combat": {
+      "type": "string",
+      "enum": [
+        "calm",
+        "fighting",
+        "sneaking"
+      ],
+      "description": "In a fight, sneaking, or neither"
+    },
+    "in_vehicle": {
+      "type": "boolean",
+      "description": "V is in a car or on a bike"
+    },
+    "raining": {
+      "type": "boolean"
+    },
+    "zone": {
+      "type": "string",
+      "enum": [
+        "public",
+        "safe",
+        "restricted",
+        "dangerous"
+      ],
+      "description": "How the game counts the place V is in"
+    }
+  }
+}

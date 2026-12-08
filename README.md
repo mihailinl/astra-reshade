@@ -68,7 +68,7 @@ frame's own camera (hers is a frame older). Measured 2026-12-08 (W3 5.02, DLSS Q
 
 | path | what |
 |---|---|
-| `src/` | the add-on (`astra.addon64`): the provider API (`provider.cpp`), its pipe (`pipe.cpp`), the engine link (`link.cpp`), the frame ring reader and compositor (`layer.cpp`, `ring.cpp`), its settings (`config.cpp`, the rules in `config_rules.h`) |
+| `src/` | the add-on (`astra.addon64`): the provider API (`provider.cpp`), its pipe (`pipe.cpp`), the engine link (`link.cpp`), Astra Link to her AI (`gamelink.cpp`, the rules in `gamelink_rules.h`), the frame ring reader and compositor (`layer.cpp`, `ring.cpp`), its settings (`config.cpp`, the rules in `config_rules.h`) |
 | `include/astra_provider.h` | the provider API: a C ABI and the pipe's line protocol |
 | `shaders/AstraPassthrough.fx` | the compositing effect |
 | `runners/unreal/` | the Unreal runner: the AstraUE UE4SS mod, the UE4SS mod list, the `astra-gi.toml` manifest Astra's game launcher installs |
@@ -135,6 +135,21 @@ Version 3:
 astra_provider_engine("unreal");        // the game's engine, a raw fact: in an Unreal game she is drawn before its
                                         // tonemapper (pipe line "E unreal"); anything else, or nothing: at Present
 ```
+
+Version 7 (4-6 are in `include/astra_provider.h`): **Astra Link**, what the game tells her AI (AstraPlugins
+`spec/games/link-v1.md`). The add-on holds the Link socket itself when Astra wrote the integration a link file
+(`ASTRA_LINK_FILE`, else `<profile>/link/astra-link.json`, else `<profile>/astra-link.json`; none: Link is off and
+these calls do nothing); the provider only hands it facts, each a raw fact under the integration's schemas:
+
+```c
+astra_provider_link_context("{\"hour\":21,\"combat\":\"calm\"}");   // what the game is like now: a flat object, sent on a change
+astra_provider_link_event("player_hurt", "{\"health_pct\":40}");  // once, a word of Link v1's list
+astra_provider_link_quiet(1);           // a menu, a loading screen, a cutscene: she does not speak on her own
+astra_provider_link_state();            // 0 off, 1 connecting, 2 live
+```
+
+No pipe line carries them (a pipe line is 1 KiB at most). The rates and sizes are the daemon's own (`gamelink_rules.h`
+keeps under them); `tools/link-mock.py` is a stand-in daemon to try a provider against.
 
 A game whose integration needs more of the compositor (the game's UI laid back over her, another mod's world in front
 of her) ships its own `AstraGame.fxh` beside `AstraPassthrough.fx`, in place of the foundation's empty one: the hooks

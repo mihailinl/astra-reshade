@@ -31,6 +31,7 @@
 #include "../../common/feet_ground.hpp"
 #include "../../common/follow.hpp"
 #include "../../common/health_rules.hpp"
+#include "../../common/link_facts.hpp"
 #include "../../common/sun.hpp"
 #include "../../common/world_rate.hpp"
 
@@ -1230,18 +1231,24 @@ float v_health(IScriptable *player, bool &ok)
 // V's health for her pack: the `health` parameter and the pack's own `hurt` token (common/health_rules.hpp). Read only
 // while she is shown: the main menu's world has a V of its own at 0 health (seen 2026-12-08 13:07, `health 0.000` before
 // the save loaded). A gap in the reads (a load, a menu) starts over, so a loaded save's lower health is no hurt.
-void send_health(IScriptable *player, ULONGLONG now)
+// Returns this call's read for Astra Link (send_link): value < 0 when it did not read (between reads, or it failed).
+struct HealthRead
+{
+	float value = -1;
+	bool hurt = false;
+};
+HealthRead send_health(IScriptable *player, ULONGLONG now)
 {
 	static astra::health_rules::Health rules;
 	static ULONGLONG last_read = 0, next = 0;
 	static int said = 0;
 	if (now < next)
-		return;
+		return {};
 	next = now + 250;
 	bool ok = false;
 	const float h = v_health(player, ok);
 	if (!ok)
-		return;
+		return {};
 	if (now - last_read > 2000)
 		rules.reset();
 	last_read = now;
@@ -1254,6 +1261,64 @@ void send_health(IScriptable *player, ULONGLONG now)
 	{
 		++said;
 		logf("health %.3f%s", double(step.value), step.hurt ? ": hurt" : "");
+	}
+	return { std::clamp(h, 0.0f, 1.0f), step.hurt };
+}
+
+// Astra Link (provider API 7, AstraPlugins spec/games/link-v1.md): what happens in Night City, for her AI - the add-on
+// keeps the session, and only when Astra started the game from its catalogue; otherwise these calls do nothing.
+//   the context (astra/context.json): hour, health_pct, combat (calm / fighting / sneaking: PlayerStateMachine.Combat
+//   1 and 3), in_vehicle, raining (the rain at 0.2 or more), zone (PlayerStateMachine.Zones 1..4: public / safe /
+//   restricted / dangerous) - the game's enums as ids, never its own text;
+//   quiet while a menu, a pause, a load, the photo mode or a cinematic scene (HighLevel SceneTier3..5) is up;
+//   the events of common/link_facts.hpp (session_started, player_hurt, player_died, player_revived).
+// A district, the wanted level, money and the tracked quest want a recon of their systems first (CYBERPUNK-DEEP-PLAN).
+void send_link(bool shown, bool quiet, const HealthRead &health, IScriptable *times, bool in_vehicle)
+{
+	if (!g_addon.link_context || !g_addon.link_event || !g_addon.link_quiet)
+		return; // an add-on before provider API 7
+	static int quiet_said = -1;
+	if (int(quiet) != quiet_said)
+	{
+		quiet_said = int(quiet);
+		g_addon.link_quiet(quiet ? 1 : 0);
+	}
+	const bool live = g_addon.link_state && g_addon.link_state() == 2;
+	static astra::link_facts::Lifecycle life;
+	for (const auto &e : life.step(GetTickCount64(), shown, health.value, health.hurt, live))
+	{
+		g_addon.link_event(e.word, e.data.c_str());
+		logf("Astra Link: %s %s", e.word, e.data.c_str());
+	}
+	if (!shown)
+		return;
+	static ULONGLONG next = 0;
+	static int health_pct = -1;
+	const ULONGLONG now = GetTickCount64();
+	if (health.value >= 0)
+		health_pct = astra::link_facts::pct(health.value);
+	if (now < next)
+		return;
+	next = now + 500;
+	astra::link_facts::Object c;
+	uint32_t secs = 0;
+	if (times && g_b.game_time && call(times, g_b.game_time, &secs))
+		c.set("hour", int((secs % 86400u) / 3600u));
+	if (health_pct >= 0)
+		c.set("health_pct", health_pct);
+	if (g_facts.ok[0])
+		c.set_id("combat", g_facts.value[0] == 1 ? "fighting" : g_facts.value[0] == 3 ? "sneaking" : "calm");
+	c.set("in_vehicle", in_vehicle);
+	c.set("raining", sky_clear() <= 0.8);
+	static const char *const kZones[] = { nullptr, "public", "safe", "restricted", "dangerous" };
+	if (g_facts.ok[4] && g_facts.value[4] >= 1 && g_facts.value[4] <= 4)
+		c.set_id("zone", kZones[g_facts.value[4]]);
+	static std::string said;
+	const std::string json = c.json();
+	if (json != said)
+	{
+		said = json;
+		g_addon.link_context(json.c_str());
 	}
 }
 
@@ -1680,13 +1745,20 @@ void tick()
 	const bool hidden = !have_cam || !have_player || ((paused || in_menu || world_still || settling) && !photo_shown) || (mounted && !seated);
 	// the photo mode holds the world still: her own time there (she poses)
 	say_world_rate(!hidden && !photo, sim_ticks);
+	// Astra Link: she does not speak on her own over a menu, a load, the photo mode or a cinematic scene
+	const bool scene = g_facts.ok[2] && g_facts.value[2] >= 3 && g_facts.value[2] <= 5;
+	const bool link_quiet = paused || in_menu || world_still || settling || photo || scene;
 	if (hidden)
 	{
 		set_visible(0);
+		// V is still in the world on a bike or in a full car: the context goes on (his health is read only while she is
+		// shown, the main menu's world having a V of its own)
+		const bool in_world = have_cam && have_player && !(paused || in_menu || world_still || settling);
+		send_link(in_world, link_quiet, {}, times, mounted);
 		return;
 	}
 	set_visible(1);
-	send_health(player.GetPtr(), GetTickCount64());
+	send_link(true, link_quiet, send_health(player.GetPtr(), GetTickCount64()), times, mounted);
 
 	static bool was_seated = false;
 	if (seated != was_seated)
