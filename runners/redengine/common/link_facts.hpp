@@ -9,6 +9,10 @@
 //               player_revived (up again without a load: a Second Heart). A gap in the reads (a load, a menu) clears a
 //               death silently: a loaded save is no revival. No session_ended: the daemon ends the session itself when
 //               the game exits (`end{game_exited}`), and a quit to the main menu is not told apart from a load yet.
+//   district_id()  Cyberpunk's gamedataDistrict value (by its name) as the context's `district`: the part of the city
+//               it lies in (132 values: a bar, a flat, a tower floor -> 26 ids; the AI profile allows 64 in an enum)
+//   wanted()    NCPD's heat stage (PreventionSystem.GetHeatStageAsInt: 0..5; Size and Invalid above) as `wanted`
+//   Goals       goal_reached: an objective V tracked (or had tracked a moment before) went from Active to Succeeded
 #pragma once
 
 #include <cmath>
@@ -136,5 +140,116 @@ private:
 	static constexpr float kDeadAt = 0.001f, kUpAt = 0.05f;
 	bool m_started = false, m_down = false, m_downSaid = false;
 	uint64_t m_readAt = 0;
+};
+
+/// Cyberpunk's gamedataDistrict by its enum name (CP 2.x: the RTTI dump recon2-s2, 132 values) as the id of the part
+/// of the city it lies in: a place inside a district ("LittleChina_Afterlife") is its district; any cyberspace is
+/// `cyberspace`. nullptr: a value no part of the city names (a new one, the space station) - the context leaves
+/// `district` out rather than guess. The ids are context.json's enum, in the same order.
+inline const char *district_id(const char *name)
+{
+	if (name == nullptr || *name == 0)
+		return nullptr;
+	const std::string n(name);
+	auto lower = [](std::string s) {
+		for (auto &c : s)
+			c = char(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+		return s;
+	};
+	if (lower(n).find("cyberspace") != std::string::npos)
+		return "cyberspace";
+	if (lower(n).find("spacestation") != std::string::npos)
+		return nullptr; // SouthBadlands_q201SpaceStation is not in the Badlands
+
+	// the enum name's head (before the first '_', or the whole name), as written, then lower-cased for the few the game
+	// spells two ways (Vista_del_Rey_Delamain, Vista_del_rey_ElCoyoteCojo, VistaDelRey)
+	static const struct
+	{
+		const char *head, *id;
+	} kHeads[] = {
+		{ "watson", "watson" }, { "littlechina", "little_china" }, { "kabuki", "kabuki" }, { "northside", "northside" },
+		{ "arasakawaterfront", "arasaka_waterfront" }, { "westbrook", "westbrook" }, { "japantown", "japantown" },
+		{ "charterhill", "charter_hill" }, { "northoaks", "north_oak" }, { "citycenter", "city_center" },
+		{ "corpoplaza", "corpo_plaza" }, { "downtown", "downtown" }, { "heywood", "heywood" }, { "glen", "the_glen" },
+		{ "wellsprings", "wellsprings" }, { "vistadelrey", "vista_del_rey" }, { "vista", "vista_del_rey" },
+		{ "santodomingo", "santo_domingo" }, { "arroyo", "arroyo" }, { "ranchocoronado", "rancho_coronado" },
+		{ "pacifica", "pacifica" }, { "coastview", "coastview" }, { "westwindestate", "west_wind_estate" },
+		{ "dogtown", "dogtown" }, { "badlands", "badlands" }, { "northbadlands", "badlands" },
+		{ "southbadlands", "badlands" }, { "lagunabend", "badlands" }, { "morrorock", "morro_rock" },
+	};
+	const std::string head = lower(n.substr(0, n.find('_')));
+	for (const auto &h : kHeads)
+		if (head == h.head)
+			return h.id;
+	return nullptr;
+}
+
+/// NCPD's heat stage as the context's `wanted`, 0..5; -1: no stage to tell (Size, Invalid, a read that failed).
+inline int wanted(int64_t heat_stage) { return heat_stage >= 0 && heat_stage <= 5 ? int(heat_stage) : -1; }
+
+/// goal_reached from the game's journal: the provider names the entry V tracks now (its hash; 0: none) and reads, for
+/// each hash `step` asks about, that entry's gameJournalEntryState (Inactive 1, Active 2, Succeeded 3, Failed 4; < 0:
+/// not read). An entry is watched while tracked and kKeepMs after - the game marks an objective done and tracks the
+/// next one in either order. One goal_reached per entry, only from Active (an entry first seen done was done before),
+/// and only to a live session. A gap in the looks (a load, a menu) forgets every state: a loaded save is no progress.
+class Goals
+{
+public:
+	static constexpr int kActive = 2, kSucceeded = 3;
+
+	template <class ReadState>
+	bool step(uint64_t now_ms, bool shown, uint32_t tracked, bool live, ReadState &&read)
+	{
+		if (!shown)
+			return false;
+		if (m_lookAt != 0 && now_ms - m_lookAt > kGapMs)
+			m_watch.clear();
+		m_lookAt = now_ms;
+		if (tracked != 0)
+		{
+			bool known = false;
+			for (auto &w : m_watch)
+				if (w.hash == tracked)
+					w.seen = now_ms, known = true;
+			if (!known)
+			{
+				if (m_watch.size() >= kMax)
+					m_watch.erase(m_watch.begin());
+				m_watch.push_back({ tracked, -1, now_ms, false });
+			}
+		}
+		bool reached = false;
+		for (auto &w : m_watch)
+		{
+			const int s = read(w.hash);
+			if (s < 0)
+				continue;
+			if (!w.said && w.state == kActive && s == kSucceeded)
+			{
+				w.said = true;
+				reached = reached || live;
+			}
+			w.state = s;
+		}
+		for (size_t i = 0; i < m_watch.size();)
+			if (m_watch[i].hash != tracked && now_ms - m_watch[i].seen > kKeepMs)
+				m_watch.erase(m_watch.begin() + long(i));
+			else
+				++i;
+		return reached;
+	}
+
+private:
+	struct Watched
+	{
+		uint32_t hash;
+		int state;
+		uint64_t seen;
+		bool said;
+	};
+	static constexpr uint64_t kGapMs = 2000, kKeepMs = 15000;
+	static constexpr size_t kMax = 4;
+	std::vector<Watched> m_watch;
+	uint64_t m_lookAt = 0;
 };
 } // namespace astra::link_facts

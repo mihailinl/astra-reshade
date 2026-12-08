@@ -22,9 +22,15 @@ The context says what the game is like now. These are facts the game measured, n
 - `raining`: it rains.
 - `zone`: how the game counts the place V is in: `public`, `safe` (no weapons drawn there), `restricted`
   (V is trespassing), or `dangerous` (a hostile area, gangs or worse).
+- `district`: the part of Night City V is in (`little_china`, `japantown`, `the_glen`, `dogtown`, `badlands`...;
+  `cyberspace` when V is jacked into it). Not there while the game names no district.
+- `wanted`: the NCPD's heat on V, 0 (none) to 5 stars. The police are after V from 1 up; at 5 a MaxTac
+  squad is on the way.
 
 Events say what just happened, once: the play session started; V was hurt (one event for a burst of
-hits, with the health left); V died; V came back without a reload (cyberware such as a Second Heart).
+hits, with the health left); V died; V came back without a reload (cyberware such as a Second Heart);
+V reached a goal (`goal_reached`: an objective of the quest V follows is done - you are not told which
+quest or what it was: if it matters, ask).
 The names in the context (`fighting`, `restricted`) are for you, not for the player: say them in the
 player's own language and words.
 

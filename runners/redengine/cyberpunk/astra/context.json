@@ -40,6 +40,44 @@
         "dangerous"
       ],
       "description": "How the game counts the place V is in"
+    },
+    "district": {
+      "type": "string",
+      "enum": [
+        "watson",
+        "little_china",
+        "kabuki",
+        "northside",
+        "arasaka_waterfront",
+        "westbrook",
+        "japantown",
+        "charter_hill",
+        "north_oak",
+        "city_center",
+        "corpo_plaza",
+        "downtown",
+        "heywood",
+        "the_glen",
+        "wellsprings",
+        "vista_del_rey",
+        "santo_domingo",
+        "arroyo",
+        "rancho_coronado",
+        "pacifica",
+        "coastview",
+        "west_wind_estate",
+        "dogtown",
+        "badlands",
+        "morro_rock",
+        "cyberspace"
+      ],
+      "description": "The part of Night City V is in (a place inside a district is its district)"
+    },
+    "wanted": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5,
+      "description": "NCPD's heat on V: 0 none, 1 to 5 stars"
     }
   }
 }
