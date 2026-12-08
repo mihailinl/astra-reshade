@@ -28,6 +28,7 @@
 
 #include "core.h"
 #include "../../common/astra_addon.hpp"
+#include "../../common/feet_ground.hpp"
 #include "../../common/follow.hpp"
 #include "../../common/health_rules.hpp"
 #include "../../common/sun.hpp"
@@ -782,14 +783,14 @@ double trace_ground(IScriptable *sq, double x, double y, double her_z, double hi
 }
 
 // The ground under one of her feet (x, y, z: her ankle in the game's world): a ray down through the Static and Terrain
-// groups from half a metre above it to most of a metre below; the highest hit, with its normal. A hit more than a step
-// above her placement (`her_z`) is a railing, a bench, a car's bonnet - not hers. False: nothing found.
-bool trace_foot(IScriptable *sq, double x, double y, double z, double her_z, Vector3 &at, Vector3 &normal)
+// groups from half a metre above it to most of a metre below; the highest hit that can be under her foot
+// (feet::under_her: not a railing, a bench, a car's bonnet over it), with its normal. False: nothing found.
+bool trace_foot(IScriptable *sq, const astra::feet::Game &f, double her_z, astra::feet::Ground &g)
 {
 	if (!sq || !g_b.raycast)
 		return false;
-	Vector4 a{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z + 0.5), 1.0f };
-	Vector4 b{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z - 0.8), 1.0f };
+	Vector4 a{ static_cast<float>(f.x), static_cast<float>(f.y), static_cast<float>(f.z + 0.5), 1.0f };
+	Vector4 b{ static_cast<float>(f.x), static_cast<float>(f.y), static_cast<float>(f.z - 0.8), 1.0f };
 	static const char *const kGroups[] = { "Static", "Terrain" };
 	bool found = false;
 	for (const char *gname : kGroups)
@@ -801,58 +802,28 @@ bool trace_foot(IScriptable *sq, double x, double y, double z, double her_z, Vec
 			continue;
 		// physicsTraceResult: the point at 0x00, the surface normal at 0x0C
 		const Vector3 p = *reinterpret_cast<const Vector3 *>(res);
-		if (p.Z > her_z + 0.6 || (found && p.Z <= at.Z))
+		if (!astra::feet::under_her(p.Z, her_z) || (found && p.Z <= g.at.z))
 			continue;
-		at = p;
-		normal = *reinterpret_cast<const Vector3 *>(res + 0x0C);
+		const Vector3 n = *reinterpret_cast<const Vector3 *>(res + 0x0C);
+		g.at = { p.X, p.Y, p.Z };
+		g.up = { n.X, n.Y, n.Z };
 		found = true;
 	}
 	return found;
 }
 
-// The ground under her feet for her legs (provider API 6): her feet as her picture last showed them, a ray down under
-// each, about 30 times a second - while she stands on them (the seat's branch never comes here). A foot farther than a
-// metre from where she is placed is from a picture before a teleport: no ray under it. An add-on before API 6 has neither
+// The ground under her feet for her legs (provider API 6, common/feet_ground.hpp): a ray down under each foot, about 30
+// times a second - while she stands on them (the seat's branch never comes here). An add-on before API 6 has neither
 // call: she stands on one floor at her placement, as before.
 void send_feet_ground(IScriptable *sq, ULONGLONG now_ms)
 {
 	if (!g_set.ground || !g_set.foot_ground || !g_her.placed || !g_addon.feet || !g_addon.ground)
 		return;
-	static ULONGLONG at = 0;
-	if (now_ms < at)
-		return;
-	at = now_ms + 33;
-	double feet[2][3];
-	const int known = g_addon.feet(feet[0], feet[1]);
-	double out[2][6] = {};
-	int mask = 0;
-	for (int k = 0; k < 2; ++k)
-	{
-		if (!(known & (1 << k)))
-			continue;
-		// glTF (x, y up, z) back to the game's (x, y, z up): to_gl's inverse
-		const double x = feet[k][0], y = -feet[k][2], z = feet[k][1];
-		if (std::hypot(x - g_her.x, y - g_her.y) > 1.0 || std::fabs(z - g_her.z) > 1.0)
-			continue;
-		Vector3 p{}, n{};
-		if (!trace_foot(sq, x, y, z, g_her.z, p, n))
-			continue;
-		if (k == 0)
-			p.Z += g_set.foot_lift; // [debug] FootLift: a step under her left foot where there is none
-		to_gl({ p.X, p.Y, p.Z }, out[k]);
-		double up[3];
-		to_gl({ n.X, n.Y, n.Z }, up);
-		std::copy(up, up + 3, out[k] + 3);
-		mask |= 1 << k;
-	}
-	g_addon.ground(out[0], out[1], mask);
-	static ULONGLONG said = 0;
-	if (now_ms >= said && mask != 0)
-	{
-		said = now_ms + 10000;
-		logf("her feet's ground: left %s %.2f, right %s %.2f (her placement %.2f)", (mask & 1) ? "at" : "none", out[0][1],
-			(mask & 2) ? "at" : "none", out[1][1], g_her.z);
-	}
+	static astra::feet::Pace pace;
+	astra::feet::hand_off(
+		pace, now_ms, { g_her.x, g_her.y, g_her.z }, g_set.foot_lift, g_addon.feet,
+		[&](int, const astra::feet::Game &f, astra::feet::Ground &g) { return trace_foot(sq, f, g_her.z, g); },
+		g_addon.ground, [](const char *fmt, auto... a) { logf(fmt, a...); });
 }
 
 // ---- her spot: free of parked cars and walls ----

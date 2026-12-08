@@ -1,18 +1,19 @@
 // astra_w3.cpp - AstraW3.addon64, the provider of the astra-reshade add-on for The Witcher 3 (REDengine 3, 5.x).
 //
 // The game has no native mod framework we can ship with, so the data comes from a script mod (mod/modAstra: astra.ws)
-// that every frame writes the camera and the player into an array of 64 floats starting with a marker. This module
+// that every frame writes the camera and the player into an array of 96 floats starting with a marker. This module
 // is a ReShade add-on only so that ReShade loads it (it registers and uses nothing of ReShade's): a background
 // thread finds the array once (VirtualQuery over the game's committed private memory), and astra.addon64 calls us at
 // the start of every Present (astra_provider_on_present), where we read the newest frame of it, walk Astra beside
-// the player (common/follow.hpp) and hand her and the camera to the add-on. We write where she stands back into the
-// array, and the script answers with the navmesh height there.
+// the player (common/follow.hpp) and hand her and the camera to the add-on. We write where she stands and where her
+// feet are back into the array, and the script answers with the ground's height there (common/feet_ground.hpp).
 //
 // REDengine 3's world is right-handed, Z up, metres (as REDengine 4's): glTF is (x, z, -y).
 // The FOV is not assumed: the script projects a known point with the game's own camera and we take the vertical
 // field of view from it ([25..27]); GetFov() is the fallback, taken as horizontal.
 
 #include "../../common/astra_addon.hpp"
+#include "../../common/feet_ground.hpp"
 #include "../../common/follow.hpp"
 #include "../../common/sun.hpp"
 
@@ -34,8 +35,11 @@ void on_present(void *);
 
 namespace
 {
-constexpr int kLen = 64;
-constexpr float kMarker[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.75f };
+constexpr int kLen = 96;
+// The marker's last value names the array's layout: a script from before her feet ([64..85]) wrote 64 floats ending
+// with -2718.75 - read as 96 its frame number never matched, so she never came and nothing said why; it is told apart.
+constexpr float kMarker[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.5f };
+constexpr float kMarker64[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.75f };
 enum Slot
 {
 	kSeq = 4,
@@ -59,7 +63,9 @@ enum Slot
 	kSunDir = 54,     // toward the sun or the moon, 1 if it is (written by us)
 	kInSun = 58,      // 1 if nothing stands between her chest and it, 1 if answered
 	kNavZ = 60,       // the navmesh's height where she stands, 1 if found (the log: her ground is the static world's)
-	kSeqEnd = 63,
+	kFeet = 64,       // her feet (written by us): left x, y, z, 1 if known; right the same
+	kFeetAnswer = 72, // per foot: the x, y it is about, the ground's height, its up (x, y, z), 1 if found
+	kSeqEnd = 95,
 };
 enum Flag
 {
@@ -119,6 +125,8 @@ struct Settings
 	int follow = 1;
 	float scale = 1.0f;
 	int ground = 1;
+	int foot_ground = 1;   // the ground under each of her feet for her legs (0: she stands on one floor)
+	float foot_lift = 0;   // debug: the ground sent under her LEFT foot raised this far (a step where there is none)
 	int hide_on_horse = 1;
 	// her spot beside Geralt: W3's camera hangs ~2.5 m behind him, so the follow brain's default (1.4 m behind) put her
 	// almost at the lens, filling the bottom of the screen (shots w3-016/017, 2026-12-06)
@@ -160,6 +168,8 @@ void read_settings()
 	g_set.follow = static_cast<int>(ini_float(L"her", L"Follow", 1, p));
 	g_set.scale = ini_float(L"her", L"Scale", 1.0f, p);
 	g_set.ground = static_cast<int>(ini_float(L"her", L"Ground", 1, p));
+	g_set.foot_ground = static_cast<int>(ini_float(L"her", L"FootGround", 1, p));
+	g_set.foot_lift = ini_float(L"debug", L"FootLift", 0, p);
 	g_set.hide_on_horse = static_cast<int>(ini_float(L"her", L"HideOnHorse", 1, p));
 	g_set.back = ini_float(L"her", L"Back", 0.2f, p);
 	g_set.side = ini_float(L"her", L"Side", 1.1f, p);
@@ -218,22 +228,22 @@ bool safe_write(void *dst, const void *src, size_t n)
 	return true;
 }
 
-/// Does b still start with the marker? Compared through a copy that is XORed away at once (no marker left behind
-/// in our memory for the next scan to find).
-bool has_marker(const float *b)
+/// Does b still start with the marker (kMarker, or `marker`)? Compared through a copy that is XORed away at once (no
+/// marker left behind in our memory for the next scan to find).
+bool has_marker(const float *b, const float (&marker)[4] = kMarker)
 {
 	uint32_t w[4];
 	if (!safe_read(b, w, sizeof w))
 		return false;
 	uint32_t m[4];
-	std::memcpy(m, kMarker, sizeof m);
+	std::memcpy(m, marker, sizeof m);
 	uint32_t diff = 0;
 	for (int i = 0; i < 4; i++)
 		w[i] ^= m[i], diff |= w[i], m[i] = 0;
 	return diff == 0;
 }
 
-/// The block's payload ([4..63]) into out (out[0..3] = 0), if b still starts with the marker.
+/// The block's payload ([4..95]) into out (out[0..3] = 0), if b still starts with the marker.
 bool read_block(const float *b, float out[kLen])
 {
 	if (!has_marker(b) || !safe_read(b + 4, out + 4, sizeof(float) * (kLen - 4)))
@@ -255,6 +265,7 @@ std::vector<float *> scan()
 	uint32_t m0;
 	std::memcpy(&m0, &kMarker[0], 4);
 	std::vector<float *> hits;
+	size_t older = 0; // arrays of a script from before her feet (kMarker64)
 	SYSTEM_INFO si;
 	GetSystemInfo(&si);
 	auto *a = static_cast<uint8_t *>(si.lpMinimumApplicationAddress);
@@ -284,8 +295,12 @@ std::vector<float *> scan()
 					if (chunk[i] != m0)
 						continue;
 					auto *at = reinterpret_cast<float *>(base + off + i * 4);
-					if (!mine(at) && has_marker(at) && (hits.empty() || hits.back() != at))
+					if (mine(at))
+						continue;
+					if (has_marker(at) && (hits.empty() || hits.back() != at))
 						hits.push_back(at);
+					else if (has_marker(at, kMarker64))
+						older++;
 				}
 				if (n < kChunk)
 					break;
@@ -296,6 +311,10 @@ std::vector<float *> scan()
 	}
 	std::memset(chunk.data(), 0, kChunk);
 	logf("scan: %zu MiB of private memory, %zu marker(s)", bytes >> 20, hits.size());
+	if (older)
+		logf("scan: %zu array(s) of an older modAstra script (64 floats): install mods\\modAstra from the same release "
+			 "as this AstraW3.addon64",
+			older);
 	return hits;
 }
 
@@ -397,6 +416,46 @@ void to_gl(double x, double y, double z, double out[3])
 void to_gl(double x, double y, double z, float out[3])
 {
 	out[0] = static_cast<float>(x), out[1] = static_cast<float>(z), out[2] = static_cast<float>(-y);
+}
+
+// The ground under her feet for her legs (provider API 6, common/feet_ground.hpp). The script finds it: every 3rd tick
+// it reads her feet we wrote ([64..71]) and answers with the static world's ground under each ([72..85]) - about the
+// point it read, a tick or a few late, so an answer is taken for a foot still within kFootAnswerM of that point (a
+// standing foot keeps still). Off ([her] FootGround=0, or an add-on before API 6, which has neither call), her feet in
+// the array are zero and the script traces nothing: she stands on one floor at her placement, as before.
+constexpr double kFootAnswerM = 0.25;
+void send_feet_ground(float *b, const float s[kLen], ULONGLONG now_ms)
+{
+	const bool on = g_set.ground && g_set.foot_ground && g_her.placed && g_addon.feet && g_addon.ground;
+	double gl[2][3] = {};
+	const int known = on ? g_addon.feet(gl[0], gl[1]) : 0;
+	float w[8] = {};
+	for (int k = 0; k < 2; ++k)
+		if (known & (1 << k))
+		{
+			const astra::feet::Game f = astra::feet::from_gl(gl[k]);
+			w[4 * k] = static_cast<float>(f.x), w[4 * k + 1] = static_cast<float>(f.y);
+			w[4 * k + 2] = static_cast<float>(f.z), w[4 * k + 3] = 1.0f;
+		}
+	safe_write(b + kFeet, w, sizeof w);
+	if (!on)
+		return;
+	static astra::feet::Pace pace;
+	astra::feet::hand_off(
+		pace, now_ms, { g_her.x, g_her.y, g_her.z }, g_set.foot_lift,
+		[&](double l[3], double r[3]) {
+			std::copy(gl[0], gl[0] + 3, l), std::copy(gl[1], gl[1] + 3, r);
+			return known;
+		},
+		[&](int k, const astra::feet::Game &f, astra::feet::Ground &g) {
+			const float *a = s + kFeetAnswer + 7 * k;
+			if (a[6] < 0.5f || std::hypot(a[0] - f.x, a[1] - f.y) > kFootAnswerM)
+				return false;
+			g.at = { a[0], a[1], a[2] };
+			g.up = { a[3], a[4], a[5] };
+			return true;
+		},
+		g_addon.ground, [](const char *fmt, auto... a) { logf(fmt, a...); });
 }
 
 void frame()
@@ -547,6 +606,7 @@ void frame()
 		safe_write(b + kGoal, w, sizeof w);
 	}
 	write_her(b, static_cast<float>(g_her.x), static_cast<float>(g_her.y), static_cast<float>(g_her.z));
+	send_feet_ground(b, s, now_ms);
 
 	// the sun: from the game's clock and its sky; her in its light by the script's ray from her chest toward it
 	if (g_set.sun && g_addon.light)

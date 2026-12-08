@@ -1,9 +1,10 @@
 // Astra in The Witcher 3 (astra-reshade, runners/redengine/witcher3): every frame this hands the game's camera and the
-// player to AstraW3.addon64, through an array of 64 floats the provider finds in the game's memory by its first four
+// player to AstraW3.addon64, through an array of 96 floats the provider finds in the game's memory by its first four
 // values (a marker no game value has). The provider writes back where she stands ([28..30]); the script answers with
 // the ground's height there ([31], [32]). A new file only, no vanilla script overridden: it needs no Script Merger.
 //
-//  [0..3]   the marker 1234.5, -8765.25, 31337, -2718.75     [4]  the frame's number (first)   [63] the same (last)
+//  [0..3]   the marker 1234.5, -8765.25, 31337, -2718.5      [4]  the frame's number (first)   [95] the same (last)
+//           (the marker's last value names this layout: the 64-float one before her feet ended it with -2718.75)
 //  [5..7]   camera position (world: metres, Z up)           [8..10] its forward   [11..13] its up   [14] GetFov()
 //  [15..17] the player's position   [18..20] his forward    [21..23] his velocity (m/s)
 //  [24]     flags: 1 paused, 2 loading screen, 4 dialogue or cutscene, 8 free camera, 16 on a horse, 32 in a boat,
@@ -24,6 +25,9 @@
 //  [54..56] toward the sun or the moon (written by the provider), [57] 1 if it is   the answer: [58] 1 if nothing
 //           stands between her chest and it (a house, a cliff, a tree's trunk), [59] 1 if answered
 //  [60]     the navmesh's height where she stands (for the log)   [61] 1 if found
+//  [64..67] her left foot (written by the provider): x, y, z, 1 if known   [68..71] her right foot
+//  the answer, every 3rd frame: [72..78] left: the x, y it is about, the ground's height under it, its up (x, y, z), 1 if
+//           found (the static world's collision by a ray down, as her own ground)   [79..85] right
 
 @addField(CR4Player)
 var astraOut : array<float>;
@@ -57,10 +61,10 @@ var astraGroundGroups : array<name>;
 {
 	var i : int;
 
-	if (astraOut.Size() != 64)
+	if (astraOut.Size() != 96)
 	{
 		astraOut.Clear();
-		for (i = 0; i < 64; i += 1)
+		for (i = 0; i < 96; i += 1)
 		{
 			astraOut.PushBack(0.0);
 		}
@@ -68,7 +72,7 @@ var astraGroundGroups : array<name>;
 	astraOut[0] = 1234.5;
 	astraOut[1] = -8765.25;
 	astraOut[2] = 31337.0;
-	astraOut[3] = -2718.75;
+	astraOut[3] = -2718.5;
 	astraGroundGroups.Clear();
 	astraGroundGroups.PushBack('Terrain');
 	astraGroundGroups.PushBack('Static');
@@ -89,7 +93,7 @@ var astraGroundGroups : array<name>;
 	var gt : GameTime;
 	var hit, nrm : Vector;
 
-	if (astraOut.Size() != 64)
+	if (astraOut.Size() != 96)
 	{
 		return;
 	}
@@ -300,7 +304,43 @@ var astraGroundGroups : array<name>;
 		astraOut[50] = way.X;
 		astraOut[51] = way.Y;
 	}
-	astraOut[63] = seq;
+	// the ground under each of her feet (her legs put them on a step, a kerb, a slope), every 3rd frame
+	if (plan)
+	{
+		AstraFootGround(64, 72);
+		AstraFootGround(68, 79);
+	}
+	astraOut[95] = seq;
+}
+
+// The ground under one of her feet: the provider wrote the foot at [f..f+2], [f+3] 1 if it knows it. The answer at [a..]:
+// the x, y it is about, the static world's height under it (terrain, rocks, floors: a ray down from half a metre over the
+// foot to most of a metre under it, as her own ground), its up, 1 if found.
+@addMethod(CR4Player) function AstraFootGround(f : int, a : int)
+{
+	var q, v, hit, nrm : Vector;
+
+	astraOut[a] = astraOut[f];
+	astraOut[a + 1] = astraOut[f + 1];
+	if (astraOut[f + 3] < 0.5)
+	{
+		astraOut[a + 6] = 0.0;
+		return;
+	}
+	q = Vector(astraOut[f], astraOut[f + 1], astraOut[f + 2] + 0.5, 1.0);
+	v = Vector(astraOut[f], astraOut[f + 1], astraOut[f + 2] - 0.8, 1.0);
+	if (theGame.GetWorld().StaticTrace(q, v, hit, nrm, astraGroundGroups))
+	{
+		astraOut[a + 2] = hit.Z;
+		astraOut[a + 3] = nrm.X;
+		astraOut[a + 4] = nrm.Y;
+		astraOut[a + 5] = nrm.Z;
+		astraOut[a + 6] = 1.0;
+	}
+	else
+	{
+		astraOut[a + 6] = 0.0;
+	}
 }
 
 // How clear the sky is in this weather: 1 wherever the game's sun still shines through, 0.1 in rain, fog or snow (her
