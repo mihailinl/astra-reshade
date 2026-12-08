@@ -51,6 +51,19 @@ while (1 s, then longer, given up after 8 tries), so it costs a frame or a few, 
 the path changes may show her once in the wrong colour space (ReShade's one uniform buffer per effect: LIVE-TEST.md,
 *Review 13*, known limit). The log and the overlay say which path is used and why (`pretone: ...`).
 
+**Into the game's upscaler's input** (`[tone] Path=upscaler`, `ASTRA_TONE_PATH=upscaler`; opt-in, Direct3D 12; first in
+The Witcher 3): the add-on hooks the game's imports of the upscalers' SDKs (Streamline's `slSetTagForFrame` /
+`slEvaluateFeature`, FidelityFX's `ffxDispatch`, XeSS's `xessD3D12Execute`, `src/upscaler.cpp`) and draws her pass on
+the command list the upscaler is evaluated on, into its input colour, before the game's antialiasing, grade, bloom and
+UI. Each pixel there is ONE sample of the frame at its centre moved by the frame's jitter, so the effect samples her
+picture at that very point and tests her against the one depth texel under it - the depth the upscaler is handed,
+copied in step through the game's list (`ASTRAINPUTDEPTH`); the upscaler does the averaging over frames. Her colour
+goes into the scene's light through the game's tone curve MEASURED from the game itself: scene colour cells (her own
+pixels included) paired with the picture the game then presents (`ASTRASHOWN`, copied at Present), per channel, so no
+engine's curve model is needed. Not yet: her own motion vectors (the upscaler moves her with the ground's), the
+frame's own camera (hers is a frame older). Measured 2026-12-08 (W3 5.02, DLSS Quality, 2560x1440, 30 s each, the
+`pace:` log line): 122 fps with her against 119 at Present, 1 % lows 85-88 fps against 68-70.
+
 ## What is in here
 
 | path | what |
@@ -59,6 +72,7 @@ the path changes may show her once in the wrong colour space (ReShade's one unif
 | `include/astra_provider.h` | the provider API: a C ABI and the pipe's line protocol |
 | `shaders/AstraPassthrough.fx` | the compositing effect |
 | `runners/unreal/` | the Unreal runner: the AstraUE UE4SS mod, the UE4SS mod list, the `astra-gi.toml` manifest Astra's game launcher installs |
+| `runners/redengine/` | the REDengine providers: Cyberpunk 2077 (a RED4ext plugin) and The Witcher 3 (a script mod + `AstraW3.addon64`), their shared follow brain; see its README |
 | `tests/` | `tests/run.sh`: the core in native C++ (incl. the pass finder and pretone's rules over recorded sequences, the tone mapping through a port of Unreal's tonemapper), AstraUE against a stub of UE4SS, the effect through ReShade's own FX compiler and Wine's d3dcompiler, the WebSocket client under Wine |
 | `docs/LIVE-TEST.md` | how to try it in a real game (Scarlet Skips, S.T.A.L.K.E.R. 2) and what proves each piece |
 

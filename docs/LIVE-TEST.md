@@ -107,6 +107,15 @@ depth (1 m bands)". Expect stripes 1 m apart that sit still on walls and the flo
 
 Set `DebugView` back to "Composite".
 
+**The upscaler's jitter** (grass or a fence at her feet under DLSS/DLAA, FSR or XeSS): the log says `upscaler: the
+game calls ...` (which of Streamline, FidelityFX, XeSS it imports) and, once, a trace of the first frames' events. With
+her linked, `DebugView` "Game depth, jitter undone by JitterSign" should show bands that hold still on the ground
+where "Game depth" shimmers; "Game depth moved since the frame before" is near black on flat ground with the right
+`JitterSign` (The Witcher 3: -1, -1). `[ASTRA] UpscalerJitter=0` in `ReShade.ini` leaves the game's imports alone.
+Knobs can be changed without the overlay while the game runs: `astra-tune.ini` beside the add-on, `Name=value` lines
+(`DebugView=4`, `JitterSign=-1,-1`), `retrace=<anything new>` for a fresh event trace; an edited
+`AstraPassthrough.fx` in the game's shader folder is reloaded by itself.
+
 Seen 2026-10-14 with no depth setting changed (the `ReShade.ini` the manual install shipped then, the keys the add-on now sets; native resolution, TSR at the game's
 defaults): the bands sat still on the ground and the trees, finer near the camera, the sky clear; no Generic Depth
 pick, no copy before clears, no `r.RDG.TransientAllocator=0`. `DebugView` can be set without the overlay:
@@ -116,7 +125,8 @@ pick, no copy before clears, no `r.RDG.TransientAllocator=0`. `DebugView` can be
 ### 3. Astra in the game
 
 Start Astra with the companion on (she is on the desktop). Within a second or two of the game's link she leaves
-the desktop (her window closes) and appears in the game, standing behind and to the right of the player.
+the desktop (her window closes) and appears in the game in a puff of smoke, in front of the player at a side (30° off
+where he looks, 3.3 m), and turns to him.
 
 - `astra-reshade.log`: `link: hello sent (game "ScarletSkips"...)`, `engine: {"t":"hello",...,"shm":"/dev/shm/astra-frame",...}`,
   `layer: the engine's frames are at /dev/shm/astra-frame`, `layer: connected to the engine's frames (6 slots, ...)`;
@@ -357,8 +367,8 @@ the prefix's `user.reg`, with the game closed).
 **Not installed now** (only its shader caches are left in `/mnt/data/SteamLibrary`): reinstall it (~175 GB)
 first. Same steps; the exe folder is `Stalker2/Binaries/Win64/` (beside `Stalker2-Win64-Shipping.exe`), the Proton
 prefix is `compatdata/1643320`. Differences to expect:
-- it is first person: her spot (behind the player) is behind the camera. Turn around to see her, or put her in
-  front: in `ue4ss/Mods/AstraUE/Scripts/main.lua` set `M.BACK = -200.0` and restart the game;
+- it is first person: she appears in front of the camera at a side and walks beside the player, not behind him (the
+  follow brain's own spot; `M.APPEAR_AHEAD` / `M.APPEAR_SIDE` in `ue4ss/Mods/AstraUE/Scripts/main.lua`);
 - it runs DLSS/FSR/TSR by default: step 2's depth check matters most here (render scale for `Depth buffer part used`);
 - a large world: watch for `link: origin ...` lines (her floating origin moving) — she must not jump when one appears.
 - its own camera manager subclass: AstraUE reads the final camera cache, so this should not matter; if her

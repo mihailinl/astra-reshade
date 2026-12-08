@@ -109,14 +109,28 @@ namespace config
 		{
 			s.log_path = dir_of(effective_ini) + L"astra-reshade.log";
 			read_exposure(ini_value(effective_ini, L"tone", L"Exposure"), s.tone_exposure);
-			s.tone_present = _wcsicmp(ini_value(effective_ini, L"tone", L"Path").c_str(), L"present") == 0;
+			s.tone_path = tone_path_of(ini_value(effective_ini, L"tone", L"Path").c_str());
 			s.tone_engine = config_rules::clean_token(ini_value(effective_ini, L"tone", L"Engine"));
+			// [reshade]: every line, "key=value\0...\0\0" (a section longer than the buffer is cut, its last line dropped)
+			wchar_t lines[4096] = L"";
+			const DWORD n = GetPrivateProfileSectionW(L"reshade", lines, 4096, effective_ini.c_str());
+			for (const wchar_t *p = lines; p < lines + n && *p != 0; p += std::wcslen(p) + 1)
+			{
+				std::string line;
+				for (const wchar_t *c = p; *c != 0; ++c)
+					line.push_back(*c < 0x80 ? char(*c) : '\x01'); // not ASCII: refused below
+				config_rules::ReShadeKey k;
+				if (config_rules::parse_reshade_key(line, k))
+					s.reshade.push_back(k);
+				else
+					++s.reshade_refused;
+			}
 		}
 		else
 		{
 			bool set2 = false;
 			read_exposure(steam_env::env_value(L"ASTRA_TONE_EXPOSURE", set2), s.tone_exposure);
-			s.tone_present = _wcsicmp(steam_env::env_value(L"ASTRA_TONE_PATH", set2).c_str(), L"present") == 0;
+			s.tone_path = tone_path_of(steam_env::env_value(L"ASTRA_TONE_PATH", set2).c_str());
 			s.tone_engine = config_rules::clean_token(steam_env::env_value(L"ASTRA_TONE_ENGINE", set2));
 		}
 		return s;

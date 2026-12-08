@@ -1,0 +1,576 @@
+# Astra in Cyberpunk 2077: her GLITCHES — a GAME PACK (astra-companion docs/animation-packs.md
+# §5 (b)). It switches on by itself while Cyberpunk holds her, above whatever pack her character
+# wears, and off when the game lets go. On the desktop and in every other game she keeps the smoke.
+#
+# The owner liked her picture lagging under a loaded GPU (2026-12-06: «очень прикольный эффект
+# глитча от лагов … чтобы было что-то наподобие капри, что периодически глитчит и при телепортации
+# не взрыв дыма, а глитч»), and not a drawn glitch with colours of its own (2026-12-07: «глитч был
+# из её цветов… оставляла после себя артефакты и что-то типо гостинга»), nor a lag alone («почти
+# незаметный… просто просадка фпс»). So in Night City:
+#
+# - she vanishes in a glitch where she stood (`teleport_out`) and arrives in one (`teleport_in`);
+# - a change of character glitches her away and the new one in the same way (`change_cover`);
+# - and, resting, she glitches now and then — for a moment every several seconds.
+#
+# The glitch is the engine's `kind = "glitch"` (astra-companion config-manifest §2.6e), made of her
+# own picture only: it lags (`lag` — the add-on turns the old picture with the game's camera), a
+# ghost of her last picture stays where she was (`echo`), and pieces of it are left behind, out of
+# place (`mosh`). The rows are the engine's built-in set's, carried here too so the pack plays the
+# same over any pack her character wears; a row named like one below it wins (`lay_game_axis`).
+#
+# And her SEAT (0.4.0): in V's car she sits as in a car, legs forward, not on a chair — the chair sit
+# put her feet out under Cyberpunk's low cars (2026-12-07). `clips/car_seat.LICENSE.txt` says what the
+# clip is made from (CC0) and `../tools/make_car_seat.py` makes it.
+#
+# And V's state (0.5.0): on guard by V in a fight, standing quietly in a scene that holds V; and
+# (0.6.0) crouching when V crouches and flinching when he is hurt (`clips/ual1.glb`, CC0,
+# `clips/ual1.LICENSE.txt`); and (0.7.0) a trail of her own pictures while a Sandevistan slows the
+# world, poses in the photo mode (`clips/ual2.glb`, CC0, `clips/ual2.LICENSE.txt`), and V down: she
+# glitches hard and crouches by him.
+#
+# Install: zip this folder's CONTENTS (animpack.toml at the archive's root) into
+# `astra.cyberpunk2077-glitch.astrapack` and drop it into
+# `<Astra user root>/inbox/packs/astra.cyberpunk2077/` (README, "Install by hand").
+
+[animpack]
+name    = "Cyberpunk 2077: glitches"
+kind    = "vrm"
+uid     = "astra.cyberpunk2077/glitch"
+version = "0.7.0"
+owner   = "integration:astra.cyberpunk2077"
+games   = ["astra.cyberpunk2077"]
+
+# ── The glitches ──────────────────────────────────────────────────────────────
+# Gone in 0.12 s — the follower's VANISH (`common/follow.hpp`), the time the game holds her there.
+[effects.glitch_out]
+kind = "glitch"
+fade_in = 0.0
+fade_out = 0.05
+
+[effects.glitch_out.glitch]
+fps = 15.0
+lag = [0.04, 0.08]
+echo = 0.6
+mosh = 0.35
+blocks = 9.0
+dissolve = [0.0, 1.0]
+dissolve_time = 0.12
+
+# Back in 0.3 s at her new place, glitching 0.75 s in all.
+[effects.glitch_in]
+kind = "glitch"
+fade_in = 0.0
+fade_out = 0.2
+
+# One burst as she arrives, 0.75 s, then she is left as she is: the game says the teleport is over
+# a whole second after (the follower's PUFF_DONE, timed for a smoke cloud to drift away), and a
+# glitch that long was «слегка долговата» (the owner, 2026-12-07).
+[effects.glitch_in.glitch]
+fps = 12.0
+lag = [0.04, 0.1]
+echo = 0.5
+mosh = 0.3
+blocks = 9.0
+dissolve = [1.0, 0.0]
+dissolve_time = 0.3
+burst = [0.75, 0.75]
+
+# A change of character: gone in the change's cover (0.12 s), back glitching as it lets go.
+[effects.glitch_dress]
+kind = "glitch"
+fade_in = 0.0
+fade_out = 0.5
+
+[effects.glitch_dress.glitch]
+fps = 15.0
+lag = [0.04, 0.1]
+echo = 0.6
+mosh = 0.35
+blocks = 9.0
+dissolve = [0.0, 1.0]
+dissolve_time = 0.12
+
+# Now and then: a glitch of 0.35–0.9 s every 5–12 s, for as long as she rests.
+[effects.glitch_flicker]
+kind = "glitch"
+fade_in = 0.0
+fade_out = 0.0
+
+[effects.glitch_flicker.glitch]
+fps = 10.0
+lag = [0.05, 0.15]
+echo = 0.55
+mosh = 0.18
+blocks = 10.0
+burst = [0.35, 0.9]
+every = [5.0, 12.0]
+
+# ── What her interaction graph plays here ─────────────────────────────────────
+# The pack below has the states and the edges into them (`none` → `teleport_out` on
+# `teleport_out`, …); `replace` swaps what a state plays, so each restates its own way out.
+[interactions.teleport_out]
+merge = "replace"
+clip = "glitch_out"
+
+[[interactions.teleport_out.transitions]]
+on = "teleport_in"
+to = "teleport_in"
+
+[[interactions.teleport_out.transitions]]
+on = "teleport_done"
+to = "none"
+
+[interactions.teleport_in]
+merge = "replace"
+clip = "glitch_in"
+
+[[interactions.teleport_in.transitions]]
+on = "teleport_done"
+to = "none"
+
+[[interactions.teleport_in.transitions]]
+on = "teleport_out"
+to = "teleport_out"
+
+[interactions.dress_poof]
+merge = "replace"
+clip = "glitch_dress"
+
+[[interactions.dress_poof.transitions]]
+on = "changed"
+to = "none"
+
+# Resting, she glitches now and then; `extend` keeps every way out of it the pack below has.
+[interactions.none]
+merge = "extend"
+clip = "glitch_flicker"
+
+# V down, then a slowed world: her hard glitch and her trail (0.7.0, below).
+[[interactions.none.transitions]]
+when = ["health < 0.01"]
+to = "v_down"
+
+[[interactions.none.transitions]]
+when = ["world_rate < 0.6", "vision != 1"]
+to = "slow_trail"
+
+# ── A slowed world: a trail of her own pictures (0.7.0) ───────────────────────
+# A Sandevistan (a Kerenzikov, a bullet time) slows Night City, and her body with it: her engine
+# raises `world_rate` from the provider's world time (`core.cpp` say_world_rate; 1 at its own rate).
+# While the world is slow she leaves a ghost of her last picture behind as she or the camera moves —
+# her own colours, the `echo` of her glitches (the plan of 2026-12-07: «замедляется вместе с миром +
+# шлейф из своих же кадров»). The scanner slows the world too (to 0.15, 2026-12-08), but it is a
+# look, not a move: no trail while `vision` is up. The ghost is her picture of the glitch frame
+# before, and her glitch frames run on her body's time: how far behind her it stays is 1/`fps` of
+# HER motion. 40 kept it a 40th of her second behind - under her, unseen (live 2026-12-08); 10 keeps
+# it a tenth behind (0.35 m at a run: within the quarter of her height her cropped picture leaves a
+# ghost, `ECHO_REACH`), a new one every half a wall second at 0.2.
+[effects.slow_trail]
+kind = "glitch"
+fade_in = 0.15
+fade_out = 0.3
+
+[effects.slow_trail.glitch]
+fps = 10.0
+echo = 0.6
+
+[interactions.slow_trail]
+clip = "slow_trail"
+
+[[interactions.slow_trail.transitions]]
+when = ["health < 0.01"]
+to = "v_down"
+
+[[interactions.slow_trail.transitions]]
+when = ["world_rate >= 0.6"]
+to = "none"
+
+[[interactions.slow_trail.transitions]]
+when = ["vision == 1"]
+to = "none"
+
+# Every way out of `none` her base has that a game can raise goes from the trail too, so nothing
+# said while the world is slow is lost.
+[[interactions.slow_trail.transitions]]
+on = "teleport_out"
+to = "teleport_out"
+
+[[interactions.slow_trail.transitions]]
+on = "teleport_in"
+to = "teleport_in"
+
+[[interactions.slow_trail.transitions]]
+on = "change_cover"
+to = "dress_poof"
+
+[[interactions.slow_trail.transitions]]
+on = "action_start"
+to = "typing"
+
+[[interactions.slow_trail.transitions]]
+on = "attention_start"
+to = "calling"
+
+[[interactions.slow_trail.transitions]]
+on = "attention_held"
+to = "calling"
+
+[[interactions.slow_trail.transitions]]
+on = "reminder_start"
+to = "sign"
+
+# ── V down: a hard glitch (0.7.0) ─────────────────────────────────────────────
+# His health at nothing (`health`, said at the ends always): her picture breaks up hard, once, for
+# 1.6 s — her own picture only, as all her glitches here: it lags, its ghost stays, its pieces are
+# left out of place (no drawn bands or colours, the owner's rule of 2026-12-07). Back to `none` when
+# he has health again (a loaded save).
+[effects.glitch_down]
+kind = "glitch"
+fade_in = 0.0
+fade_out = 0.3
+
+[effects.glitch_down.glitch]
+fps = 10.0
+lag = [0.08, 0.25]
+echo = 0.7
+mosh = 0.6
+stick = 0.3
+blocks = 8.0
+burst = [1.6, 1.6]
+
+[interactions.v_down]
+clip = "glitch_down"
+
+[[interactions.v_down.transitions]]
+when = ["health >= 0.01"]
+to = "none"
+
+[[interactions.v_down.transitions]]
+on = "teleport_out"
+to = "teleport_out"
+
+[[interactions.v_down.transitions]]
+on = "teleport_in"
+to = "teleport_in"
+
+[[interactions.v_down.transitions]]
+on = "change_cover"
+to = "dress_poof"
+
+# ── Her seat in V's car ───────────────────────────────────────────────────────
+# The provider puts her hips on the passenger seat and plays `seat` (`core.cpp`: anchor `hips`,
+# `carried`). The base's `seat` is a chair: she sits down from standing (`seat_in`), sits with her
+# shins straight down, and stands up (`seat_out`). In a car her hips are held on the seat from the
+# first frame, so a stand-up bracket would put her legs through the floor and her head through the
+# roof; and a chair's shins hang 0.54 m below the pelvis (on the clips' mannequin), through the floor
+# of a low car. Here: the car seat's loop alone, legs forward, ankles 0.17 m below the hip, with a
+# short fade in.
+[[clips]]
+name   = "car_seat"
+file   = "clips/car_seat.glb"
+source = "Car_Seat_Loop"
+
+[states.seat]
+merge = "replace"
+clip  = "car_seat"
+loop  = true
+fade  = 0.25
+# A rest, as the base's seat.
+calm  = true
+
+[[states.seat.transitions]]
+on = "unseat"
+to = "idle"
+
+[[states.seat.transitions]]
+on = "dragged"
+to = "drag"
+
+# ── V's state: she answers the game (0.5.0) ───────────────────────────────────
+# The provider sends V's state machine as it is (`core.cpp` PlayerFacts): the game's own enum
+# values under the names of their fields, each when it changes. What a value MEANS is decided
+# here. The values in Cyberpunk 2.x (`astra-recon2.txt`, `[debug] ReconWords = gamePSM`):
+#   combat      0 none, 1 in combat, 2 out of combat, 3 stealth (crouching counts as stealth)
+#   locomotion  0 none, 1 crouch, 2 sprint, 3 Kerenzikov, 5 jump, 6 vault, 7 dodge, 8 dodge in the
+#               air, 9 a workspot (a car seat), 10 slide, 11 slide fall, 12 crouch sprint, 13 crouch dodge
+#   high_level  0 none, 1–5 a scene's tier (1 is free play; 3 holds V in a dialogue; 4 and 5 are
+#               cinematic), 6 swimming
+#   vision      0 none, 1 focus (the scanner)
+#   zones       0 none, 1 public, 2 safe, 3 restricted, 4 dangerous
+#   health      V's health, a fraction of his max (0..1; StatPoolsSystem), said when it moves a percent
+#   photo       1 while the game's photo mode shows her ([her] PhotoMode = 1), 0 otherwise
+# and the provider's own token `hurt`: his health fell (a burst of shots is one).
+[parameters]
+speed      = { type = "float", default = 0.0, body_relative = true }
+airborne   = { type = "bool", default = false }
+combat     = { type = "float", default = 0.0 }
+locomotion = { type = "float", default = 0.0 }
+high_level = { type = "float", default = 0.0 }
+vision     = { type = "float", default = 0.0 }
+zones      = { type = "float", default = 0.0 }
+health     = { type = "float", default = 1.0 }
+# Raised by her ENGINE, not the provider: how fast the game's world runs against the wall clock
+# (astra-companion `config::params::WORLD_RATE`), from the provider's world time.
+world_rate = { type = "float", default = 1.0 }
+photo      = { type = "bool", default = false }
+
+# The engine's compiled-in GAME MOVES (`builtin:nayu-anims/<file>`, astra-companion
+# src/config/builtin/animations/game-moves.LICENSE.txt): the pack carries no bytes of them, so the
+# bought clips among them never leave the engine as files.
+# KAWAII Animations (bought, inside the product only): a bare-handed fighter's guard.
+[[clips]]
+name = "cp_alert"
+file = "builtin:nayu-anims/stance_fists.fbx"
+loop = true
+fade = 0.3
+
+# Quaternius, Universal Animation Library (CC0): standing easy, breathing — a plain idle that is
+# not her desktop idle, so none of her desktop life (gestures, work windows) plays in a scene.
+[[clips]]
+name   = "cp_still"
+file   = "builtin:nayu-anims/ual_fight.glb"
+source = "Idle_Loop"
+loop   = true
+fade   = 0.5
+
+# In a fight she stands on guard by V (the owner, 2026-12-07: «в бою — настороженная стойка
+# рядом»), and keeps out of it. A STANDING pose: left the moment she moves, so her gait takes over
+# from her default state, and taken again when she stops.
+[states.cp_alert]
+clip = "cp_alert"
+loop = true
+[[states.cp_alert.transitions]]
+when = ["combat != 1"]
+to   = "@default"
+[[states.cp_alert.transitions]]
+when = ["speed > 0.15"]
+to   = "@default"
+[[states.cp_alert.transitions]]
+when = ["airborne"]
+to   = "@default"
+cut  = true
+
+# In a scene that holds V (a dialogue, a cinematic) she stands quietly and lets it play: no
+# gestures, no wandering idles. Tier 2 lets V walk, so it is not a scene for her.
+[states.cp_still]
+clip = "cp_still"
+loop = true
+calm = true
+[[states.cp_still.transitions]]
+when = ["high_level < 3"]
+to   = "@default"
+[[states.cp_still.transitions]]
+when = ["high_level > 5"]
+to   = "@default"
+[[states.cp_still.transitions]]
+when = ["speed > 0.15"]
+to   = "@default"
+
+# When V crouches (`locomotion == 1`; a crouched sprint, 12, she runs as V does) she crouches beside
+# him, and sneaks crouched when he moves. Quaternius, Universal Animation Library (CC0), the in-place
+# clips. The sneak's tempo follows her speed as her walk's does: its own pace is 0.75 m/s against
+# the walk's 0.975 (measured on the clips' root motion, UAL1_Standard_RM.glb, 2026-12-08), so it
+# stands at 0.77 of the walk's `at` (0.7 in the engine's set) — a first fit, unseen in the game yet.
+[[clips]]
+name   = "cp_crouch"
+file   = "clips/ual1.glb"
+source = "Crouch_Idle_Loop"
+loop   = true
+fade   = 0.3
+
+[[clips]]
+name   = "cp_crouch_move"
+file   = "clips/ual1.glb"
+source = "Crouch_Fwd_Loop"
+loop   = true
+fade   = 0.3
+
+[states.cp_crouch]
+clip = "cp_crouch"
+loop = true
+[[states.cp_crouch.transitions]]
+when = ["locomotion != 1"]
+to   = "@default"
+[[states.cp_crouch.transitions]]
+when = ["airborne"]
+to   = "@default"
+cut  = true
+
+[states.cp_crouch_move]
+[[states.cp_crouch_move.variants]]
+loop  = true
+blend = { param = "speed", rate = "match", points = [
+  { clip = "cp_crouch_move", at = 0.54 },
+] }
+[[states.cp_crouch_move.transitions]]
+when = ["locomotion != 1"]
+to   = "@default"
+[[states.cp_crouch_move.transitions]]
+when = ["airborne"]
+to   = "@default"
+cut  = true
+[[states.cp_crouch_move.transitions]]
+when = ["speed < 0.08"]
+to   = "cp_crouch"
+
+# When V is hurt (the provider's own `hurt`: his health FELL — `core.cpp` send_health,
+# common/health_rules.hpp; a burst of shots is one) she flinches with him, once, and is back where
+# she was. Quaternius, Universal Animation Library (CC0): `Hit_Chest`, in place. Not while she
+# runs (a hit in place would skate), sits in the car, or crouches (the hit stands her up).
+[[clips]]
+name   = "cp_hurt"
+file   = "clips/ual1.glb"
+source = "Hit_Chest"
+fade   = 0.12
+
+[states.cp_hurt]
+clip = "cp_hurt"
+loop = false
+# Back on guard straight away in a fight (through her default it started an idle for one frame).
+[[states.cp_hurt.transitions]]
+on   = "clip_finished"
+when = ["combat == 1", "speed < 0.08"]
+to   = "cp_alert"
+[[states.cp_hurt.transitions]]
+on = "clip_finished"
+to = "@default"
+[[states.cp_hurt.transitions]]
+when = ["airborne"]
+to   = "@default"
+cut  = true
+
+# The photo mode first: there the world stands still, and she poses whatever V was doing — but in
+# his car she stays in her seat.
+[[any]]
+id     = "cp-photo"
+when   = ["photo"]
+to     = "cp_photo"
+except = ["seat"]
+
+# V down (his health at nothing): she crouches by him — before the flinch his last hit raises.
+[[any]]
+id     = "cp-down"
+when   = ["health < 0.01", "!airborne"]
+to     = "cp_down"
+except = ["seat"]
+
+[[any]]
+id     = "cp-hurt"
+on     = "hurt"
+when   = ["speed < 0.3", "!airborne"]
+to     = "cp_hurt"
+cut    = true
+fade   = 0.12
+except = ["seat", "cp_crouch", "cp_crouch_move"]
+
+# Never out of her car seat: V fights from the car, and talks in it, and she stays seated; nor out
+# of a flinch before it is over. Crouching comes first: crouched in a fight (behind cover) she
+# crouches too.
+[[any]]
+id     = "cp-crouch-move"
+when   = ["locomotion == 1", "speed > 0.15", "!airborne"]
+to     = "cp_crouch_move"
+except = ["seat", "cp_hurt"]
+
+[[any]]
+id     = "cp-crouch"
+when   = ["locomotion == 1", "speed < 0.08", "!airborne"]
+to     = "cp_crouch"
+except = ["seat", "cp_hurt"]
+
+[[any]]
+id     = "cp-alert"
+when   = ["combat == 1", "speed < 0.08", "!airborne"]
+to     = "cp_alert"
+except = ["seat", "cp_hurt"]
+
+[[any]]
+id     = "cp-still"
+when   = ["high_level >= 3", "high_level <= 5", "combat != 1", "speed < 0.08", "!airborne"]
+to     = "cp_still"
+except = ["seat", "cp_hurt"]
+
+# ── The photo mode: she poses (0.7.0) ─────────────────────────────────────────
+# The world stands still in the game's photo mode and so does she, wherever the drone camera flies
+# (`core.cpp`) — and she POSES, not stands (the plan of 2026-12-07: «меняет позы, а не стоит
+# столбом»): one held a while, then another, never the same twice running, so the player finds the
+# one to keep. Her own moves (the engine's, `builtin:nayu-anims/<file>`: a hand at her chin, shy,
+# sitting on the ground, dancing) and Quaternius' arms folded (UAL2, CC0). Picked from the poses she
+# HOLDS (offscreen sheet, 2026-12-08); a stretch, a wave and a lean are moves, not poses.
+[[clips]]
+name = "cp_photo_think"
+file = "builtin:nayu-anims/think_loop.fbx"
+loop = true
+fade = 0.6
+
+[[clips]]
+name = "cp_photo_shy"
+file = "builtin:nayu-anims/idle_shy.fbx"
+loop = true
+fade = 0.6
+
+[[clips]]
+name = "cp_photo_sit_in"
+file = "builtin:nayu-anims/sit_floor_start.fbx"
+loop = false
+fade = 0.4
+
+[[clips]]
+name = "cp_photo_sit"
+file = "builtin:nayu-anims/sit_floor.fbx"
+loop = true
+
+[[clips]]
+name = "cp_photo_sit_out"
+file = "builtin:nayu-anims/sit_floor_end.fbx"
+loop = false
+
+[[clips]]
+name   = "cp_photo_arms"
+file   = "clips/ual2.glb"
+source = "Idle_FoldArms_Loop"
+loop   = true
+fade   = 0.6
+
+[[clips]]
+name = "cp_photo_dance"
+file = "builtin:nayu-anims/dance_loop.fbx"
+loop = true
+fade = 0.6
+
+[states.cp_photo]
+pick = "random"
+reroll_secs = [7.0, 11.0]
+
+[[states.cp_photo.variants]]
+clip = "cp_photo_think"
+
+[[states.cp_photo.variants]]
+clip = "cp_photo_shy"
+
+[[states.cp_photo.variants]]
+clip  = "cp_photo_sit"
+start = "cp_photo_sit_in"
+end   = "cp_photo_sit_out"
+
+[[states.cp_photo.variants]]
+clip = "cp_photo_arms"
+
+[[states.cp_photo.variants]]
+clip   = "cp_photo_dance"
+weight = 0.5
+
+[[states.cp_photo.transitions]]
+when = ["!photo"]
+to   = "@default"
+
+# ── V down: she crouches by him (0.7.0) ───────────────────────────────────────
+# The crouch above, held while his health is nothing (the death camera, the moment before the menu);
+# the hard glitch is on her interaction axis.
+[states.cp_down]
+clip = "cp_crouch"
+
+[[states.cp_down.transitions]]
+when = ["health >= 0.01"]
+to   = "@default"
+

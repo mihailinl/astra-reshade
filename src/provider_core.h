@@ -11,6 +11,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <limits>
 #include <vector>
 
 namespace provider
@@ -46,6 +47,27 @@ namespace provider
 		float intensity = 1.0f, visible = 1.0f;
 		int64_t at_ms = 0;
 	};
+
+	/// Her feet (the bones leftFoot and rightFoot) as the picture the add-on composited last showed them: glTF world,
+	/// absolute, moved along with her as the picture is. For a provider that finds the ground under each.
+	struct Feet
+	{
+		double left[3] = {}, right[3] = {};
+		int mask = 0; // 1: left known, 2: right
+		int64_t at_ms = 0;
+	};
+
+	/// The ground a provider found under her feet (astra_provider_ground): per foot a point of it (glTF world,
+	/// absolute) and its up there (any length).
+	struct Ground
+	{
+		double left[3] = {}, right[3] = {};
+		float left_up[3] = {0, 1, 0}, right_up[3] = {0, 1, 0};
+		int mask = 0; // 1: left given, 2: right; 0: none (she is in the air, nothing found)
+		int64_t at_ms = 0;
+	};
+	/// Feet older than this are not handed out, ground older than this is not sent: a picture of her or a ray that stopped.
+	constexpr int64_t kFeetStaleMs = 250;
 
 	/// One value behind a seqlock: any number of writer threads (serialised by a spin flag, writes are a
 	/// copy), one or more readers that retry while a write is in flight.
@@ -241,6 +263,8 @@ namespace provider
 		CameraRing cameras;
 		SeqLocked<Avatar> avatar;
 		SeqLocked<Light> light;
+		SeqLocked<Feet> feet;     // written by the present thread (layer.cpp), read by the provider
+		SeqLocked<Ground> ground; // written by the provider, read by the link
 		std::atomic<bool> visible{true};
 		std::atomic<uint64_t> calls{0}, refused{0};
 
@@ -319,6 +343,18 @@ namespace provider
 			return m_anchor;
 		}
 
+		/// Something carries her and the air with her (a car's seat): kept until changed, sent with every placement.
+		void set_carried(bool on)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			m_carried = on;
+		}
+		bool carried()
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			return m_carried;
+		}
+
 		/// Sets (a number) or hands back (NaN) an extra parameter. Refused: a bad name, speed/airborne (they come
 		/// with the placement), an infinity, or a 17th name.
 		bool set_param(const char *name, float value)
@@ -358,6 +394,29 @@ namespace provider
 			return out;
 		}
 
+		/// How fast the game's world runs (astra_provider_time): a scale from 0, at most kMaxTime, or NaN - its own rate.
+		/// False (kept as it was): negative or infinite.
+		bool set_time(float scale)
+		{
+			const bool own = scale != scale;
+			if (!own && !(scale >= 0.0f && scale - scale == 0.0f))
+			{
+				++refused;
+				return false;
+			}
+			std::lock_guard<std::mutex> lock(m_lock);
+			m_time = own ? scale : (scale > kMaxTime ? kMaxTime : scale);
+			return true;
+		}
+		/// The scale the provider said last (NaN: the world's own rate, or nothing said).
+		float time()
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			return m_time;
+		}
+		/// Her engine's bound on the `time` message's scale (MAX_WORLD_TIME): a faster world is said as this.
+		static constexpr float kMaxTime = 4.0f;
+
 		void set_present_callback(void (*fn)(void *), void *context)
 		{
 			std::lock_guard<std::mutex> lock(m_lock);
@@ -374,7 +433,9 @@ namespace provider
 		std::vector<Cue> m_cues;
 		std::string m_integration, m_game, m_engine;
 		std::string m_anchor = "feet";
+		bool m_carried = false;
 		std::vector<Param> m_params;
+		float m_time = std::numeric_limits<float>::quiet_NaN();
 		PresentCallback m_present;
 	};
 

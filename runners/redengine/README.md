@@ -1,0 +1,102 @@
+# The REDengine runners: Cyberpunk 2077 (REDengine 4) and The Witcher 3 (REDengine 3)
+
+Both are **providers** of the add-on's API (`include/astra_provider.h`): they hand `astra.addon64` the game's camera
+and the player at every Present, and the follow brain they share (`common/follow.hpp`) walks her beside the player.
+
+The follow brain is the Unity foundation's companion (astra-bepinex `Follower.cs`, PEAK 2026-12-02) with one GAIT in
+every game (2026-12-06): while he stands she stays where she is however he looks round, now and then strolls to a spot
+near him (more often where he looks) and turns back to him; when he walks off past `FollowStart` (or runs off) she comes
+along BESIDE him, 50-105° off his heading, never in his back; she never comes nearer than `KeepDistance` on her own.
+Her speed and heading change at a person's pace: up at 1.5-3 m/s² (2 toward a brisk walk, 3 after a sprinting V), down
+at 4.5, the change ramping in (no jolt), turning in arcs; behind her place she goes at most 0.6 m/s + 25 % of his pace
+faster than he does (the owner, 2026-12-06: «разгоняется очень не естественно … слишком большую скорость развивает»:
+the old law took her from a stand to 7 m/s in 0.7 s). His pace and position are eased before she paces him (a sample
+every 0.15 s made her twitch beside him). Too far, a floor apart or stuck, she is put near him IN A PUFF OF SMOKE: the
+provider raises `teleport_out` where she stands, puts her 0.12 s later and raises `teleport_in`, then `teleport_done`;
+her animation set throws the dress change's smoke on them (astra-companion `feat/teleport-puff`), and the add-on keeps
+her old picture where it was across the jump (`link.cpp` `kTeleportM`).
+ReShade (the add-on build) and `astra.addon64` are installed as for any game (the repo's README, *Install*).
+
+| | Cyberpunk 2077 (`cyberpunk/`) | The Witcher 3 (`witcher3/`) |
+|---|---|---|
+| game build | 2.5, DX12, `bin\x64\Cyberpunk2077.exe` | Remastered 5.02, DX12, `bin\x64_dx12\witcher3.exe` |
+| how the data is read | a RED4ext plugin (`AstraRED4.dll`) calls the game's RTTI: `GetCameraSystem`, the player's `GetWorldTransform`, blackboards (`UI_System.IsInMenu`), the mounting system | a script mod (`mod/modAstra`, one new `local` script, no Script Merger) writes 96 floats with a marker every tick (the marker's last value names the layout: a script from before her feet, 64 floats, is told apart in the log - install the mod and the provider from one release); `AstraW3.addon64` finds that array in the game's memory once and reads it at every Present |
+| needs | [RED4ext](https://github.com/WopsS/RED4ext) (MIT) in the game | nothing but ReShade |
+| camera | position + orientation; the vertical FOV `GetActiveCameraFOV` (51 on foot, 69 in a car's third person) | the camera director's position + axes; the vertical FOV from the camera's own projection of a probe point (`WorldVectorToViewRatio`): `GetFov` disagrees with it on foot |
+| near plane (measured) | 0.02 m | 0.2 m (the camera component's `nearPlane` enum reads 2) |
+| depth | reversed-Z, infinite | reversed-Z, infinite |
+| she hides | menus (`IsInMenu`), pause, a loading screen or the start screen (the simulation clock `GetSimTime` stands while frames go on; after a load she waits 1.5 s more, the clock runs before the screen lifts off black), a car whose front passenger seat is taken, a bike. In the photo mode (`PhotoMode.IsActive`) she stays and stands still (`[her] PhotoMode=0` hides her): the game's own photo never has her, a Steam or Game Bar screenshot does | a frame number that stops (pause, menus, inventory, popups), loading, dialogue or cutscene, free camera, horse (`[her] HideOnHorse`), boat, swimming |
+| she rides | the passenger seat of V's car, `play seat` cue | - |
+| V's state | raw facts for her game pack, each when it changes: the player state machine's `Combat`, `Locomotion`, `HighLevel`, `Vision`, `Zones` (the game's own enum values) and V's health (`StatPoolsSystem`, read only while she is shown: the main menu's world has a V of its own at 0; `common/health_rules.hpp`: the `health` parameter, and the pack's own `hurt` token when it falls, one per burst) and `photo` (1 while the photo mode shows her). What they mean is the pack's (`cyberpunk/animpack`): on guard in a fight, crouched with V, quiet in a scene, a flinch, poses for a photo, crouched by V when he is down; a world slowed by a Sandevistan is her engine's `world_rate` (a trail of her own pictures) | - |
+| the world's time | `common/world_rate.hpp`: the simulation clock (`GetSimTime`) against the wall over 0.25 s, in steps of 0.05 (the scanner slows it to 0.15 within half a second, measured live 2026-12-08), told to her engine through `astra_provider_time` (provider API 5): her body slows with the world, her voice does not | - |
+| her ground | a raycast under her - and one under each of her feet (`trace_foot`: her feet as her picture last showed them, `astra_provider_feet`, from half a metre above each, ~30 times a second while she stands), sent back as `astra_provider_ground` (provider API 6): her legs put her feet on stairs, a kerb, a slope (`[her] FootGround=0`: she stands on one floor) | a ray down through the `Terrain` and `Static` groups (`StaticTrace`); the navmesh (`NavigationComputeZ`) only where the ray finds nothing: it floats 0.07-0.5 m over the drawn ground, and her shadow came off her feet. Under her feet the same ray, cast by the script every 3rd tick under the feet the provider wrote (`[64..85]`, a tick or a few late: an answer is taken for a foot still within 0.25 m of the point asked about) and handed on the same way (`[her] FootGround=0`: one floor). What both games share - which foot gets a ray, ground that cannot be under her foot, the pace, the debug step - is `common/feet_ground.hpp` |
+| her spot | beside V (the follow brain above; she appears in front of him at a side, 30° off his look at 3.3 m); moved off parked cars (rays down through the `Vehicle` collision group) and walls (the human navmesh, `FindPointInSphereOnlyHumanNavmesh` - only where V himself stands on it) to the nearest free spot around him (the follow brain's `free_spot_around`); put inside a car, she steps out, or is put at her spot when the way out crosses another car or a wall | beside Geralt; she appears beside him (`[her] Back=0.2`, `Side=1.1`: the camera hangs ~2.5 m behind him); moved off fences and walls by `NavigationCircleTest` / `NavigationFindSafeSpot` |
+| her way | the follow brain's `find_way`: straight if clear, else via a point of V's trail or a corner; none for 2 s: she is put at her spot. Clear = rays at her knees and chest through `Static` and `Vehicle` | the same, clear = `NavigationLineTest` |
+| the sun | `common/sun.hpp`: an arc from the game's clock (`[sun]` Latitude, Declination, Yaw, Noon; `Hour` pins the hour), a ray from her chest toward it (`Static` + `Terrain`) for her shade, the sky's clearness for the strength. Clearness: only the rain (`GetRainIntensity`): 2.5's `worldWeatherScriptInterface` has no weather state | the same; clearness from the weather's name (the HUD's "Clear" is `WT_Mid_Clouds`, 0.9: the game's own shadows are sharp in it); the ray is `StaticTrace` |
+| settings | `red4ext\plugins\AstraRED4\AstraRED4.ini` | `bin\x64_dx12\AstraW3.ini` |
+
+Both read their ini every 2 s, so the knobs below can be tried in a running game:
+
+- `[camera] Near`, `Far` (0: infinite), `FovScale`; W3 also `FovMode` (0: the probe, 1: `GetFov` as horizontal,
+  2: `GetFov` as vertical)
+- `[her] Follow` (0: she stays where she is), `Scale`, `Ground`, `FreeSpot`, the follow brain's `KeepDistance` (1.6),
+  `FollowStart` (3.5), `RoamRadius` (Cyberpunk 4, W3 5; 0: no strolls), `MaxSpeed` (7), `FootGround` (0: no rays under her feet); Cyberpunk also `Ride`, `WorldTime` (0: her body never slows
+  with the world), `PhotoMode`; W3 also `Back`, `Side` (where she appears), `HideOnHorse`
+- Cyberpunk `[camera] Present` (0, the default): the camera is handed over at the add-on's Present, from the newest game
+  tick (-1: at the tick, the add-on picks by age). Ticks and presents run 1:1 here; picked by age the camera flipped
+  between neighbouring ticks and she shook 9 px rms while the camera turned (0.9 px at the present, 2026-12-06).
+  `[debug] PresentTiming=1` logs the tick-to-present gaps every 10 s
+- Cyberpunk `[debug] BlockProbe=1`: every 2 s, what stands at her spot (a ray per collision group, the navmesh)
+- `[debug] FootLift=<metres>`: the ground sent under her left foot raised that far - a step on flat ground, to see her
+  leg take the ground the game names (`[her] FootGround`)
+- `[debug] PlaceAhead=<metres>`: puts her that far ahead of the camera, once per value: with `Follow=0`, the way to
+  measure a game's near plane (too small a `Near` and the ground in front eats her feet, then her legs)
+- Cyberpunk `[debug] SetHour=<hour>`: sets the game's clock to the next such hour (always forward), once per value,
+  through the time system's `SetGameTimeBySeconds`: the sun at any hour without waiting. A jump past midnight may
+  bring other weather (an orange haze that hid the sun's disc for four days running, 2026-12-06)
+- Cyberpunk `[sun] Lit=1`: counts her in the sun's light wherever she stands, so her shadow and the sun view are sent
+  under a roof too (to see their direction against the game's own sun)
+
+## Build (Windows, MSVC)
+
+```powershell
+runners\redengine\cyberpunk\build-win.ps1 -Sdk <RED4ext.SDK checkout> -Out <folder>   # AstraRED4.dll
+runners\redengine\cyberpunk\build-win.ps1 -Sdk ... -Out ... -Hot                      # + AstraRED4Core.dll, reloaded live
+runners\redengine\witcher3\build-win.ps1 -Out <folder>                                # AstraW3.addon64
+```
+
+`extern/RED4ext.SDK` is a submodule (Cyberpunk only). The Witcher 3 provider needs no SDK and no ReShade headers: it
+registers itself through ReShade's `ReShadeRegisterAddon` export.
+
+## Install by hand
+
+- **Cyberpunk 2077**: RED4ext, then `AstraRED4.dll` into `red4ext\plugins\AstraRED4\`; ReShade + `astra.addon64` +
+  `astra-reshade\` into `bin\x64\`. Her glitches (a game pack: she vanishes, arrives and changes in a glitch, and
+  glitches now and then): zip `cyberpunk\animpack\animpack.toml` alone (at the archive's root) into
+  `astra.cyberpunk2077-glitch.astrapack` and drop it into `<Astra user root>\inbox\packs\astra.cyberpunk2077\`; the
+  engine installs it at its next start, or at once while it runs. An edited pack needs a higher `version`.
+- **The Witcher 3**: ReShade (as `dxgi.dll`) + `astra.addon64` + `astra-reshade\` + `AstraW3.addon64` into
+  `bin\x64_dx12\`; `mod\modAstra` into `<game>\mods\`. The script compiles at the game's start ("Mods enabled." in
+  the main menu).
+
+## Why the Witcher 3 provider reads memory the way it does
+
+Its memory scan once crashed the game at "Loading scripts": a plain read of a page freed under it, even inside
+`__try`, raises an access violation that the game's own vectored crash handler sees first. Every read and write of
+the game's memory therefore goes through `ReadProcessMemory` / `WriteProcessMemory` on our own process, which return
+FALSE instead. The marker is never copied (a copy would be the next scan's false hit), and the scanner skips its own
+stack and buffer.
+
+## Open
+
+- The Witcher 3: the sun's arc matches Geralt's shadow to ~15-20° (seen live 2026-12-06 in the afternoon at the
+  Seven Cats inn; no script getter for the game's own sun direction to compare exactly); a launcher manifest.
+  Dialogue hides her (seen live 2026-12-06 at the Seven Cats notice board: flag 4 through the whole scene).
+- Cyberpunk 2077: the sun's arc is `Latitude 42`, `Declination 24`, fitted to the game's own sun disc seen live
+  2026-12-06 (azimuth / elevation): 8:32 at 92.5° / 43.9°, 12:25 at -164.2° / 68.4°, 17:02 at -77.7° / 24.7°. It misses
+  each by under 3° (the old 34/15 missed 17:02 by 8°). No astronomical path fits all three exactly, whatever its yaw and
+  noon: the game's morning and evening sun stand further north than its noon allows, so ~3° is the floor of this
+  model. Clouds and fog are unseen
+  (only the rain); a car broadside between them often has no way around from the corners: she waits 2 s and is put
+  at her spot; the road is navmesh like the pavement, so she may stand in traffic; she draws over the photo mode's
+  panel (the add-on draws at Present, after the game's UI).

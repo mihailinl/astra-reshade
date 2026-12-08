@@ -22,9 +22,14 @@
 // [tone] (game data the launcher may write) comes from whichever ini won the bridge settings above (1 or 2);
 // Engine=unreal declares the game's engine when its provider does not (pretone_rules.h: her pass goes before the
 // game's tonemapper only in an Unreal game); Exposure= her brightness in the game's scene before its tone curve
-// (1); Path=auto (before the tonemapper where the engine allows, the default) | present (always at Present).
-// Without either ini, ASTRA_TONE_ENGINE / ASTRA_TONE_EXPOSURE / ASTRA_TONE_PATH.
+// (1); Path=auto (before the tonemapper where the engine allows, the default) | present (always at Present) |
+// upscaler (into the game's upscaler's input colour: a prototype, pretone.h). Without either ini, ASTRA_TONE_ENGINE /
+// ASTRA_TONE_EXPOSURE / ASTRA_TONE_PATH. [reshade] (game data too, the same ini): ReShade.ini keys set over its own
+// values at load, SECTION.Key=value (config_rules::ReShadeKey).
+#include "config_rules.h"
+#include <cwctype>
 #include <string>
+#include <vector>
 
 namespace config
 {
@@ -35,9 +40,26 @@ namespace config
 		std::wstring log_path;
 		std::wstring source; // what the port and token came from, for the log
 		float tone_exposure = 1.0f;
-		bool tone_present = false;
+		int tone_path = 0; // [tone] Path: 0 auto, 1 present, 2 upscaler (pretone::path)
 		std::string tone_engine; // [tone] Engine= ("" none)
+		std::vector<config_rules::ReShadeKey> reshade; // [reshade] SECTION.Key=value: set over ReShade.ini at load
+		int reshade_refused = 0;                      // [reshade] lines not of that form
 	};
+
+	/// [tone] Path's word -> pretone::path (anything else: auto).
+	inline int tone_path_of(const wchar_t *word)
+	{
+		const std::wstring w = word;
+		auto is = [&w](const wchar_t *v) {
+			if (w.size() != std::char_traits<wchar_t>::length(v))
+				return false;
+			for (size_t i = 0; i < w.size(); ++i)
+				if (towlower(w[i]) != v[i])
+					return false;
+			return true;
+		};
+		return is(L"present") ? 1 : is(L"upscaler") ? 2 : 0;
+	}
 
 	/// ReShade.ini's [ASTRA] Port= / Token=, as main.cpp reads them through ReShade's API ("" absent).
 	struct ReShadeKeys

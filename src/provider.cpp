@@ -1,5 +1,6 @@
 #define ASTRA_PROVIDER_EXPORTS
 #include "astra_provider.h"
+#include "feet_rules.h"
 #include "log.h"
 #include "provider.h"
 #include <windows.h>
@@ -167,11 +168,53 @@ extern "C" void astra_provider_anchor(const char *point)
 	s.set_anchor(point);
 }
 
+extern "C" void astra_provider_carried(int carried)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	s.set_carried(carried != 0);
+}
+
 extern "C" void astra_provider_param(const char *name, float value)
 {
 	provider::State &s = provider::state();
 	++s.calls;
 	s.set_param(name, value);
+}
+
+extern "C" int astra_provider_feet(double left[3], double right[3])
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	provider::Feet f;
+	if (!s.feet.read(f) || f.mask == 0 || provider::now_ms() - f.at_ms > provider::kFeetStaleMs)
+		return 0;
+	for (int i = 0; i < 3; ++i)
+	{
+		if (left != nullptr)
+			left[i] = f.left[i];
+		if (right != nullptr)
+			right[i] = f.right[i];
+	}
+	return f.mask & ((left != nullptr ? 1 : 0) | (right != nullptr ? 2 : 0));
+}
+
+extern "C" void astra_provider_ground(const double left[6], const double right[6], int mask)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	provider::Ground g;
+	g.at_ms = provider::now_ms();
+	if (!feet_rules::ground_from(left, right, mask, g))
+		++s.refused;
+	s.ground.write(g);
+}
+
+extern "C" void astra_provider_time(float scale)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	s.set_time(scale);
 }
 
 extern "C" void astra_provider_log(const char *line)

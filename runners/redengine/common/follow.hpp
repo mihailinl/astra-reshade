@@ -1,0 +1,836 @@
+// follow.hpp - Astra's follow brain for a game whose world is Z-up METRES and right-handed (x east, y north, z up):
+// both REDengine 3 (The Witcher 3) and REDengine 4 (Cyberpunk 2077). A companion, not a shadow - the same brain as the
+// Unity foundation's FollowBrain (astra-bepinex src/Astra.Unity/Follower.cs, the owner's PEAK rewrite, 2026-12-02):
+//   - while he stands, she stays where she is however he looks around, and every few seconds she strolls to a spot
+//     near him (more often one he looks at), looks around, and turns back to him (roam_radius);
+//   - when he walks off, she comes along BESIDE him, on the side she is on, sometimes a little ahead, sometimes a little
+//     behind - never in his back, where a first-person player cannot see her; she paces him instead of chasing a point;
+//   - she never comes closer than keep on her own (round him, not through him);
+//   - she is put near him (beside him, a little ahead) when she is far, a floor apart, or has had no way for 2 s.
+// Why (the owner, Cyberpunk, 2026-12-06): «почему она всегда пытается быть ко мне максимально впритык»: this brain was
+// AstraUE's port - a spot 1.4 m behind and 0.9 m right of him that turned with his body, where she ran whenever he
+// moved. What the game adds, as before: whether a spot is free (a parked car, a wall: free_spot_around), the way
+// around what stands between her and her goal (find_way over his Trail), the ground under her. Raw facts out: her
+// position, her facing, her velocity and speed - her animation set decides walk or run.
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+namespace astra::follow
+{
+// the follow brain's numbers (metres, seconds): the Unity foundation's defaults (Settings.cs [Follow])
+constexpr double KEEP = 1.6;          // her personal space: she never comes closer to him on her own
+constexpr double FOLLOW_START = 3.5;  // how far he may walk off before she comes along
+constexpr double ROAM_RADIUS = 5.0;   // how far from him she strolls on her own while he stands (0: she stays put)
+constexpr double MAX_SPEED = 7.0;     // her top speed
+constexpr double TELEPORT = 30.0;     // further than this from him: she is put beside him
+constexpr double FLOOR_APART = 3.0;   // ...or a floor apart
+constexpr double WALKING = 0.8;       // he counts as going somewhere above this pace (m/s)...
+constexpr double WALKING_FOR = 0.35;  // ...held this long (a step aside or a turn on the spot is not a walk)
+constexpr double SAMPLE_EVERY = 0.15; // his pace from where he was at least this long ago, never frame to frame
+constexpr double STUCK_TIME = 2.0;    // no way to her goal for this long (Player::way_stuck): she is put at her goal
+constexpr double GAP_MAX = 0.25, JUMP_SPEED = 40.0; // a caller's Motion: a hitch or a jump starts its measure over
+// Her GAIT: how a person speeds up, slows down and turns - the same in every game (Unity's Follower.cs, AstraUE's
+// main.lua). The owner, 2026-12-06: «разгоняется она очень не естественно, вместо того чтобы плавно разгоняться когда
+// отстаёт, она делает это очень быстро, лишь бы как можно скорее догнать ... слишком большую скорость развивает» - the
+// Unity law (his velocity + 1.2 x the gap, eased at 10 m/s²) took her from a stand to 7 m/s in 0.7 s.
+constexpr double ACCEL = 1.5, ACCEL_PER = 0.22, ACCEL_TOP = 3.0; // m/s²: her speeding up at most - 1.5 + 0.22 per m/s
+                                  // of the speed she is after, 3 at most: a walk picks up gently (2 m/s² toward a
+                                  // brisk walk), a sprint after a runner harder (3: at 2 a sprinting V was 17 m off
+                                  // before she matched him)...
+constexpr double BRAKE = 4.5;     // m/s²: ...and slowing down (a person stops quicker than she sets off: a jog to a
+                                  // stand in about a second - at 3 she ran 2.4 m on past him when he stopped)
+constexpr double JERK_UP = 8.0, JERK_DOWN = 15.0; // m/s³: how fast that change comes in - gently as she sets off (no
+                                  // jolt), quicker into a stop
+constexpr double SEE_TAU = 0.2;   // s: his position as she walks with him - led by his eased pace, a game's centimetre
+                                  // jitter of his body eased out (her place beside him swung with it: her heading
+                                  // wobbled 27 °/s rms beside a walker in the model, follow_sim)
+constexpr double RUN_OFF = 2.5;   // m/s: he runs off - she comes along at once, not only once he is follow_start away
+constexpr double SPEED_TAU = 0.6; // s: the speed she wants is closed over about this long
+constexpr double LATERAL = 4.0;   // m/s²: a turn at speed is an arc - her heading turns at most LATERAL / speed...
+constexpr double TURN_MAX = 4.0;  // rad/s: ...and at most this (from a stand, she turns on the spot)
+constexpr double PACE_TAU = 0.35; // s: his pace as she paces him - the SAMPLE_EVERY steps eased in (a step every
+                                  // 0.15 s made her speed and heading twitch beside him: the owner, Cyberpunk,
+                                  // 2026-12-06, «во время ходьбы, когда она бежит рядом - её заметно потрясывает»)
+constexpr double CATCH_UP = 0.5;  // 1/s: behind her place beside him she goes this much faster per metre...
+constexpr double CATCH_UP_BASE = 0.6, CATCH_UP_PER_PACE = 0.25, CATCH_UP_PER_M = 0.06, CATCH_UP_TOP = 2.0;
+                                  // ...by at most 0.6 m/s + 25 % of his pace + 0.06 per metre past 3 m (2 at most):
+                                  // a brisk walk after a walker, a jog after a runner - never a sprint to his heels
+constexpr double WALK_UP = 1.2, WALK_UP_PER_M = 0.35, WALK_UP_TOP = 3.8; // he stopped: she walks up at 1.2 m/s,
+                                  // a little faster the further she is, a jog at most
+constexpr double ARRIVE = 1.5;    // m/s²: she slows into where she stops, gently, from this far ahead
+constexpr double VANISH = 0.12;   // s: a teleport's first puff covers her this long before she is put (the dress
+                                  // smoke's own swap lead, astra-companion app/dress.rs)
+constexpr double PUFF_DONE = 1.0; // s: after her second puff, its effect is let go (teleport_done)
+// she means to go once she wants this fast (m/s); she stops below STOP_SNAP when she wants to stand
+constexpr double SET_OFF = 0.05, STOP_SNAP = 0.02;
+constexpr double PI = 3.14159265358979323846;
+
+/// What the game says about the player this frame (Z-up metres, degrees: yaw 0 = +X, 90 = +Y).
+struct Player
+{
+	double x = 0, y = 0, z = 0;
+	double yaw = 0;          // where he looks (his body, or his camera in first person): her strolls favour it
+	double camera_dist = -1; // the camera's distance from his centre; < 0: unknown (kept for the callers' logs)
+	// where she is put when she appears (the first time, too far, a floor apart): this far behind him (negative:
+	// ahead) and this far to his side, on the side she was on (first person: in front at a side, or she appeared in his
+	// back - PEAK, 2026-12-02)
+	// 29.5° off straight ahead, 3.3 m: inside every first-person view with her puff around her (Unity's TrySpotNear
+	// takes 40° at 2.55 m: Cyberpunk's view is 40° to its edge on foot, she and her puff appeared half off it,
+	// 2026-12-06), and no nearer his line than KEEP - walking on, he passes her outside his personal space
+	double back = -2.90, side = 1.64; // in a first-person view
+	// the brain's numbers (an ini may change them)
+	double keep = KEEP, follow_start = FOLLOW_START, roam_radius = ROAM_RADIUS, max_speed = MAX_SPEED;
+	// the game's word that her goal (nominal_spot) is blocked - a fence, a wall, a parked car - and where the nearest
+	// free one is: she heads there instead
+	bool has_free_spot = false;
+	double free_x = 0, free_y = 0;
+	// the game's word that where she stands NOW is blocked (inside a parked car, a wall): she leaves for a free spot
+	bool her_blocked = false;
+	// the game's word that the straight way from her to her goal (Her::goal_x/y, as step() left it) is blocked - a
+	// fence, a wall, a car - and the point she heads for instead (a point of his trail, a corner around it): find_way
+	bool has_way = false;
+	double way_x = 0, way_y = 0;
+	// ...or that no way there was found for STUCK_TIME: she is put at her goal (as a game's companions are) rather than
+	// walking through it; a stroll just ends
+	bool way_stuck = false;
+};
+
+/// What she is doing.
+enum class Mode
+{
+	Idle,   // standing about (turning to him, now and then off for a stroll)
+	Follow, // coming along beside him, or walking up to where he stopped
+	Roam,   // strolling to a spot near him
+};
+
+/// Her state, owned by the caller, kept between frames.
+struct Her
+{
+	bool placed = false;
+	double x = 0, y = 0, z = 0, yaw = 0;
+	double vx = 0, vy = 0, speed = 0; // what she did this frame (m/s)
+	int teleports = 0;
+	// where step() headed her last frame (her own position: she stands) - what a caller asks the game about: is the
+	// straight way there clear?
+	double goal_x = 0, goal_y = 0;
+
+	Mode mode = Mode::Idle;
+	// his pace: where he was at the last sample, how long ago, his velocity from it; how long he has walked
+	bool has_sample = false;
+	double sample_x = 0, sample_y = 0, sample_age = 0, pvx = 0, pvy = 0, walking = 0;
+	double look_x = 0, look_y = 0; // where she looks while she stands: his position, smoothed
+	// Idle: how long until she strolls; how long she keeps looking where she looks; turning to him now
+	double idle_left = 3, look_around_left = 0;
+	bool turning = false;
+	// Roam: where to, how fast, for how long at most
+	double roam_x = 0, roam_y = 0, roam_speed = 1.5, roam_left = 0;
+	// Follow: the place beside him she keeps (angle off his heading, distance), re-picked every few seconds so she
+	// drifts ahead and back like someone walking with him; the side she is on (+1: his right)
+	double trip_angle = 75, trip_dist = 2.2, trip_left = 0, side = 1;
+	uint32_t rng = 0x9E3779B9u;
+	// his pace as she paces him: the samples eased in over PACE_TAU (pvx/pvy step every SAMPLE_EVERY); his position as
+	// she walks with him (SEE_TAU)
+	double rvx = 0, rvy = 0, hx = 0, hy = 0;
+	// her gait: her travel heading (radians, x east), the rate her speed is changing at (m/s²)
+	double heading = 0, acc = 0;
+	// A TELEPORT in a puff of smoke: she vanishes where she stands (a puff out), and VANISH later she is put where she
+	// goes (a puff in). The caller raises a token for each count that moved since the last frame - teleport_out,
+	// teleport_in, teleport_done (PUFF_DONE after the puff in) - and her animation set throws the smoke (the owner,
+	// 2026-12-06: «когда она телепортируется, она должна делать это с анимацией дымка, которую мы используем при
+	// переодевании ... с места исчезновения взрыв дыма и в месте появления»).
+	int puffs_out = 0, puffs_in = 0, puffs_done = 0;
+	double vanish_left = 0, done_left = 0; // > 0: under way
+	bool tele_appear = false;              // put at the appear spot, worked out again at the moment she is put
+	double tele_x = 0, tele_y = 0, tele_z = 0;
+};
+
+/// His trail: where he walked, a point every TRAIL_STEP metres, the newest TRAIL_MAX of them. He got through there, so
+/// it is a way around what stands between her and her goal.
+struct Trail
+{
+	static constexpr int MAX = 48;
+	static constexpr double STEP = 0.7, JUMP = 10.0; // a step of his longer than JUMP: a fast travel, a load - started over
+	double x[MAX] = {}, y[MAX] = {}, z[MAX] = {};
+	int n = 0, head = 0; // head: where the next point goes
+
+	void add(double px, double py, double pz)
+	{
+		if (n)
+		{
+			const int last = (head + MAX - 1) % MAX;
+			const double d = std::hypot(px - x[last], py - y[last]);
+			if (d < STEP)
+				return;
+			if (d > JUMP)
+				n = 0;
+		}
+		x[head] = px, y[head] = py, z[head] = pz;
+		head = (head + 1) % MAX;
+		n = std::min(n + 1, MAX);
+	}
+	/// The i-th point back from the newest (0: the newest).
+	void at(int i, double &px, double &py, double &pz) const
+	{
+		const int k = (head + MAX - 1 - i) % MAX;
+		px = x[k], py = y[k], pz = z[k];
+	}
+};
+
+/// What find_way found.
+enum class Way
+{
+	Straight, // the straight way to her goal is clear
+	Around,   // it is not: (wx, wy) is the next point of a way around
+	None,     // no way around was found
+};
+
+/// Her way from (hx, hy, hz) to her goal (gx, gy, gz), for a game that can only say whether ONE straight line is clear
+/// (`clear(x0, y0, z0, x1, y1, z1)`: a navmesh line test, rays at her knees and chest). The newest point of his trail
+/// she sees, and if none, a corner around: a point 2 or 4 m off the straight way, ±45° ... ±135°, that sees both her
+/// and the goal. `keep` (when has_keep): the point she heads for now, kept while she still sees it - a way does not
+/// flicker between two corners. At most `budget` line tests.
+template <class Clear>
+inline Way find_way(double hx, double hy, double hz, double gx, double gy, double gz, const Trail &trail, Clear clear, bool has_keep,
+	double kx, double ky, double kz, double &wx, double &wy, int budget = 16)
+{
+	if (clear(hx, hy, hz, gx, gy, gz))
+		return Way::Straight;
+	--budget;
+	if (has_keep && std::hypot(kx - hx, ky - hy) > 0.4 && budget-- > 0 && clear(hx, hy, hz, kx, ky, kz))
+	{
+		wx = kx, wy = ky;
+		return Way::Around;
+	}
+	// his trail, newest first (the newest she sees is the furthest along); every other point, past the ones she is on
+	for (int i = 0; i < trail.n && budget > 0; i += 2)
+	{
+		double tx, ty, tz;
+		trail.at(i, tx, ty, tz);
+		if (std::hypot(tx - hx, ty - hy) < 0.6)
+			continue;
+		--budget;
+		if (clear(hx, hy, hz, tx, ty, tz))
+		{
+			wx = tx, wy = ty;
+			return Way::Around;
+		}
+	}
+	const double dx = gx - hx, dy = gy - hy, d = std::hypot(dx, dy);
+	if (d < 1e-3)
+		return Way::None;
+	static const double kTurns[] = { 45, -45, 90, -90, 135, -135 };
+	static const double kReach[] = { 2.0, 4.0 };
+	for (double r : kReach)
+		for (double t : kTurns)
+		{
+			if (budget < 2)
+				return Way::None;
+			const double a = t * PI / 180.0, c = std::cos(a), sn = std::sin(a);
+			const double cx = hx + (dx * c - dy * sn) / d * r, cy = hy + (dx * sn + dy * c) / d * r;
+			budget -= 2;
+			if (clear(hx, hy, hz, cx, cy, hz) && clear(cx, cy, hz, gx, gy, gz))
+			{
+				wx = cx, wy = cy;
+				return Way::Around;
+			}
+		}
+	return Way::None;
+}
+
+/// His velocity measured from his own displacement over real time (averaged over ~50 ms).
+struct Motion
+{
+	bool has = false, has_v = false;
+	double x = 0, y = 0, t = 0, vx = 0, vy = 0;
+
+	void sample(double px, double py, double now)
+	{
+		if (has)
+		{
+			const double gap = now - t;
+			if (gap <= 0)
+				return;
+			const double ux = (px - x) / gap, uy = (py - y) / gap;
+			if (gap > GAP_MAX || ux * ux + uy * uy > JUMP_SPEED * JUMP_SPEED)
+				has_v = false;
+			else
+			{
+				const double k = std::min(1.0, gap * 20);
+				if (!has_v)
+					vx = ux, vy = uy, has_v = true;
+				else
+					vx += (ux - vx) * k, vy += (uy - vy) * k;
+			}
+		}
+		x = px, y = py, t = now, has = true;
+	}
+	double speed() const { return has_v ? std::sqrt(vx * vx + vy * vy) : 0.0; }
+};
+
+inline double wrap180(double a)
+{
+	a = std::fmod(a + 180.0, 360.0);
+	if (a < 0)
+		a += 360.0;
+	return a - 180.0;
+}
+
+/// Turn `from` toward `to` (degrees) by at most `step`.
+inline double turn(double from, double to, double step)
+{
+	const double d = wrap180(to - from);
+	if (std::fabs(d) <= step)
+		return to;
+	return from + (d > 0 ? step : -step);
+}
+
+inline double rand01(Her &s)
+{
+	uint32_t x = s.rng ? s.rng : 0x9E3779B9u;
+	x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+	s.rng = x;
+	return (x >> 8) * (1.0 / 16777216.0);
+}
+inline double range(Her &s, double a, double b) { return a + rand01(s) * (b - a); }
+
+/// His pace (m/s), as step() last measured it.
+inline double pace(const Her &s) { return std::hypot(s.pvx, s.pvy); }
+
+/// The speed she slows into a stop `left` metres on at: ARRIVE's, begun her gait's own lag (SPEED_TAU) earlier - from
+/// the plain ARRIVE law she still walked ~0.7 m/s where a stroll ended and ran 0.3-0.5 m past it (2026-12-06).
+inline double arrive_speed(const Her &s, double left)
+{
+	return std::sqrt(2 * ARRIVE * std::max(0.0, left - s.speed * SPEED_TAU));
+}
+
+/// Where she appears beside him (Player::back, side on the side she was on).
+inline void appear_spot(const Her &s, const Player &p, double &x, double &y)
+{
+	const double yr = p.yaw * PI / 180.0;
+	const double fx = std::cos(yr), fy = std::sin(yr);
+	const double rx = fy, ry = -fx; // right-handed, Z up: the right of (fx, fy)
+	const double side = s.side < 0 ? -1.0 : 1.0;
+	x = p.x - fx * p.back + rx * p.side * side;
+	y = p.y - fy * p.back + ry * p.side * side;
+}
+
+/// His heading as she walks with him (unit): his eased pace's, or the last sample's while that is still small.
+inline void his_heading(const Her &s, double &dx, double &dy)
+{
+	const double r = std::hypot(s.rvx, s.rvy), v = std::hypot(s.pvx, s.pvy);
+	if (r > 0.3)
+		dx = s.rvx / r, dy = s.rvy / r;
+	else if (v > 1e-6)
+		dx = s.pvx / v, dy = s.pvy / v;
+	else
+		dx = 1, dy = 0;
+}
+
+/// How near him she stops when he stands (just outside the place she keeps while walking with him).
+inline double stop_at(const Her &s) { return s.trip_dist + 0.5; }
+
+/// Her goal as the brain computes it from what it knew last frame (before the game's free-spot word): a caller that
+/// asks the game whether the spot is free asks about this one. Standing about, it is where she stands.
+inline void nominal_spot(const Her &s, const Player &p, double &x, double &y)
+{
+	if (!s.placed)
+	{
+		appear_spot(s, p, x, y);
+		return;
+	}
+	switch (s.mode)
+	{
+	case Mode::Follow:
+	{
+		const double v = pace(s);
+		if (v >= WALKING)
+		{
+			// beside him: his heading turned by the trip's angle toward her side (+: his right, clockwise from above)
+			const double a = -s.side * s.trip_angle * PI / 180.0, c = std::cos(a), sn = std::sin(a);
+			double dx, dy;
+			his_heading(s, dx, dy);
+			x = s.hx + (dx * c - dy * sn) * s.trip_dist;
+			y = s.hy + (dx * sn + dy * c) * s.trip_dist;
+			return;
+		}
+		const double ox = s.x - p.x, oy = s.y - p.y, d = std::hypot(ox, oy);
+		if (d < 1e-3)
+		{
+			appear_spot(s, p, x, y);
+			return;
+		}
+		x = p.x + ox / d * stop_at(s), y = p.y + oy / d * stop_at(s);
+		return;
+	}
+	case Mode::Roam:
+		x = s.roam_x, y = s.roam_y;
+		return;
+	case Mode::Idle:
+		break;
+	}
+	x = s.x, y = s.y;
+}
+
+/// For a game that can only say whether ONE spot is free (a car parked there, a wall): the nearest free spot around him
+/// - her nominal offset turned by ±30°, ±60° ... 180° about him, at its own distance, then nearer, then further - the
+/// first one `is_free(x, y)` accepts. false: none is (she keeps her nominal spot).
+template <class Free>
+inline bool free_spot_around(const Her &s, const Player &p, Free is_free, double &x, double &y)
+{
+	double nx, ny;
+	nominal_spot(s, p, nx, ny);
+	const double ox = nx - p.x, oy = ny - p.y;
+	static const double kTurns[] = { 0, 30, -30, 60, -60, 90, -90, 120, -120, 150, -150, 180 };
+	static const double kScales[] = { 1.0, 0.7, 1.4 };
+	for (double t : kTurns)
+	{
+		const double r = t * PI / 180.0, c = std::cos(r), sn = std::sin(r);
+		for (double sc : kScales)
+		{
+			if (t == 0 && sc == 1.0)
+				continue; // the nominal spot itself: the caller found it blocked
+			const double cx = p.x + (ox * c - oy * sn) * sc, cy = p.y + (ox * sn + oy * c) * sc;
+			if (is_free(cx, cy))
+			{
+				x = cx, y = cy;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+/// She stops where she is and stands about (a car she got out of, a game's own pause of her).
+inline void halt(Her &s)
+{
+	s.vx = s.vy = s.speed = 0;
+	s.mode = Mode::Idle;
+	s.turning = false;
+	s.idle_left = range(s, 3, 8);
+	s.look_around_left = 0;
+}
+
+inline void begin_idle(Her &s, bool look_around)
+{
+	s.mode = Mode::Idle;
+	s.turning = false;
+	s.idle_left = range(s, 3, 8);
+	s.look_around_left = look_around ? range(s, 0.8, 2.5) : 0;
+}
+
+/// A new place beside him: 50° (a little ahead) to 105° (a little behind) off his heading, between her personal space
+/// and 70% of the way to follow_start; kept 3 to 7 s.
+inline void pick_trip(Her &s, const Player &p)
+{
+	const double nearer = std::max(p.keep * 1.15, 1.0);
+	const double further = std::max(nearer + 0.3, p.keep + (p.follow_start - p.keep) * 0.7);
+	s.trip_angle = range(s, 50, 105);
+	s.trip_dist = range(s, nearer, further);
+	s.trip_left = range(s, 3, 7);
+}
+
+/// A spot to stroll to: around him, out of his personal space, within roam_radius, more often where he looks (60%:
+/// within 75° of it), at least 1.5 m from where she stands. Whether it is free and how to get there is the game's word
+/// (has_free_spot, find_way) on the next frames, as for any goal of hers.
+inline bool pick_roam(Her &s, const Player &p)
+{
+	const double nearer = std::max(p.keep * 1.2, 1.0);
+	if (p.roam_radius <= nearer)
+		return false;
+	for (int i = 0; i < 12; ++i)
+	{
+		const double a = (p.yaw + (rand01(s) < 0.6 ? range(s, -75, 75) : range(s, -180, 180))) * PI / 180.0;
+		const double r = range(s, nearer, p.roam_radius);
+		const double x = p.x + std::cos(a) * r, y = p.y + std::sin(a) * r;
+		if (std::hypot(x - s.x, y - s.y) < 1.5)
+			continue;
+		// round him, not through him: a stroll whose straight way passes inside his personal space is another stroll
+		// (Unity's capsule slid round his collider; here nothing stands for him)
+		const double sx = x - s.x, sy = y - s.y, sl = sx * sx + sy * sy;
+		const double u = std::clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / std::max(sl, 1e-6), 0.0, 1.0);
+		if (std::hypot(s.x + sx * u - p.x, s.y + sy * u - p.y) < p.keep * 0.9)
+			continue;
+		s.roam_x = x, s.roam_y = y;
+		s.roam_speed = range(s, 1.1, 1.9);
+		s.roam_left = 10;
+		return true;
+	}
+	return false;
+}
+
+/// Put her at (x, y) on height z, facing him.
+inline void put(Her &s, const Player &p, double x, double y, double z)
+{
+	if (s.placed)
+		s.teleports++;
+	s.x = x, s.y = y, s.z = z;
+	s.yaw = std::atan2(p.y - y, p.x - x) * 180.0 / PI;
+	s.placed = true;
+	s.goal_x = x, s.goal_y = y;
+	s.look_x = p.x, s.look_y = p.y;
+	begin_idle(s, false);
+	s.vx = s.vy = s.speed = 0;
+	s.acc = 0, s.heading = s.yaw * PI / 180.0;
+	s.vanish_left = 0;
+	s.puffs_in++, s.done_left = PUFF_DONE;
+}
+
+/// A teleport begins: she stops and vanishes in a puff where she stands; VANISH later she is put at (x, y, z) - or, with
+/// `appear`, at the appear spot beside him as he is then.
+inline void begin_teleport(Her &s, bool appear, double x, double y, double z)
+{
+	s.puffs_out++;
+	s.vanish_left = VANISH;
+	s.done_left = 0; // an arrival still settling: its teleport_done would cut this vanishing puff short
+	s.tele_appear = appear, s.tele_x = x, s.tele_y = y, s.tele_z = z;
+	s.vx = s.vy = s.speed = 0, s.acc = 0;
+}
+
+/// Her arrival's puff let go PUFF_DONE after it (teleport_done), on the clock `dt` is from. step() counts it; a caller
+/// that puts her somewhere itself instead of stepping her (Cyberpunk's car seat) counts it here, or her animation graph
+/// waits in its arrival for a token that never comes: a save that starts in a car kept her graph in `teleport_in` - no
+/// trail, no V-down glitch, none of her resting glitches - until V got out (live 2026-12-08).
+inline void count_puffs(Her &s, double dt)
+{
+	if (s.done_left > 0 && (s.done_left -= dt) <= 0)
+		s.puffs_done++;
+}
+
+/// The puff counts a caller has raised tokens for.
+struct PuffsSeen
+{
+	int out = 0, in = 0, done = 0;
+};
+
+/// Raise, through `raise(token)`, the tokens her puffs ask for since the caller last looked - teleport_done,
+/// teleport_out, teleport_in, in that order. Call it after step(), before her pose goes out: the add-on sends her pose
+/// before the cues of a frame, so her puff in is thrown where she was put.
+///
+/// teleport_done FIRST: one in the same frame as a teleport_out is always the arrival BEFORE it letting go (a vanishing
+/// cancels its own arrival's pending done, and the next arrival is VANISH later). Her engine folds a frame's tokens and
+/// the last one wins, so a done raised after the out sent her graph back to rest and the vanishing never showed (seen
+/// live in Cyberpunk 2026-12-06: 2 teleports in ~10 skipped it).
+template <class Raise> inline void raise_puffs(const Her &s, PuffsSeen &seen, Raise raise)
+{
+	if (s.puffs_done != seen.done)
+		seen.done = s.puffs_done, raise("teleport_done");
+	if (s.puffs_out != seen.out)
+		seen.out = s.puffs_out, raise("teleport_out");
+	if (s.puffs_in != seen.in)
+		seen.in = s.puffs_in, raise("teleport_in");
+}
+
+/// Her gait toward the velocity she wants (wx, wy): her heading turns at most LATERAL / speed (TURN_MAX from a stand),
+/// she slows into a sharp turn, and her speed changes at most ACCEL up and BRAKE down, the change coming in at JERK.
+/// Leaves her new speed in s.speed and heading in s.heading.
+inline void gait(Her &s, double wx, double wy, double dt)
+{
+	const double want = std::hypot(wx, wy);
+	// standing with nowhere to go, her heading is the way she faces: she sets off from there, turning on the spot first
+	// (taken again every frame she meant to go, a stroll behind her never started: 7 of 60, 2026-12-06)
+	if (s.speed < 0.05 && want <= SET_OFF)
+		s.heading = s.yaw * PI / 180.0;
+	double sp_want = 0;
+	if (want > 1e-3)
+	{
+		double err = std::remainder(std::atan2(wy, wx) - s.heading, 2 * PI);
+		const double rate = std::min(TURN_MAX, LATERAL / std::max(s.speed, 1e-3)) * dt;
+		const double turn = std::clamp(err, -rate, rate);
+		s.heading = std::remainder(s.heading + turn, 2 * PI);
+		err -= turn;
+		sp_want = want * std::clamp(std::cos(err), 0.0, 1.0);
+	}
+	const double a_want = std::clamp((sp_want - s.speed) / SPEED_TAU, -BRAKE, std::min(ACCEL_TOP, ACCEL + ACCEL_PER * sp_want));
+	s.acc += std::clamp(a_want - s.acc, -JERK_DOWN * dt, JERK_UP * dt);
+	double sp = s.speed + s.acc * dt;
+	// never past the speed she wants on her way to it (the ramp's own lag)
+	if ((s.acc > 0 && s.speed <= sp_want && sp > sp_want) || (s.acc < 0 && s.speed >= sp_want && sp < sp_want))
+		sp = sp_want, s.acc = 0;
+	if (sp <= 0)
+		sp = 0, s.acc = std::max(s.acc, 0.0);
+	// stopping, she stops: the ramp's tail alone crept on at millimetres a second for seconds
+	if (sp_want <= 0 && sp < STOP_SNAP)
+		sp = 0, s.acc = 0;
+	s.speed = sp;
+}
+
+/// One frame of the follow brain. `ground`: the height under her (NaN: the player's). `m` is the caller's own measure of
+/// his motion: the brain samples his pace itself (Unity's FollowBrain: over SAMPLE_EVERY, never frame to frame).
+inline void step(Her &s, const Player &p, const Motion &m, double dt, double ground = NAN)
+{
+	(void)m;
+	if (dt <= 0)
+		return;
+	dt = std::min(dt, 0.1);
+	const double gz = std::isnan(ground) ? p.z : ground;
+	double nx, ny;
+	nominal_spot(s, p, nx, ny);
+	if (!s.placed)
+	{
+		s.side = 1;
+		if (p.has_free_spot)
+			nx = p.free_x, ny = p.free_y;
+		put(s, p, nx, ny, p.z);
+		s.has_sample = false;
+		return;
+	}
+	count_puffs(s, dt);
+	if (s.vanish_left > 0)
+	{
+		// vanishing in her puff: she stands in it, then is put where she goes
+		s.vx = s.vy = s.speed = 0;
+		if ((s.vanish_left -= dt) > 0)
+			return;
+		double x = s.tele_x, y = s.tele_y, z = s.tele_z;
+		if (s.tele_appear)
+			appear_spot(s, p, x, y), z = p.z;
+		put(s, p, x, y, z);
+		s.has_sample = false;
+		return;
+	}
+
+	// his pace, from where he was at least SAMPLE_EVERY ago (a body's centimetre jitter is no walk); a jump of his (a
+	// fast travel, a load) starts it over
+	if (!s.has_sample)
+	{
+		s.sample_x = p.x, s.sample_y = p.y, s.sample_age = 0, s.pvx = s.pvy = 0, s.walking = 0;
+		s.rvx = s.rvy = 0, s.hx = p.x, s.hy = p.y;
+		s.look_x = p.x, s.look_y = p.y;
+		s.has_sample = true;
+	}
+	s.sample_age += dt;
+	if (s.sample_age >= SAMPLE_EVERY)
+	{
+		const double ux = (p.x - s.sample_x) / s.sample_age, uy = (p.y - s.sample_y) / s.sample_age;
+		if (ux * ux + uy * uy > 40.0 * 40.0)
+			s.pvx = s.pvy = 0;
+		else
+			s.pvx += (ux - s.pvx) * 0.6, s.pvy += (uy - s.pvy) * 0.6;
+		s.sample_x = p.x, s.sample_y = p.y, s.sample_age = 0;
+	}
+	const double k = 1 - std::exp(-dt * 3);
+	s.look_x += (p.x - s.look_x) * k, s.look_y += (p.y - s.look_y) * k;
+	const double kr = 1 - std::exp(-dt / PACE_TAU);
+	s.rvx += (s.pvx - s.rvx) * kr, s.rvy += (s.pvy - s.rvy) * kr;
+	s.hx += s.rvx * dt, s.hy += s.rvy * dt;
+	const double kh = 1 - std::exp(-dt / SEE_TAU);
+	s.hx += (p.x - s.hx) * kh, s.hy += (p.y - s.hy) * kh;
+	if (std::hypot(p.x - s.hx, p.y - s.hy) > 2.0)
+		s.hx = p.x, s.hy = p.y; // a jump of his
+	const double v = pace(s);
+	s.walking = v > WALKING ? s.walking + dt : 0;
+
+	const double tx = p.x - s.x, ty = p.y - s.y, flat = std::hypot(tx, ty);
+	// too far, a floor apart: beside him again
+	if (flat > TELEPORT || std::fabs(gz - s.z) > FLOOR_APART)
+	{
+		begin_teleport(s, true, 0, 0, 0);
+		return;
+	}
+	// no way to her goal for STUCK_TIME (or none out of the car or wall she stands in): put at it - the free spot the
+	// game found - or a stroll just ends. Not while her arrival settles (PUFF_DONE): what the game says of a blocked
+	// spot then may still be of the place she left - read so, it put her elsewhere again 2-4 times in half a second,
+	// each in a puff of its own, and each new puff out cut the one before short (the owner, Cyberpunk, 2026-12-06:
+	// «дым и она сама туда сюда телепортируются 1-2 раза дополнительно»)
+	if (p.way_stuck && s.done_left <= 0)
+	{
+		if (s.mode == Mode::Roam && !p.her_blocked)
+			begin_idle(s, false);
+		else if (s.mode != Mode::Idle || p.her_blocked)
+		{
+			if (p.has_free_spot)
+				begin_teleport(s, false, p.free_x, p.free_y, p.z);
+			else
+				begin_teleport(s, p.her_blocked, nx, ny, p.z);
+			return;
+		}
+	}
+
+	// she comes along when he WALKS AWAY past follow_start; while he stands she may be as far as her strolls take her
+	// (plus a step) before she comes back
+	const bool going_away = s.walking > WALKING_FOR && (s.pvx * tx + s.pvy * ty) > 0;
+	const double leash = std::max(p.follow_start, p.roam_radius + 1);
+	const bool runs_off = going_away && std::hypot(s.rvx, s.rvy) > RUN_OFF;
+	if (s.mode != Mode::Follow && !p.her_blocked && (runs_off || flat > (going_away ? p.follow_start : leash)))
+	{
+		s.mode = Mode::Follow;
+		pick_trip(s, p);
+	}
+
+	double wx = 0, wy = 0; // the velocity she wants
+	double gx = s.x, gy = s.y; // where she heads (s.goal_x/y for the caller's way search)
+	const double ux = flat > 1e-3 ? tx / flat : 0, uy = flat > 1e-3 ? ty / flat : 0; // toward him
+	if (p.her_blocked)
+	{
+		// standing in a car or a wall: out to the nearest free spot the game found (else where she would appear)
+		if (p.has_free_spot)
+			gx = p.free_x, gy = p.free_y;
+		else
+			appear_spot(s, p, gx, gy);
+		const double dx = gx - s.x, dy = gy - s.y, d = std::hypot(dx, dy);
+		if (d > 0.05)
+			wx = dx / d * std::min(1.4, 0.4 + d * 2), wy = dy / d * std::min(1.4, 0.4 + d * 2);
+		if (s.mode != Mode::Idle)
+			begin_idle(s, false);
+	}
+	else if (s.mode == Mode::Follow)
+	{
+		s.trip_left -= dt;
+		if (s.trip_left <= 0)
+			pick_trip(s, p);
+		if (v < WALKING)
+		{
+			// he stopped: she walks up to about where she would walk beside him and stops there, wherever around him
+			// that is - no place that turns with his look
+			const double at = stop_at(s);
+			if (flat <= at)
+				begin_idle(s, false);
+			else
+			{
+				gx = p.has_free_spot ? p.free_x : nx, gy = p.has_free_spot ? p.free_y : ny;
+				const double left = flat - at;
+				double sp = std::min({WALK_UP_TOP, WALK_UP + std::max(0.0, left - 1.0) * WALK_UP_PER_M, p.max_speed});
+				sp = std::min(sp, arrive_speed(s, left) + 0.3);
+				wx = ux * sp, wy = uy * sp;
+			}
+		}
+		else
+		{
+			// he walks: she keeps her place beside him, on the side she is on (switching only once she is clearly on
+			// the other - he turned round), pacing him and closing the gap
+			double dx, dy;
+			his_heading(s, dx, dy);
+			const double rx = dy, ry = -dx;
+			if ((-tx * rx - ty * ry) * s.side < -0.5)
+				s.side = -s.side;
+			nominal_spot(s, p, nx, ny);
+			gx = p.has_free_spot ? p.free_x : nx, gy = p.has_free_spot ? p.free_y : ny;
+			// his pace along his heading, a little faster while she is behind her place (a little slower ahead of it),
+			// and across toward it - her gait does the rest
+			const double rv = std::hypot(s.rvx, s.rvy);
+			const double along = (gx - s.x) * dx + (gy - s.y) * dy, across = (gx - s.x) * rx + (gy - s.y) * ry;
+			const double most = std::min(CATCH_UP_TOP, CATCH_UP_BASE + CATCH_UP_PER_PACE * rv + CATCH_UP_PER_M * std::max(0.0, along - 3));
+			const double fwd = std::max(0.0, rv + std::clamp(along * CATCH_UP, -0.4 * rv, most));
+			const double sideways = std::clamp(across * 0.8, -std::max(0.8, 0.5 * rv), std::max(0.8, 0.5 * rv));
+			wx = dx * fwd + rx * sideways, wy = dy * fwd + ry * sideways;
+			// never faster than her top speed - unless he is: then a little faster than him, so he does not leave her
+			// behind for good (a horse, a car: she is put beside him in her puff once he is TELEPORT away)
+			const double top = std::max(p.max_speed, std::min(rv + 1.0, p.max_speed * 1.25)), w = std::hypot(wx, wy);
+			if (w > top)
+				wx *= top / w, wy *= top / w;
+		}
+	}
+	else if (s.mode == Mode::Roam)
+	{
+		s.roam_left -= dt;
+		gx = p.has_free_spot ? p.free_x : s.roam_x, gy = p.has_free_spot ? p.free_y : s.roam_y;
+		const double dx = gx - s.x, dy = gy - s.y, d = std::hypot(dx, dy);
+		if (d < 0.3 || s.roam_left <= 0)
+		{
+			begin_idle(s, true);
+			gx = s.x, gy = s.y;
+		}
+		else
+		{
+			const double sp = std::min(s.roam_speed, arrive_speed(s, d) + 0.2);
+			wx = dx / d * sp, wy = dy / d * sp;
+		}
+	}
+	else
+	{
+		// standing about: now and then a stroll, never while he walks about within her leash
+		s.look_around_left -= dt;
+		if (p.roam_radius > 0)
+		{
+			if (v > WALKING)
+				s.idle_left = std::max(s.idle_left, 1.5);
+			s.idle_left -= dt;
+			if (s.idle_left <= 0)
+			{
+				if (pick_roam(s, p))
+					s.mode = Mode::Roam;
+				else
+					s.idle_left = range(s, 1, 2.5);
+			}
+		}
+	}
+	s.goal_x = gx, s.goal_y = gy;
+	// inside his personal space she never heads toward him, whatever she is doing: round him, not through him
+	if (!p.her_blocked && flat < p.keep && flat > 1e-3)
+	{
+		const double closer = wx * ux + wy * uy;
+		if (closer > 0)
+			wx -= ux * closer, wy -= uy * closer;
+	}
+
+	// the straight way is blocked (a fence, a car): she heads for the game's way point instead, as fast as she wanted
+	// to go, never past it (no way found: the point is where she stands, and she waits)
+	double reach = 1e9;
+	if (p.has_way && (wx != 0 || wy != 0))
+	{
+		const double dx = p.way_x - s.x, dy = p.way_y - s.y, d = std::hypot(dx, dy);
+		const double w = std::hypot(wx, wy);
+		if (d > 1e-3)
+			wx = dx / d * w, wy = dy / d * w, reach = d;
+		else
+		{
+			// no way: she stops where she stands and waits, at once - no coasting on into what blocks her
+			wx = wy = 0, reach = 0;
+			s.speed = 0, s.acc = 0;
+		}
+	}
+
+	// her gait carries her toward the velocity she wants
+	gait(s, wx, wy, dt);
+	double mx = std::cos(s.heading) * s.speed * dt, my = std::sin(s.heading) * s.speed * dt;
+	const double md = std::hypot(mx, my);
+	if (md > reach)
+		mx *= reach / md, my *= reach / md;
+	// inside his personal space no step of hers takes her nearer him (her gait may still be turning away): what is
+	// left is her speed
+	if (!p.her_blocked && flat < p.keep && flat > 1e-3)
+	{
+		const double closer = mx * ux + my * uy;
+		if (closer > 0)
+		{
+			mx -= ux * closer, my -= uy * closer;
+			s.speed = std::hypot(mx, my) / dt, s.acc = std::min(s.acc, 0.0);
+		}
+	}
+	s.x += mx, s.y += my;
+	s.z += (gz - s.z) * std::min(1.0, dt * 8);
+	// her speed is her gait's (a way point reached mid-frame shortens the step, not her stride)
+	s.vx = mx / dt, s.vy = my / dt;
+
+	// facing: where she goes; standing, she turns to him - from a little way off once he is well to her side, close by
+	// (he came up to her) to his face almost at once - and then all the way round, toward his smoothed position (turning
+	// only past 35° and stopping AT 35° made her twitch left and right, PEAK 2026-12-02). After a stroll she looks around
+	// a moment first, unless he is near.
+	const double lx = s.look_x - s.x, ly = s.look_y - s.y;
+	const bool moving = s.speed > 0.3;
+	// setting off: she turns the way she will go (her gait's heading) before she walks
+	const bool setting_off = !moving && std::hypot(wx, wy) > SET_OFF;
+	const double fx = moving ? s.vx : setting_off ? std::cos(s.heading) : lx;
+	const double fy = moving ? s.vy : setting_off ? std::sin(s.heading) : ly;
+	const bool near_him = flat < std::max(2.5, p.keep * 1.5);
+	if (near_him)
+		s.look_around_left = 0;
+	if (moving || setting_off)
+		s.turning = false;
+	else if (std::hypot(lx, ly) < 0.35)
+		s.turning = false; // he stands in her: no bearing to keep
+	else
+	{
+		const double off = std::fabs(wrap180(std::atan2(fy, fx) * 180.0 / PI - s.yaw));
+		if (!s.turning && off > (near_him ? 12 : 35) && s.look_around_left <= 0)
+			s.turning = true;
+		else if (s.turning && off < 3)
+			s.turning = false;
+	}
+	if (std::hypot(fx, fy) > 1e-2 && (moving || setting_off || s.turning))
+		s.yaw = turn(s.yaw, std::atan2(fy, fx) * 180.0 / PI, (near_him ? 200.0 : 270.0) * dt);
+}
+} // namespace astra::follow

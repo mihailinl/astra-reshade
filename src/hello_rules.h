@@ -38,13 +38,21 @@ namespace hello_rules
 		return { std::clamp(int(bw * scale + 0.5), kMinSide, kMaxW), std::clamp(int(bh * scale + 0.5), kMinSide, kMaxH) };
 	}
 
+	/// The bones every hello asks the pose of (`bones`, flag 256 in the ring), by their place in this list: her feet, for
+	/// a provider that finds the ground under each (astra_provider_feet). An engine before `bones` ignores the field.
+	enum Bone : uint16_t
+	{
+		kLeftFoot = 0,
+		kRightFoot = 1,
+	};
+
 	/// The hello (BRIDGE.md, game -> engine). `want` (when known): the largest picture this connection will ask for, so
 	/// the engine makes its ring that size; `token` only when one is set (already cleaned: config_rules::clean_token).
 	inline std::string hello(const std::string &game, const std::string &foundation, const std::string &integration, const std::string &token,
 		Size want)
 	{
 		std::string s = "{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/" + game + "\",\"game\":\"" + game + "\",\"foundation\":\"" + foundation +
-			"\",\"integration\":\"" + integration + "\",\"crop\":true";
+			"\",\"integration\":\"" + integration + "\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\"]";
 		if (want.known())
 			s += ",\"want\":[" + std::to_string(want.w) + "," + std::to_string(want.h) + "]";
 		if (!token.empty())
@@ -57,6 +65,7 @@ namespace hello_rules
 	{
 		Size ring;               // maxW x maxH: the ring it made (unknown: an engine that did not say)
 		bool takes_want = false; // its caps lists `want`: an engine that ignores it would answer every hello the same
+		int bones_rev = 0;       // the revision the ring's bone sections carry for this hello's list (0: none streamed)
 	};
 
 	inline Reply read_reply(const std::string &m)
@@ -70,6 +79,7 @@ namespace hello_rules
 		};
 		Reply r;
 		r.ring = { number("\"maxW\":"), number("\"maxH\":") };
+		r.bones_rev = number("\"bones_rev\":");
 		const size_t caps = m.find("\"caps\":[");
 		if (caps != std::string::npos)
 		{

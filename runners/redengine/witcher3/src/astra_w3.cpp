@@ -1,0 +1,746 @@
+// astra_w3.cpp - AstraW3.addon64, the provider of the astra-reshade add-on for The Witcher 3 (REDengine 3, 5.x).
+//
+// The game has no native mod framework we can ship with, so the data comes from a script mod (mod/modAstra: astra.ws)
+// that every frame writes the camera and the player into an array of 96 floats starting with a marker. This module
+// is a ReShade add-on only so that ReShade loads it (it registers and uses nothing of ReShade's): a background
+// thread finds the array once (VirtualQuery over the game's committed private memory), and astra.addon64 calls us at
+// the start of every Present (astra_provider_on_present), where we read the newest frame of it, walk Astra beside
+// the player (common/follow.hpp) and hand her and the camera to the add-on. We write where she stands and where her
+// feet are back into the array, and the script answers with the ground's height there (common/feet_ground.hpp).
+//
+// REDengine 3's world is right-handed, Z up, metres (as REDengine 4's): glTF is (x, z, -y).
+// The FOV is not assumed: the script projects a known point with the game's own camera and we take the vertical
+// field of view from it ([25..27]); GetFov() is the fallback, taken as horizontal.
+
+#include "../../common/astra_addon.hpp"
+#include "../../common/feet_ground.hpp"
+#include "../../common/follow.hpp"
+#include "../../common/sun.hpp"
+
+#include <windows.h>
+#include <psapi.h>
+#include <share.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+void on_present(void *);
+
+namespace
+{
+constexpr int kLen = 96;
+// The marker's last value names the array's layout: a script from before her feet ([64..85]) wrote 64 floats ending
+// with -2718.75 - read as 96 its frame number never matched, so she never came and nothing said why; it is told apart.
+constexpr float kMarker[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.5f };
+constexpr float kMarker64[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.75f };
+enum Slot
+{
+	kSeq = 4,
+	kCamPos = 5,
+	kCamFwd = 8,
+	kCamUp = 11,
+	kFov = 14,
+	kPos = 15,
+	kFwd = 18,
+	kVel = 21,
+	kFlags = 24,
+	kProbe = 25,
+	kHer = 28,
+	kGround = 31,
+	kCamComp = 33, // the camera component: nearPlane (enum), custom near, fov
+	kSpot = 36,    // her nominal spot (written by us)
+	kSpotAnswer = 38, // the spot the answer is about, free?, the nearest free spot, found?
+	kGoal = 44,       // her goal, 1 if she is on her way there (written by us)
+	kWayAnswer = 47,  // the goal the answer is about, 0 straight / 1 around / 2 no way, the next point of the way around
+	kClock = 52,      // the game's clock (hours), how clear the sky is
+	kSunDir = 54,     // toward the sun or the moon, 1 if it is (written by us)
+	kInSun = 58,      // 1 if nothing stands between her chest and it, 1 if answered
+	kNavZ = 60,       // the navmesh's height where she stands, 1 if found (the log: her ground is the static world's)
+	kFeet = 64,       // her feet (written by us): left x, y, z, 1 if known; right the same
+	kFeetAnswer = 72, // per foot: the x, y it is about, the ground's height, its up (x, y, z), 1 if found
+	kSeqEnd = 95,
+};
+enum Flag
+{
+	kPaused = 1,
+	kLoading = 2,
+	kScene = 4,
+	kFreeCam = 8,
+	kHorse = 16,
+	kBoat = 32,
+	kSwim = 64,    // swimming or diving: she has no swim, and on the lake bed she would only be a shape under the water
+	kIndoors = 128,
+};
+
+HMODULE g_self = nullptr;
+std::wstring g_dir;
+astra::Addon g_addon;
+std::atomic<float *> g_block{ nullptr };
+std::atomic<bool> g_stop{ false }, g_want_scan{ true };
+std::thread g_thread;
+bool g_registered_present = false;
+std::atomic<bool> g_rebound{ false }; // a (new) add-on instance: tell it whether she is shown
+
+// ---- log (AstraW3.log beside the module) ----
+void logf(const char *fmt, ...)
+{
+	static FILE *f = nullptr;
+	static bool tried = false;
+	if (!tried)
+	{
+		tried = true;
+		f = _wfsopen((g_dir + L"AstraW3.log").c_str(), L"w", _SH_DENYWR);
+		// a game restarted at once: the old process may still hold the log while it exits, and this one then logged
+		// nothing for its whole run (2026-12-07 12:49) - so a log of its own instead
+		if (!f)
+			f = _wfsopen((g_dir + L"AstraW3." + std::to_wstring(GetCurrentProcessId()) + L".log").c_str(), L"w", _SH_DENYWR);
+	}
+	if (!f)
+		return;
+	SYSTEMTIME t;
+	GetLocalTime(&t);
+	fprintf(f, "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+	va_list a;
+	va_start(a, fmt);
+	vfprintf(f, fmt, a);
+	va_end(a);
+	fputc('\n', f);
+	fflush(f);
+}
+
+// ---- settings (AstraW3.ini beside the module, read every 2 s) ----
+struct Settings
+{
+	float near_m = 0.2f;  // TO MEASURE in this game (see the Cyberpunk provider's PlaceAhead test)
+	float far_m = 0.0f;
+	int fov_mode = 0;     // 0: from the projection probe (vertical), 1: GetFov as horizontal, 2: GetFov as vertical
+	float fov_scale = 1.0f;
+	int follow = 1;
+	float scale = 1.0f;
+	int ground = 1;
+	int foot_ground = 1;   // the ground under each of her feet for her legs (0: she stands on one floor)
+	float foot_lift = 0;   // debug: the ground sent under her LEFT foot raised this far (a step where there is none)
+	int hide_on_horse = 1;
+	// her spot beside Geralt: W3's camera hangs ~2.5 m behind him, so the follow brain's default (1.4 m behind) put her
+	// almost at the lens, filling the bottom of the screen (shots w3-016/017, 2026-12-06)
+	float back = 0.2f, side = 1.1f; // where she appears beside Geralt (the camera hangs ~2.5 m behind him)
+	float keep = 1.6f, follow_start = 3.5f, roam_radius = 5.0f, max_speed = 7.0f; // the follow brain's numbers
+	int free_spot = 1; // her spot moved off fences and walls by the game's navmesh
+	int paths = 1;     // her way around a fence (Geralt's trail, a corner) instead of through it
+	// the sun from the game's clock (common/sun.hpp): between marks measured from Geralt's own shadow, or - with
+	// `[sun] Marks=off` - the astronomical path of Latitude/Declination/Yaw/Noon
+	int sun = 1;       // 0: no sun is sent (her light from the picture, no shadow)
+	astra::sun::Path sun_path{ 50, 15, 0, 12 };
+	std::vector<astra::sun::Mark> sun_marks;
+	int moon_shadow = 1; // a moonlit night casts her shadow too
+	float sun_hour = -1; // debug: >= 0 is the clock the sun is computed for, whatever the game's says
+	float place_ahead = 0; // debug: > 0 puts her this far ahead of the camera, once per value
+	ULONGLONG read_at = 0;
+} g_set;
+
+float ini_float(const wchar_t *sec, const wchar_t *key, float def, const std::wstring &path)
+{
+	wchar_t buf[64];
+	GetPrivateProfileStringW(sec, key, L"", buf, 64, path.c_str());
+	if (!buf[0])
+		return def;
+	return static_cast<float>(_wtof(buf));
+}
+
+void read_settings()
+{
+	const ULONGLONG now = GetTickCount64();
+	if (now < g_set.read_at)
+		return;
+	g_set.read_at = now + 2000;
+	const std::wstring p = g_dir + L"AstraW3.ini";
+	g_set.near_m = ini_float(L"camera", L"Near", 0.2f, p);
+	g_set.far_m = ini_float(L"camera", L"Far", 0.0f, p);
+	g_set.fov_mode = static_cast<int>(ini_float(L"camera", L"FovMode", 0, p));
+	g_set.fov_scale = ini_float(L"camera", L"FovScale", 1.0f, p);
+	g_set.follow = static_cast<int>(ini_float(L"her", L"Follow", 1, p));
+	g_set.scale = ini_float(L"her", L"Scale", 1.0f, p);
+	g_set.ground = static_cast<int>(ini_float(L"her", L"Ground", 1, p));
+	g_set.foot_ground = static_cast<int>(ini_float(L"her", L"FootGround", 1, p));
+	g_set.foot_lift = ini_float(L"debug", L"FootLift", 0, p);
+	g_set.hide_on_horse = static_cast<int>(ini_float(L"her", L"HideOnHorse", 1, p));
+	g_set.back = ini_float(L"her", L"Back", 0.2f, p);
+	g_set.side = ini_float(L"her", L"Side", 1.1f, p);
+	g_set.keep = ini_float(L"her", L"KeepDistance", 1.6f, p);
+	g_set.follow_start = ini_float(L"her", L"FollowStart", 3.5f, p);
+	g_set.roam_radius = ini_float(L"her", L"RoamRadius", 5.0f, p);
+	g_set.max_speed = ini_float(L"her", L"MaxSpeed", 7.0f, p);
+	g_set.free_spot = static_cast<int>(ini_float(L"her", L"FreeSpot", 1, p));
+	g_set.paths = static_cast<int>(ini_float(L"her", L"Paths", 1, p));
+	g_set.sun = static_cast<int>(ini_float(L"sun", L"Sun", 1, p));
+	g_set.sun_path.lat = ini_float(L"sun", L"Latitude", 50, p);
+	g_set.sun_path.decl = ini_float(L"sun", L"Declination", 15, p);
+	g_set.sun_path.yaw = ini_float(L"sun", L"Yaw", 0, p);
+	g_set.sun_path.noon = ini_float(L"sun", L"Noon", 12, p);
+	{
+		// Velen and Novigrad, measured 2026-12-07 from Geralt's shadow (shots\sun-fit, tools\sun_from_shadow.py):
+		// 12:05 -179/42, 15:03 -135/35, 18:07 -92/18, 19:41 -70/11 (azimuth from +y toward +x / degrees up); at 21:00
+		// the game has let the sun go (its shadows all but gone). The morning is the afternoon mirrored about noon (the
+		// azimuth at 9:05, ~136, agrees; its height could not be read through the haze); the night marks put the sun
+		// under the horizon, so the moon (its opposite) is up.
+		static const char *kVelen = "0:0:-35:0 3:50:-2:0 4.32:69.6:10.7:1 5.88:91.8:18:1 8.95:134.9:35:1 12:180:41.7:1 "
+									"15.05:-134.9:35:1 18.12:-91.8:18:1 19.68:-69.6:10.7:1 21:-50:-2:0";
+		wchar_t w[1024];
+		GetPrivateProfileStringW(L"sun", L"Marks", L"", w, 1024, p.c_str());
+		char a[1024];
+		size_t n = 0;
+		for (; w[n] && n + 1 < sizeof a; ++n)
+			a[n] = w[n] < 128 ? static_cast<char>(w[n]) : ' ';
+		a[n] = 0;
+		g_set.sun_marks = !a[0] ? astra::sun::parse_marks(kVelen)
+			: (_stricmp(a, "off") == 0 ? std::vector<astra::sun::Mark>{} : astra::sun::parse_marks(a));
+	}
+	g_set.moon_shadow = static_cast<int>(ini_float(L"sun", L"MoonShadow", 1, p));
+	g_set.sun_hour = ini_float(L"sun", L"Hour", -1, p);
+	g_set.place_ahead = ini_float(L"debug", L"PlaceAhead", 0, p);
+}
+
+// ---- finding the script's array ----
+// Every read and write of the game's memory goes through ReadProcessMemory / WriteProcessMemory on our own process:
+// a page freed under us makes them return FALSE, where a plain read would raise an access violation that the game's
+// own vectored crash handler sees BEFORE our __try (the first build crashed the game at its script loading so).
+bool safe_read(const void *src, void *dst, size_t n)
+{
+	SIZE_T got = 0;
+	return ReadProcessMemory(GetCurrentProcess(), src, dst, n, &got) && got == n;
+}
+// A write is the exception: WriteProcessMemory on our own process took ~2.7 ms a call there, and a VirtualQuery before a
+// plain write still ~1-3 ms (both wait on the process's address-space lock, which the game's streaming takes all the
+// time); the five writes of a frame held every Present for 12-14 ms - the game ran at 38 fps with her out where it made
+// 144 without her (2026-12-07). So the frame writes plainly into the array whose marker it read through
+// ReadProcessMemory a moment before (read_block), and only while the array is live (the script ticking, no load or
+// scene: `hidden`): a page freed between that read and the write is a race of microseconds.
+bool safe_write(void *dst, const void *src, size_t n)
+{
+	std::memcpy(dst, src, n);
+	return true;
+}
+
+/// Does b still start with the marker (kMarker, or `marker`)? Compared through a copy that is XORed away at once (no
+/// marker left behind in our memory for the next scan to find).
+bool has_marker(const float *b, const float (&marker)[4] = kMarker)
+{
+	uint32_t w[4];
+	if (!safe_read(b, w, sizeof w))
+		return false;
+	uint32_t m[4];
+	std::memcpy(m, marker, sizeof m);
+	uint32_t diff = 0;
+	for (int i = 0; i < 4; i++)
+		w[i] ^= m[i], diff |= w[i], m[i] = 0;
+	return diff == 0;
+}
+
+/// The block's payload ([4..95]) into out (out[0..3] = 0), if b still starts with the marker.
+bool read_block(const float *b, float out[kLen])
+{
+	if (!has_marker(b) || !safe_read(b + 4, out + 4, sizeof(float) * (kLen - 4)))
+		return false;
+	out[0] = out[1] = out[2] = out[3] = 0;
+	return true;
+}
+
+bool write_her(float *b, float x, float y, float z)
+{
+	const float v[3] = { x, y, z };
+	return safe_write(b + kHer, v, sizeof v);
+}
+
+std::vector<float *> scan()
+{
+	constexpr size_t kChunk = size_t(1) << 20;
+	static std::vector<uint32_t> chunk(kChunk / 4);
+	uint32_t m0;
+	std::memcpy(&m0, &kMarker[0], 4);
+	std::vector<float *> hits;
+	size_t older = 0; // arrays of a script from before her feet (kMarker64)
+	SYSTEM_INFO si;
+	GetSystemInfo(&si);
+	auto *a = static_cast<uint8_t *>(si.lpMinimumApplicationAddress);
+	MEMORY_BASIC_INFORMATION mbi;
+	size_t bytes = 0;
+	ULONG_PTR stack_lo = 0, stack_hi = 0;
+	GetCurrentThreadStackLimits(&stack_lo, &stack_hi);
+	const auto mine = [&](const void *at) {
+		const auto u = reinterpret_cast<ULONG_PTR>(at);
+		const auto c = reinterpret_cast<ULONG_PTR>(chunk.data());
+		return (u >= stack_lo && u < stack_hi) || (u >= c && u < c + kChunk);
+	};
+	while (a < si.lpMaximumApplicationAddress && VirtualQuery(a, &mbi, sizeof mbi) == sizeof mbi && !g_stop)
+	{
+		// plain read-write heap only: no guard, no write-combined or uncached (GPU upload) memory, no images
+		if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && mbi.Protect == PAGE_READWRITE)
+		{
+			auto *base = static_cast<uint8_t *>(mbi.BaseAddress);
+			for (size_t off = 0; off < mbi.RegionSize; off += kChunk - kLen * 4)
+			{
+				const size_t n = std::min(kChunk, mbi.RegionSize - off);
+				if (!safe_read(base + off, chunk.data(), n))
+					continue;
+				const size_t words = n / 4;
+				for (size_t i = 0; i + 4 <= words; i++)
+				{
+					if (chunk[i] != m0)
+						continue;
+					auto *at = reinterpret_cast<float *>(base + off + i * 4);
+					if (mine(at))
+						continue;
+					if (has_marker(at) && (hits.empty() || hits.back() != at))
+						hits.push_back(at);
+					else if (has_marker(at, kMarker64))
+						older++;
+				}
+				if (n < kChunk)
+					break;
+			}
+			bytes += mbi.RegionSize;
+		}
+		a = static_cast<uint8_t *>(mbi.BaseAddress) + mbi.RegionSize;
+	}
+	std::memset(chunk.data(), 0, kChunk);
+	logf("scan: %zu MiB of private memory, %zu marker(s)", bytes >> 20, hits.size());
+	if (older)
+		logf("scan: %zu array(s) of an older modAstra script (64 floats): install mods\\modAstra from the same release "
+			 "as this AstraW3.addon64",
+			older);
+	return hits;
+}
+
+/// The candidate the script is writing now: its frame number moves (and first == last).
+float *pick_live(const std::vector<float *> &hits)
+{
+	if (hits.empty())
+		return nullptr;
+	std::vector<float> seq0(hits.size(), -1.0f);
+	float tmp[kLen];
+	for (size_t i = 0; i < hits.size(); i++)
+		if (read_block(hits[i], tmp))
+			seq0[i] = tmp[kSeq];
+	for (int tries = 0; tries < 10 && !g_stop; tries++)
+	{
+		Sleep(50);
+		for (size_t i = 0; i < hits.size(); i++)
+			if (seq0[i] >= 0 && read_block(hits[i], tmp) && tmp[kSeq] != seq0[i] && tmp[kSeq] == tmp[kSeqEnd])
+				return hits[i];
+	}
+	return nullptr;
+}
+
+void scanner()
+{
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+	ULONGLONG next = 0;
+	while (!g_stop)
+	{
+		const ULONGLONG now = GetTickCount64();
+		if (g_want_scan && now >= next)
+		{
+			next = now + 5000;
+			const auto hits = scan();
+			if (float *live = pick_live(hits))
+			{
+				g_block = live;
+				g_want_scan = false;
+				logf("found the script's array at %p", live);
+			}
+		}
+		if (g_registered_present && GetModuleHandleW(L"astra.addon64") != g_addon.mod)
+		{
+			g_registered_present = false;
+			g_addon = astra::Addon{};
+			logf("astra.addon64 went away or was loaded again: binding again");
+		}
+		if (!g_registered_present && g_addon.bind())
+		{
+			if (!g_addon.on_present)
+			{
+				logf("astra.addon64 has no astra_provider_on_present (provider API < 2): nothing to do");
+				return;
+			}
+			if (g_addon.identity)
+				g_addon.identity("astra.witcher3", "The Witcher 3: Wild Hunt");
+			if (g_addon.engine)
+				g_addon.engine("redengine3");
+			if (g_addon.anchor)
+				g_addon.anchor("feet");
+			g_addon.on_present(&on_present, nullptr);
+			g_registered_present = true;
+			g_rebound = true;
+			logf("add-on bound (provider API %d), called at every Present", g_addon.version ? g_addon.version() : 0);
+		}
+		Sleep(100);
+	}
+}
+
+// ---- the frame (the present thread) ----
+astra::follow::Her g_her;
+astra::follow::PuffsSeen g_puffs; // her teleport's puffs the engine was told of
+astra::follow::Motion g_motion;
+float g_last[kLen];
+bool g_have_last = false;
+float g_last_seq = -1;
+ULONGLONG g_seq_moved_at = 0;
+bool g_shown = false;
+unsigned long long g_frame = 0;
+double g_ground = NAN;
+double g_prev_t = 0;
+
+void show(bool on)
+{
+	if (g_rebound.exchange(false))
+		g_shown = !on;
+	if (on == g_shown)
+		return;
+	g_shown = on;
+	if (g_addon.visible)
+		g_addon.visible(on ? 1 : 0);
+	logf("visible %d", on ? 1 : 0);
+}
+
+void to_gl(double x, double y, double z, double out[3])
+{
+	out[0] = x, out[1] = z, out[2] = -y;
+}
+void to_gl(double x, double y, double z, float out[3])
+{
+	out[0] = static_cast<float>(x), out[1] = static_cast<float>(z), out[2] = static_cast<float>(-y);
+}
+
+// The ground under her feet for her legs (provider API 6, common/feet_ground.hpp). The script finds it: every 3rd tick
+// it reads her feet we wrote ([64..71]) and answers with the static world's ground under each ([72..85]) - about the
+// point it read, a tick or a few late, so an answer is taken for a foot still within kFootAnswerM of that point (a
+// standing foot keeps still). Off ([her] FootGround=0, or an add-on before API 6, which has neither call), her feet in
+// the array are zero and the script traces nothing: she stands on one floor at her placement, as before.
+constexpr double kFootAnswerM = 0.25;
+void send_feet_ground(float *b, const float s[kLen], ULONGLONG now_ms)
+{
+	const bool on = g_set.ground && g_set.foot_ground && g_her.placed && g_addon.feet && g_addon.ground;
+	double gl[2][3] = {};
+	const int known = on ? g_addon.feet(gl[0], gl[1]) : 0;
+	float w[8] = {};
+	for (int k = 0; k < 2; ++k)
+		if (known & (1 << k))
+		{
+			const astra::feet::Game f = astra::feet::from_gl(gl[k]);
+			w[4 * k] = static_cast<float>(f.x), w[4 * k + 1] = static_cast<float>(f.y);
+			w[4 * k + 2] = static_cast<float>(f.z), w[4 * k + 3] = 1.0f;
+		}
+	safe_write(b + kFeet, w, sizeof w);
+	if (!on)
+		return;
+	static astra::feet::Pace pace;
+	astra::feet::hand_off(
+		pace, now_ms, { g_her.x, g_her.y, g_her.z }, g_set.foot_lift,
+		[&](double l[3], double r[3]) {
+			std::copy(gl[0], gl[0] + 3, l), std::copy(gl[1], gl[1] + 3, r);
+			return known;
+		},
+		[&](int k, const astra::feet::Game &f, astra::feet::Ground &g) {
+			const float *a = s + kFeetAnswer + 7 * k;
+			if (a[6] < 0.5f || std::hypot(a[0] - f.x, a[1] - f.y) > kFootAnswerM)
+				return false;
+			g.at = { a[0], a[1], a[2] };
+			g.up = { a[3], a[4], a[5] };
+			return true;
+		},
+		g_addon.ground, [](const char *fmt, auto... a) { logf(fmt, a...); });
+}
+
+void frame()
+{
+	read_settings();
+	float *b = g_block;
+	const ULONGLONG now_ms = GetTickCount64();
+	if (!b)
+		return show(false);
+	float s[kLen];
+	if (!read_block(b, s))
+	{
+		g_block = nullptr;
+		g_want_scan = true;
+		logf("the array is gone (a load?): looking again");
+		return show(false);
+	}
+	if (s[kSeq] != s[kSeqEnd]) // torn: the script is writing it right now - the last whole one
+	{
+		if (!g_have_last)
+			return;
+		std::memcpy(s, g_last, sizeof s);
+	}
+	else
+		std::memcpy(g_last, s, sizeof s), g_have_last = true;
+	if (s[kSeq] != g_last_seq)
+		g_last_seq = s[kSeq], g_seq_moved_at = now_ms;
+	const bool stalled = now_ms - g_seq_moved_at > 400;
+	if (stalled && now_ms - g_seq_moved_at > 5000)
+		g_want_scan = true; // a stale copy left by a load, or a long pause: look whether a live one is elsewhere
+	const int flags = static_cast<int>(s[kFlags]);
+	const bool hidden = stalled || (flags & (kPaused | kLoading | kScene | kFreeCam | kBoat | kSwim)) ||
+		((flags & kHorse) && g_set.hide_on_horse);
+
+	{
+		static ULONGLONG said = 0;
+		if (now_ms >= said)
+		{
+			said = now_ms + 2000;
+			logf("cam (%.2f %.2f %.2f) fwd (%.2f %.2f %.2f) fov %.2f probe %.3f %.3f %g | player (%.2f %.2f %.2f) | flags %d "
+				 "seq %g%s | her (%.2f %.2f %.2f) ground %.2f (navmesh %.2f) | camera component: nearPlane %g, custom near %.3f, fov %.1f | her spot %s",
+				s[kCamPos], s[kCamPos + 1], s[kCamPos + 2], s[kCamFwd], s[kCamFwd + 1], s[kCamFwd + 2], s[kFov], s[kProbe],
+				s[kProbe + 1], s[kProbe + 2], s[kPos], s[kPos + 1], s[kPos + 2], flags, s[kSeq], stalled ? " (stalled)" : "",
+				g_her.x, g_her.y, g_her.z, g_ground, s[kNavZ + 1] > 0.5f ? s[kNavZ] : NAN, s[kCamComp], s[kCamComp + 1], s[kCamComp + 2],
+				s[kSpotAnswer + 2] > 0.5f ? "free" : s[kSpotAnswer + 5] > 0.5f ? "blocked, moved to a free one" : "blocked, none free near");
+		}
+	}
+	if (hidden)
+		return show(false);
+	show(true);
+
+	LARGE_INTEGER qf, qc;
+	QueryPerformanceFrequency(&qf);
+	QueryPerformanceCounter(&qc);
+	const double t = double(qc.QuadPart) / double(qf.QuadPart);
+	const double dt = g_prev_t > 0 ? std::min(t - g_prev_t, 0.1) : 1.0 / 60;
+	g_prev_t = t;
+
+	astra::follow::Player p;
+	p.x = s[kPos], p.y = s[kPos + 1], p.z = s[kPos + 2];
+	p.yaw = std::atan2(s[kFwd + 1], s[kFwd]) * 180.0 / astra::follow::PI;
+	p.camera_dist = std::hypot(s[kCamPos] - p.x, s[kCamPos + 1] - p.y);
+	p.back = g_set.back, p.side = g_set.side;
+	p.keep = g_set.keep, p.follow_start = g_set.follow_start, p.roam_radius = g_set.roam_radius, p.max_speed = g_set.max_speed;
+	g_motion.sample(p.x, p.y, t);
+
+	// the ground under her: the script's navmesh answer for the spot we wrote last frame
+	if (g_set.ground && g_her.placed && s[kGround + 1] > 0.5f && std::hypot(s[kHer] - g_her.x, s[kHer + 1] - g_her.y) < 0.5)
+		g_ground = s[kGround];
+	else if (!g_her.placed || !g_set.ground)
+		g_ground = NAN;
+
+	static float placed_ahead = 0;
+	if (g_set.place_ahead > 0 && g_set.place_ahead != placed_ahead && g_her.placed)
+	{
+		placed_ahead = g_set.place_ahead;
+		const double l = std::hypot(s[kCamFwd], s[kCamFwd + 1]);
+		if (l > 1e-3)
+		{
+			g_her.x = s[kCamPos] + s[kCamFwd] / l * g_set.place_ahead;
+			g_her.y = s[kCamPos + 1] + s[kCamFwd + 1] / l * g_set.place_ahead;
+			g_her.z = p.z;
+			g_her.yaw = std::atan2(-s[kCamFwd + 1], -s[kCamFwd]) * 180.0 / astra::follow::PI;
+			astra::follow::halt(g_her);
+			g_ground = NAN;
+			logf("placed ahead %.1f m: (%.2f %.2f)", g_set.place_ahead, g_her.x, g_her.y);
+		}
+	}
+	// her spot: the game's word on whether it is free (a fence, a wall), about the spot we wrote last frame
+	double nx, ny;
+	astra::follow::nominal_spot(g_her, p, nx, ny);
+	// (the script searches every 3rd frame: at a run he is ~0.5 m further on than the spot it answered about)
+	if (g_set.free_spot && s[kSpotAnswer + 2] < 0.5f && s[kSpotAnswer + 5] > 0.5f &&
+		std::hypot(s[kSpotAnswer] - nx, s[kSpotAnswer + 1] - ny) < 1.0)
+	{
+		p.has_free_spot = true;
+		p.free_x = s[kSpotAnswer + 3], p.free_y = s[kSpotAnswer + 4];
+	}
+	// her way: the script's answer about the goal we wrote (the straight way clear, a way around, none). None: she
+	// waits where she is - and after STUCK_TIME of it she is put at her spot, never walked through a fence
+	static double stuck_since = -1;
+	static int way_said = -1;
+	const bool on_way = std::hypot(g_her.goal_x - g_her.x, g_her.goal_y - g_her.y) > 0.3;
+	if (g_set.paths && g_her.placed && on_way &&
+		std::hypot(s[kWayAnswer] - g_her.goal_x, s[kWayAnswer + 1] - g_her.goal_y) < 1.0)
+	{
+		const int status = static_cast<int>(s[kWayAnswer + 2] + 0.5f);
+		if (status == 1)
+			p.has_way = true, p.way_x = s[kWayAnswer + 3], p.way_y = s[kWayAnswer + 4];
+		else if (status == 2)
+			p.has_way = true, p.way_x = g_her.x, p.way_y = g_her.y;
+		if (status == 2)
+		{
+			if (stuck_since < 0)
+				stuck_since = t;
+			else if (t - stuck_since > astra::follow::STUCK_TIME)
+			{
+				p.way_stuck = true;
+				stuck_since = -1;
+				logf("no way to her goal (%.2f %.2f) from (%.2f %.2f) for %.0f s: she is put at her spot", g_her.goal_x,
+					g_her.goal_y, g_her.x, g_her.y, astra::follow::STUCK_TIME);
+			}
+		}
+		else
+			stuck_since = -1;
+		if (status != way_said)
+		{
+			way_said = status;
+			logf(status == 0 ? "her way: straight" : status == 1 ? "her way: around, via (%.2f %.2f)" : "her way: none found",
+				s[kWayAnswer + 3], s[kWayAnswer + 4]);
+		}
+	}
+	else
+		stuck_since = -1;
+	if (g_set.follow || !g_her.placed)
+		astra::follow::step(g_her, p, g_motion, dt, g_ground);
+	// her teleport in a puff of smoke: her animation set throws it (astra-companion's teleport_* rows)
+	astra::follow::raise_puffs(g_her, g_puffs, [](const char *token) {
+		if (g_addon.cue)
+			g_addon.cue("trigger", token);
+		logf("her teleport: %s at (%.2f %.2f %.2f)", token, g_her.x, g_her.y, g_her.z);
+	});
+	{
+		const float v[2] = { static_cast<float>(nx), static_cast<float>(ny) };
+		safe_write(b + kSpot, v, sizeof v);
+		const bool going = g_set.paths && std::hypot(g_her.goal_x - g_her.x, g_her.goal_y - g_her.y) > 0.3;
+		const float w[3] = { static_cast<float>(g_her.goal_x), static_cast<float>(g_her.goal_y), going ? 1.0f : 0.0f };
+		safe_write(b + kGoal, w, sizeof w);
+	}
+	write_her(b, static_cast<float>(g_her.x), static_cast<float>(g_her.y), static_cast<float>(g_her.z));
+	send_feet_ground(b, s, now_ms);
+
+	// the sun: from the game's clock and its sky; her in its light by the script's ray from her chest toward it
+	if (g_set.sun && g_addon.light)
+	{
+		const double hour = g_set.sun_hour >= 0 ? g_set.sun_hour : s[kClock];
+		const bool indoors = (flags & kIndoors) != 0;
+		// the script's ray answers 0 or 1 every 3rd frame; at a low sun it skims the ground and the grass's edges, and
+		// a raw answer switched her shadow on and off between frames - so it is eased over a quarter of a second
+		static double in_sun_eased = -1.0;
+		const double ray = indoors ? 0.0 : s[kInSun + 1] > 0.5f ? s[kInSun] : -1.0;
+		if (ray < 0.0 || in_sun_eased < 0.0)
+			in_sun_eased = ray;
+		else
+			in_sun_eased += (ray - in_sun_eased) * std::min(1.0, dt / 0.25);
+		const double in_sun = in_sun_eased;
+		// the sky's clearness comes from the weather's NAME, a step; the game blends one weather into the next over a
+		// minute or so, and her shadow vanished in one frame where the game's faded (Nikita, 2026-12-07) - so it is eased
+		// over ~20 s
+		static double sky_eased = -1.0;
+		const double sky = std::clamp(static_cast<double>(s[kClock + 1]), 0.0, 1.0);
+		if (sky_eased < 0.0)
+			sky_eased = sky;
+		else
+			sky_eased += (sky - sky_eased) * std::min(1.0, dt / 20.0);
+		const astra::sun::Light l =
+			astra::sun::light_at(g_set.sun_path, g_set.sun_marks, hour, sky_eased, in_sun, g_set.moon_shadow != 0);
+		float toward[3];
+		to_gl(l.toward[0], l.toward[1], l.toward[2], toward);
+		g_addon.light(toward, l.color, l.intensity, l.visible);
+		const float d[4] = { static_cast<float>(l.toward[0]), static_cast<float>(l.toward[1]), static_cast<float>(l.toward[2]), 1.0f };
+		safe_write(b + kSunDir, d, sizeof d);
+		static ULONGLONG said = 0;
+		if (now_ms >= said)
+		{
+			said = now_ms + 2000;
+			logf("  %s at %.2f h: azimuth %.0f (from +y, toward +x), %.0f up | sky %.2f, in its light %.2f%s -> intensity %.2f, shadow %.2f",
+				l.moon ? "the moon" : "the sun", hour, std::atan2(l.toward[0], l.toward[1]) * 180.0 / astra::follow::PI,
+				std::asin(std::clamp(l.toward[2], -1.0, 1.0)) * 180.0 / astra::follow::PI, sky_eased, in_sun, indoors ? " (indoors)" : "",
+				l.intensity, l.visible);
+		}
+	}
+
+	// her placement first, then the camera (the API's order)
+	const double hy = g_her.yaw * astra::follow::PI / 180.0;
+	double feet[3];
+	float hf[3], up[3], vel[3];
+	to_gl(g_her.x, g_her.y, g_her.z, feet);
+	to_gl(std::cos(hy), std::sin(hy), 0, hf);
+	to_gl(0, 0, 1, up);
+	to_gl(g_her.vx, g_her.vy, 0, vel);
+	g_addon.avatar(feet, hf, up, vel, static_cast<float>(g_her.speed), 0, g_set.scale);
+
+	double eye[3];
+	float cf[3], cu[3];
+	to_gl(s[kCamPos], s[kCamPos + 1], s[kCamPos + 2], eye);
+	to_gl(s[kCamFwd], s[kCamFwd + 1], s[kCamFwd + 2], cf);
+	to_gl(s[kCamUp], s[kCamUp + 1], s[kCamUp + 2], cu);
+	float fov = s[kFov];
+	int horizontal = 1;
+	if (g_set.fov_mode == 0 && s[kProbe + 2] > 0.5f && std::fabs(s[kProbe + 1]) > 1e-4f)
+	{
+		// the probe point is 10 m ahead and 1 m up: its view y is 0.1 / tan(vfov / 2)
+		fov = static_cast<float>(2.0 * std::atan(0.1 / std::fabs(s[kProbe + 1])) * 180.0 / astra::follow::PI);
+		horizontal = 0;
+	}
+	else if (g_set.fov_mode == 2)
+		horizontal = 0;
+	fov *= g_set.fov_scale;
+	g_frame++;
+	if (g_addon.camera2)
+		g_addon.camera2(g_frame, eye, cf, cu, fov, horizontal, 0.0f, g_set.near_m, g_set.far_m);
+	else
+		g_addon.camera(g_frame, eye, cf, cu, fov, horizontal, 0.0f, g_set.near_m);
+}
+
+std::wstring module_dir(HMODULE m)
+{
+	wchar_t path[MAX_PATH];
+	const DWORD n = GetModuleFileNameW(m, path, MAX_PATH);
+	std::wstring s(path, n);
+	const size_t slash = s.find_last_of(L"\\/");
+	return slash == std::wstring::npos ? L"" : s.substr(0, slash + 1);
+}
+
+// ---- ReShade: register as an add-on so that ReShade keeps us loaded (nothing of its API is used) ----
+HMODULE reshade_module()
+{
+	HMODULE mods[1024];
+	DWORD need = 0;
+	if (!K32EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &need))
+		return nullptr;
+	for (DWORD i = 0; i < need / sizeof(HMODULE) && i < 1024; i++)
+		if (GetProcAddress(mods[i], "ReShadeRegisterAddon") && GetProcAddress(mods[i], "ReShadeUnregisterAddon"))
+			return mods[i];
+	return nullptr;
+}
+constexpr uint32_t kReShadeApi = 20; // ReShade 6.8's RESHADE_API_VERSION
+} // namespace
+
+void on_present(void *)
+{
+	__try
+	{
+		frame();
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER)
+	{
+		static int said = 0;
+		if (said++ < 5)
+			logf("a fault in the frame: contained");
+	}
+}
+
+extern "C" __declspec(dllexport) const char *NAME = "Astra for The Witcher 3";
+extern "C" __declspec(dllexport) const char *DESCRIPTION =
+	"Hands the game's camera and Geralt to the Astra add-on (astra.addon64); needs the modAstra script mod.";
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+	{
+		g_self = module;
+		g_dir = module_dir(module);
+		HMODULE rs = reshade_module();
+		auto reg = rs ? reinterpret_cast<bool (*)(void *, uint32_t)>(GetProcAddress(rs, "ReShadeRegisterAddon")) : nullptr;
+		if (!reg || !reg(module, kReShadeApi))
+			return FALSE;
+		// never unloaded before the process ends: the scanner thread and the add-on's present callback run our code
+		HMODULE pinned = nullptr;
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+			reinterpret_cast<LPCWSTR>(&DllMain), &pinned);
+		g_thread = std::thread(scanner);
+	}
+	else if (reason == DLL_PROCESS_DETACH)
+		g_stop = true; // pinned: only the process's end comes here - call nobody (the add-on may be gone)
+	return TRUE;
+}

@@ -17,7 +17,10 @@
 #   8. UE4SS's per-game data (zCustomGameConfigs) staged with a full UE4SS-settings.ini per game folder
 #      (tests/game_configs_test.py; on the real upstream data too once tools/package-unreal.sh has run);
 #   9. the release packer (tools/gi-pack.py) refuses a game file without a digest: Astra's launcher checks every file
-#      it placed beside the game's exe against its digest at each Play.
+#      it placed beside the game's exe against its digest at each Play;
+#  10. the REDengine providers' sun (runners/redengine/common/sun.hpp): The Witcher 3's marks measured from Geralt's
+#      shadow, Cyberpunk's astronomical path; the world's rate (common/world_rate.hpp), V's health as raw facts
+#      (common/health_rules.hpp) and the ground under her feet (common/feet_ground.hpp) - native C++.
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 OUT="$HERE/build/tests"
@@ -37,6 +40,14 @@ $CXX -std=c++20 -O1 -Wall -Wextra -pthread -I"$HERE/src" -DASTRA_FX="\"$HERE/sha
 # the game folder's dwmapi.dll: its decisions natively, then the DLL itself under Wine (tools/proxytest.sh)
 $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/loader_tests.cpp" -o "$OUT/loader_tests"
 "$OUT/loader_tests"
+$CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/sun_tests.cpp" -o "$OUT/sun_tests"
+"$OUT/sun_tests"
+$CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/world_rate_tests.cpp" -o "$OUT/world_rate_tests"
+"$OUT/world_rate_tests"
+$CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/health_rules_tests.cpp" -o "$OUT/health_rules_tests"
+"$OUT/health_rules_tests"
+$CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/feet_ground_tests.cpp" -o "$OUT/feet_ground_tests"
+"$OUT/feet_ground_tests"
 "$HERE/tools/fxcheck.sh"
 # ...and with every game hook defined (tests/hooks/AstraGame.fxh in place of the foundation's empty one)
 mkdir -p "$OUT/hooks"

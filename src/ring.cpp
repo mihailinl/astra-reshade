@@ -125,6 +125,39 @@ namespace ring
 				}
 			}
 		}
+		// the pose of the bones the hello named, from where +124 says (an empty picture carries them too)
+		const uint32_t bones_at = rd<uint32_t>(d + 124);
+		if ((f.flags & kFlagBones) && bones_at != 0 && size_t(bones_at) + kBoneHeader <= size_t(h.stride))
+		{
+			const uint8_t *p = base + bones_at;
+			uint8_t bh[kBoneHeader];
+			if (!copy(bh, p, sizeof(bh)))
+				return Result::fault;
+			const uint32_t n = rd<uint32_t>(bh + 4);
+			if (rd<uint32_t>(bh) == kBoneMagic && n <= uint32_t(kMaxBones) && size_t(bones_at) + kBoneHeader + n * kBoneEntry <= size_t(h.stride))
+			{
+				uint8_t be[kMaxBones * kBoneEntry];
+				if (n > 0 && !copy(be, p + kBoneHeader, n * kBoneEntry))
+					return Result::fault;
+				Bones &b = f.bones;
+				b.n = n;
+				b.rev = rd<uint32_t>(bh + 8);
+				for (int i = 0; i < 3; ++i)
+					b.origin[i] = rd<double>(bh + 16 + 8 * i);
+				for (uint32_t k = 0; k < n; ++k)
+				{
+					const uint8_t *e = be + k * kBoneEntry;
+					Bones::Bone &o = b.bone[k];
+					o.index = rd<uint16_t>(e);
+					o.valid = (rd<uint16_t>(e + 2) & 1) != 0;
+					for (int i = 0; i < 3; ++i)
+						o.pos[i] = rd<float>(e + 4 + 4 * i);
+					for (int i = 0; i < 4; ++i)
+						o.rot[i] = rd<float>(e + 16 + 4 * i);
+				}
+				b.valid = true;
+			}
+		}
 		std::atomic_thread_fence(std::memory_order_acquire);
 		if (volatile_i64(desc) != seq)
 			return Result::busy; // rewritten while we copied: the next one

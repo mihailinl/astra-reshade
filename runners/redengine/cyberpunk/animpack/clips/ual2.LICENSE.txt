@@ -1,0 +1,9 @@
+clips/ual2.glb — Astra in the photo mode: `Idle_FoldArms_Loop` (she stands with her arms folded), as it is.
+
+Cut from Quaternius' "Universal Animation Library 2 [Standard]" (UAL2_Standard.glb, the in-place version) by
+astra-companion tools/anims/extract_glb_clips.py (2026-12-08): the one animation and the skeleton it drives, no
+mesh. No other source.
+
+Source licence: CC0 1.0 Universal (CC0 1.0) Public Domain Dedication
+https://creativecommons.org/publicdomain/zero/1.0/
+Models/animations by @Quaternius — https://quaternius.com

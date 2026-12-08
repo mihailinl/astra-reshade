@@ -2,16 +2,21 @@
 // camera math and the frame-ring reader (crop included). Run: tests/run.sh (any Linux/macOS clang++ or g++).
 #include "camera_pace.h"
 #include "config_rules.h"
+#include "cue_rules.h"
+#include "feet_rules.h"
 #include "frame_meta.h"
+#include "upscaler_rules.h"
 #include "hello_rules.h"
 #include "lines.h"
 #include "outbox.h"
 #include "passfind.h"
+#include "present_pace.h"
 #include "pretone_rules.h"
 #include "provider_core.h"
 #include "ring.h"
 #include "tone.h"
 #include "view.h"
+#include "wait_rules.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -81,11 +86,17 @@ struct Recorder : lines::Sink
 		calls.push_back("anchor");
 		a = p;
 	}
+	void carried(int on) override { calls.push_back(on ? "carried1" : "carried0"); }
 	void param(const char *n, float v) override
 	{
 		calls.push_back("param");
 		a = n;
 		value = v;
+	}
+	void time(float s) override
+	{
+		calls.push_back("time");
+		value = s;
 	}
 	void visible(int on) override { calls.push_back(on ? "visible1" : "visible0"); }
 	void light(const float t[3], const float c[3], float i, float v) override
@@ -147,10 +158,16 @@ static void test_lines()
 	CHECK(!parse(r, "A 1 2 3 0 0 1 0 1 0 0.5 0 0 1.4 1"));
 	CHECK(parse(r, "N hips") && r.calls.back() == "anchor" && r.a == "hips");
 	CHECK(!parse(r, "N") && !parse(r, "N hips feet"));
+	CHECK(parse(r, "B 1") && r.calls.back() == "carried1");
+	CHECK(parse(r, "B 0") && r.calls.back() == "carried0");
+	CHECK(!parse(r, "B") && !parse(r, "B 2") && !parse(r, "B 1 1"));
 	CHECK(parse(r, "K seated 1") && r.calls.back() == "param" && r.a == "seated" && near(r.value, 1));
 	CHECK(parse(r, "K vspeed -2.5") && near(r.value, -2.5));
 	CHECK(parse(r, "K vspeed null") && r.value != r.value); // NaN: hand it back to the set's default
 	CHECK(!parse(r, "K vspeed") && !parse(r, "K vspeed fast") && !parse(r, "K vspeed inf"));
+	CHECK(parse(r, "W 0.3") && r.calls.back() == "time" && near(r.value, 0.3));
+	CHECK(parse(r, "W null") && r.calls.back() == "time" && r.value != r.value); // NaN: the world's own rate again
+	CHECK(!parse(r, "W") && !parse(r, "W slow") && !parse(r, "W 0.3 1"));
 	CHECK(parse(r, "V 0") && r.calls.back() == "visible0");
 	CHECK(parse(r, "V 1") && r.calls.back() == "visible1");
 	CHECK(parse(r, "L 0 1 0 1 0.9 0.8 1.0 0.5") && r.calls.back() == "light" && near(r.fwd[0], 0) && near(r.vel[0], 1) && near(r.scale, 0.5));
@@ -308,6 +325,12 @@ static void test_provider()
 	CHECK(st.set_anchor("hips") && st.anchor() == "hips");
 	CHECK(!st.set_anchor("hi\"ps") && !st.set_anchor("9lives") && st.anchor() == "hips");
 	CHECK(st.set_anchor(nullptr) && st.anchor() == "feet");
+	// carried (a car's seat): kept until changed
+	CHECK(!st.carried());
+	st.set_carried(true);
+	CHECK(st.carried());
+	st.set_carried(false);
+	CHECK(!st.carried());
 	// the game's engine, as declared: a name or nothing, kept until changed
 	CHECK(st.engine().empty() && st.set_engine("unreal") && st.engine() == "unreal");
 	CHECK(!st.set_engine("un\"real") && st.engine() == "unreal" && st.set_engine("") && st.engine().empty());
@@ -327,6 +350,13 @@ static void test_provider()
 		st.set_param(("p" + std::to_string(i)).c_str(), float(i));
 	CHECK(st.take_params().size() == provider::kMaxParams);
 	CHECK(st.refused == 2 + 2 + 1 + 4 + (20 - (provider::kMaxParams - 1))); // cues, anchors, an engine, params, the 17th on
+	// how fast the world runs: nothing said is its own rate; a scale is kept until changed, bounded; NaN hands it back;
+	// a negative or infinite one is refused and the last kept
+	CHECK(st.time() != st.time());
+	CHECK(st.set_time(0.3f) && st.time() == 0.3f && st.time() == 0.3f);
+	CHECK(!st.set_time(-0.1f) && !st.set_time(INFINITY) && st.time() == 0.3f);
+	CHECK(st.set_time(9.0f) && st.time() == provider::State::kMaxTime);
+	CHECK(st.set_time(NAN) && st.time() != st.time());
 	// the present callback: one at a time, the last registration wins, NULL unregisters
 	static int called = 0;
 	struct Cb
@@ -644,6 +674,105 @@ static void test_ring()
 	float sv;
 	std::memcpy(&sv, sun.data() + 4 * 5, 4);
 	CHECK(near(sv, 3.25));
+
+	// the pose of the bones the hello named (flag 256), from where +124 says - an EMPTY picture carries them too
+	const size_t d5 = ring::kDescBase + ring::kDescStride * 5, b5 = ring::kHeader + size_t(fr.stride) * 5 + 4096;
+	const auto with_bones = [&](int64_t counter, uint32_t flags) {
+		fr.publish(5, counter, 14, 256, 128, true, 0, 0, 0, 0);
+		fr.put<uint32_t>(d5 + 44, flags);
+		fr.put<uint32_t>(d5 + 124, 4096);
+	};
+	with_bones(9, 8 | 16 | 128 | 256);
+	fr.put<uint32_t>(b5, ring::kBoneMagic);
+	fr.put<uint32_t>(b5 + 4, 2);
+	fr.put<uint32_t>(b5 + 8, 3); // REV
+	fr.put<double>(b5 + 16, 100.0);
+	fr.put<double>(b5 + 24, 2.0);
+	fr.put<double>(b5 + 32, -50.0);
+	fr.put<uint16_t>(b5 + 48, 1); // hello.bones[1], valid
+	fr.put<uint16_t>(b5 + 50, 1);
+	fr.put<float>(b5 + 48 + 12, 0.2f);
+	fr.put<float>(b5 + 48 + 28, 1.0f);
+	fr.put<uint16_t>(b5 + 80, 0); // hello.bones[0], her body lacks it
+	fr.put<uint16_t>(b5 + 82, 0);
+	CHECK(ring::read_latest(fr.mem.data(), h, 8, plain_copy, f, colour, depth, sun) == ring::Result::ok);
+	CHECK(f.empty && f.bones.valid && f.bones.rev == 3 && f.bones.n == 2 && near(f.bones.origin[0], 100.0) && near(f.bones.origin[2], -50.0));
+	CHECK(f.bones.bone[0].index == 1 && f.bones.bone[0].valid && near(f.bones.bone[0].pos[2], 0.2) && near(f.bones.bone[0].rot[3], 1.0));
+	CHECK(f.bones.bone[1].index == 0 && !f.bones.bone[1].valid);
+	// no flag 256 (her 2D body, a ring with no room left): none, whatever +124 says
+	with_bones(10, 8 | 16 | 128);
+	CHECK(ring::read_latest(fr.mem.data(), h, 9, plain_copy, f, colour, depth, sun) == ring::Result::ok && !f.bones.valid);
+	// a section that is not one (no magic, more than 8 bones): none - the picture itself still reads
+	with_bones(11, 8 | 16 | 128 | 256);
+	fr.put<uint32_t>(b5 + 4, 9);
+	CHECK(ring::read_latest(fr.mem.data(), h, 10, plain_copy, f, colour, depth, sun) == ring::Result::ok && !f.bones.valid);
+	with_bones(12, 8 | 16 | 128 | 256);
+	fr.put<uint32_t>(b5 + 4, 2);
+	fr.put<uint32_t>(b5, ring::kSunMagic);
+	CHECK(ring::read_latest(fr.mem.data(), h, 11, plain_copy, f, colour, depth, sun) == ring::Result::ok && !f.bones.valid);
+	// past the slot's end: none
+	with_bones(13, 8 | 16 | 128 | 256);
+	fr.put<uint32_t>(b5, ring::kBoneMagic);
+	fr.put<uint32_t>(d5 + 124, uint32_t(fr.stride - 40));
+	CHECK(ring::read_latest(fr.mem.data(), h, 12, plain_copy, f, colour, depth, sun) == ring::Result::ok && !f.bones.valid);
+}
+
+/// Her feet out of a frame's bones, and the ground a provider finds under them as her placement says it (feet_rules.h).
+static void test_feet_rules()
+{
+	ring::Bones b;
+	b.valid = true;
+	b.rev = 3;
+	b.n = 3;
+	b.origin[0] = 1, b.origin[1] = 2, b.origin[2] = 3;
+	b.bone[0] = { hello_rules::kRightFoot, true, { 0.1f, 0.08f, 0.2f }, { 0, 0, 0, 1 } };
+	b.bone[1] = { hello_rules::kLeftFoot, true, { -0.1f, 0.09f, -0.2f }, { 0, 0, 0, 1 } };
+	b.bone[2] = { 7, true, { 9, 9, 9 }, { 0, 0, 0, 1 } }; // no foot
+	const double origin[3] = { 1000, 0, -2000 }, moved[3] = { 0.5, 0, 0 };
+	provider::Feet f;
+	// absolute: the floating origin + the section's origin + the bone, moved along with her as the picture is
+	CHECK(feet_rules::feet_from(b, 3, origin, moved, f) && f.mask == 3);
+	CHECK(near(f.right[0], 1001.6) && near(f.right[1], 2.08) && near(f.right[2], -1996.8) && near(f.left[2], -1997.2));
+	// a section of another list's revision (frames drawn before the engine took the hello's), or none streamed: not read
+	CHECK(!feet_rules::feet_from(b, 4, origin, moved, f) && !feet_rules::feet_from(b, 0, origin, moved, f));
+	// a foot her body lacks is not known; neither: none
+	b.bone[0].valid = false;
+	CHECK(feet_rules::feet_from(b, 3, origin, moved, f) && f.mask == 1);
+	b.bone[1].valid = false;
+	CHECK(!feet_rules::feet_from(b, 3, origin, moved, f));
+	b.valid = false;
+	b.bone[0].valid = b.bone[1].valid = true;
+	CHECK(!feet_rules::feet_from(b, 3, origin, moved, f));
+
+	// what a provider gives: its up made a unit vector, a zero or unusable one straight up (the engine refuses a zero up
+	// and with it her whole placement); a side whose point is not finite is dropped
+	const double l[6] = { 10, 1, 5, 0, 2, 0 }, r[6] = { 10.3, 1.2, 5.1, 0, 0, 0 };
+	provider::Ground g;
+	CHECK(feet_rules::ground_from(l, r, 3, g) && g.mask == 3 && near(g.left_up[1], 1.0) && near(g.right_up[1], 1.0) && near(g.right_up[0], 0.0));
+	const double tilted[6] = { 0, 0, 0, 1, 1, 0 }, nan_up[6] = { 0, 0, 0, NAN, 1, 0 }, bad[6] = { NAN, 0, 0, 0, 1, 0 };
+	CHECK(feet_rules::ground_from(tilted, nullptr, 1, g) && g.mask == 1 && near(g.left_up[0], 0.70710678) && near(g.left_up[1], 0.70710678));
+	CHECK(feet_rules::ground_from(nullptr, nan_up, 2, g) && g.mask == 2 && near(g.right_up[1], 1.0) && near(g.right_up[0], 0.0));
+	CHECK(!feet_rules::ground_from(bad, r, 3, g) && g.mask == 2);
+	CHECK(!feet_rules::ground_from(nullptr, r, 3, g) && g.mask == 2);
+	CHECK(feet_rules::ground_from(l, r, 0, g) && g.mask == 0);
+
+	// her placement's field: each given side's point in the engine's world (absolute - the floating origin); none: nothing
+	const double o[3] = { 10, 0, 5 }, her[3] = { 10.1, 1, 5 };
+	feet_rules::ground_from(l, r, 3, g);
+	CHECK(feet_rules::ground_json(g, o, her) ==
+		",\"ground\":{\"left\":{\"pos\":[0.0000,1.0000,0.0000],\"up\":[0.0000,1.0000,0.0000]},\"right\":{\"pos\":[0.3000,1.2000,0.1000],\"up\":[0.0000,"
+		"1.0000,0.0000]}}");
+	feet_rules::ground_from(nullptr, r, 2, g);
+	CHECK(feet_rules::ground_json(g, o, her) == ",\"ground\":{\"right\":{\"pos\":[0.3000,1.2000,0.1000],\"up\":[0.0000,1.0000,0.0000]}}");
+	feet_rules::ground_from(l, r, 0, g);
+	CHECK(feet_rules::ground_json(g, o, her).empty());
+	// a provider's point a world away (the engine would refuse her whole placement for it) or merely metres off: not under
+	// her feet, dropped
+	const double far[6] = { 1e30, 1, 5, 0, 1, 0 }, off[6] = { 10, 1, 9, 0, 1, 0 };
+	feet_rules::ground_from(far, r, 3, g);
+	CHECK(g.mask == 3 && feet_rules::ground_json(g, o, her) == ",\"ground\":{\"right\":{\"pos\":[0.3000,1.2000,0.1000],\"up\":[0.0000,1.0000,0.0000]}}");
+	feet_rules::ground_from(far, off, 3, g);
+	CHECK(feet_rules::ground_json(g, o, her).empty());
 }
 
 /// Lines the AstraUE Lua mod really wrote (tests/astraue_tests.lua against a stub of UE4SS): every one must parse.
@@ -879,6 +1008,24 @@ static void test_pretone_rules()
 	hdr.declared = "unreal";
 	hdr.hdr_output = true;
 	CHECK(pretone_rules::choose(hdr).where == Where::present);
+	// before the upscaler only when asked for, and only once an upscaler was evaluated on a list the add-on knows - a
+	// provider that writes its camera at presentation (The Witcher 3, Cyberpunk) allowed: the effect reprojects her
+	Facts up;
+	up.path_upscaler = true;
+	up.present_callback = true;
+	CHECK(pretone_rules::choose(up).where == Where::present);
+	up.upscaler_seen = true;
+	CHECK(pretone_rules::choose(up).where == Where::upscaler);
+	up.hdr_output = true;
+	CHECK(pretone_rules::choose(up).where == Where::present);
+	up.hdr_output = false;
+	up.path_present = true;
+	CHECK(pretone_rules::choose(up).where == Where::present);
+	Facts seen; // an upscaler seen is no reason by itself: Unreal stays at its tonemapper, anything else at Present
+	seen.upscaler_seen = true;
+	CHECK(pretone_rules::choose(seen).where == Where::present);
+	seen.declared = "unreal";
+	CHECK(pretone_rules::choose(seen).where == Where::before);
 
 	// her pass at the tonemapper that did not draw (ReShade compiling the effects for the scene colour): one frame lost,
 	// then the Present path held, longer each time, then given up - never a run of frames without her
@@ -1213,24 +1360,28 @@ static void test_hello_rules()
 			CHECK(p.w >= 16 && p.h >= 16 && p.w <= hello_rules::kMaxW && p.h <= hello_rules::kMaxH && p.w <= std::max(w, 16) && p.h <= std::max(h, 16));
 		}
 
-	// the hello's bytes: `want` after `crop`, the token last; no `want` before the back buffer is known
+	// the hello's bytes: her feet's bones and `want` after `crop`, the token last; no `want` before the back buffer is known
 	CHECK(hello_rules::hello("ScarletSkips", "0.2.0", "astra.unreal", "", Size{ 2560, 1440 }) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/ScarletSkips\",\"game\":\"ScarletSkips\",\"foundation\":\"0.2.0\",\"integration\":"
-		"\"astra.unreal\",\"crop\":true,\"want\":[2560,1440]}");
+		"\"astra.unreal\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\"],\"want\":[2560,1440]}");
 	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "t0k", Size{ 3840, 1080 }) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
-		"\"crop\":true,\"want\":[3840,1080],\"token\":\"t0k\"}");
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\"],\"want\":[3840,1080],\"token\":\"t0k\"}");
 	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "", Size{}) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
-		"\"crop\":true}");
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\"]}");
 
 	// the reply (BRIDGE.md's own example), an engine before `want`, and `want` outside caps is not the word
 	hello_rules::Reply r = hello_rules::read_reply("{\"t\":\"hello\",\"v\":1,\"engine\":\"astra-avatar-engine\",\"ver\":\"0.2.0\",\"shm\":\"/dev/shm/astra-frame\","
 												   "\"maxW\":2560,\"maxH\":1440,\"views\":8,\"caps\":[\"views\",\"caster\",\"crop\",\"capture-live\",\"want\"],"
 												   "\"inbox\":\"/home/u/x\"}");
-	CHECK((r.ring == Size{ 2560, 1440 }) && r.takes_want);
+	CHECK((r.ring == Size{ 2560, 1440 }) && r.takes_want && r.bones_rev == 0);
 	r = hello_rules::read_reply("{\"t\":\"hello\",\"maxW\":1920,\"maxH\":1080,\"caps\":[\"views\",\"crop\"],\"inbox\":\"/home/u/\\\"want\\\"\"}");
 	CHECK((r.ring == Size{ 1920, 1080 }) && !r.takes_want);
+	// the bones it streams (her feet): the revision a frame's section must carry to be read
+	r = hello_rules::read_reply("{\"t\":\"hello\",\"maxW\":2560,\"maxH\":1440,\"caps\":[\"want\",\"bones\",\"ground\"],\"bones\":[\"leftFoot\","
+								"\"rightFoot\"],\"bones_rev\":4711}");
+	CHECK((r.ring == Size{ 2560, 1440 }) && r.takes_want && r.bones_rev == 4711);
 	r = hello_rules::read_reply("{\"t\":\"hello\",\"shm\":\"/dev/shm/a\"}");
 	CHECK(!r.ring.known() && !r.takes_want);
 	r = hello_rules::read_reply("{\"t\":\"hello\",\"maxW\":-5,\"maxH\":99999999,\"caps\":[\"want\"]}");
@@ -1652,8 +1803,11 @@ static void test_her_edge()
 	const std::string fx = ss.str();
 	CHECK(std::regex_search(fx, std::regex(R"(if \(AstraHdr\)\s*return float4\(max\(cover_scene\(shaded, display_to_scene\(lit\), cover\))")));
 	CHECK(std::regex_search(fx, std::regex(R"(zs = her_depth_footprint\(suv\);)")));
-	CHECK(std::regex_search(fx, std::regex(R"(float visible = astra\.a > 0\.0 \? her_visibility\(uv, za, allow\))")));
-	CHECK(fx.find("za < zh + allow ?") == std::string::npos);
+	// the filtered test at presentation and before a tonemapper; the one hard test only into the upscaler's input, where each
+	// pixel is one sample and the upscaler averages them (a hard test of a pixel's centre cut her feet into blocks in
+	// Scarlet Skips)
+	CHECK(std::regex_search(fx, std::regex(R"(visible = input \? \(za < zh \+ allow \? 1\.0 : 0\.0\) : sampled \? her_visibility_sampled\(uv, za, gz, allow\) : her_visibility\(uv, za, allow\);)")));
+	CHECK(fx.find("za < zh + allow ?") == fx.rfind("za < zh + allow ?"));
 	// the effect's cover_scene is tone::cover_scene: both ends exact, the mix in display space, each end's round trip error
 	// carried by its own weight
 	const auto body = [&fx](const char *head) {
@@ -1680,6 +1834,367 @@ static void test_her_edge()
 	CHECK(std::regex_search(eff, std::regex(R"(return \(AstraHdr && auto_scale\.x > 0\.0 && auto_scale\.y > 0\.0\) \? min\(auto_scale, 1\.0\) : DepthUvScale;)")));
 	const std::string gd = body("float game_depth(float2 uv)");
 	CHECK(std::regex_search(gd, std::regex(R"(uv \* EffectiveDepthUvScale\(\))")));
+}
+
+/// The jitter given to her effect at a present is the one of the frame the upscaler evaluated - with several frames in
+/// flight, never simply the newest constants set - and none once the upscaler stops (the player turned it off).
+static void test_present_pace()
+{
+	using namespace present_pace;
+	Window w(1.0);
+	Report r;
+	double t = 0.0;
+	CHECK(!w.present(t, r));
+	// 99 even frames of 10 ms and one of 60 ms: a window of a second
+	int closed = 0;
+	for (int i = 1; i <= 100 && !closed; ++i)
+	{
+		t += i == 50 ? 0.060 : 0.010;
+		closed += w.present(t, r);
+	}
+	CHECK(closed == 1);
+	CHECK(r.frames >= 95 && r.worst_ms > 59.0 && r.worst_ms < 61.0);
+	CHECK(r.over20 == 1 && r.over33 == 1 && r.over50 == 1);
+	CHECK(r.low1_fps > 15.0 && r.low1_fps < 18.0); // the slowest 1% is the 60 ms frame
+	// a pause of seconds restarts the window instead of counting as a stutter
+	CHECK(!w.present(t + 5.0, r));
+	t += 5.0;
+	for (int i = 0; i < 99; ++i)
+		CHECK(!w.present(t += 0.010, r));
+	CHECK(w.present(t += 0.015, r) && r.worst_ms < 16.0 && r.over20 == 0);
+}
+
+/// The provider's cues (cue_rules.h): a "play" is a level said again on every connection - Cyberpunk said "play seat"
+/// once while the game was reconnecting at its load, the engine dropped it before its first camera, and she stood in
+/// the car with her hips on the seat (2026-12-08). A trigger is passed once; a resume ends the level.
+static void test_cue_gate()
+{
+	cue_rules::Gate g;
+	// the first connection: the seat, then a moment
+	g.connected();
+	auto out = g.pass({{"play", "seat"}});
+	CHECK(out.size() == 1 && out[0].kind == "play" && out[0].name == "seat" && g.playing() == "seat");
+	out = g.pass({{"trigger", "teleport_out"}});
+	CHECK(out.size() == 1 && out[0].kind == "trigger");
+	CHECK(g.pass({}).empty()); // said once on a connection, not at every frame
+	// a new connection (the game reconnects while it loads): the seat is said again before anything new, the moment is not
+	g.connected();
+	out = g.pass({{"trigger", "wave"}});
+	CHECK(out.size() == 2 && out[0].kind == "play" && out[0].name == "seat" && out[1].kind == "trigger" && out[1].name == "wave");
+	// out of the car: the level ends, and a later connection says nothing
+	out = g.pass({{"resume", ""}});
+	CHECK(out.size() == 1 && out[0].kind == "resume" && g.playing().empty());
+	g.connected();
+	CHECK(g.pass({}).empty());
+	// an engine that takes no cues: none goes out, but the level is followed for the next engine that does
+	g.follow({{"play", "seat"}});
+	g.connected();
+	out = g.pass({});
+	CHECK(out.size() == 1 && out[0].name == "seat");
+	// a play while one is held replaces it, said in order
+	out = g.pass({{"play", "combat"}, {"play", "seat"}});
+	CHECK(out.size() == 2 && out[1].name == "seat" && g.playing() == "seat");
+}
+
+static void test_wait_gate()
+{
+	using wait_rules::Gate;
+	Gate g;
+	// an engine that answers in time: every run waits
+	for (int i = 0; i < 100; ++i)
+	{
+		CHECK(g.wait());
+		g.waited(true, 0.5);
+	}
+	// misses below the run that stops it still wait; a hit in between starts the count over
+	for (int i = 0; i < Gate::kMisses - 1; ++i)
+		g.waited(false, 6.0);
+	g.waited(true, 0.5);
+	for (int i = 0; i < Gate::kMisses - 1; ++i)
+	{
+		CHECK(g.wait());
+		g.waited(false, 6.0);
+	}
+	CHECK(!g.skipping());
+	// kMisses in a row: runs stop waiting, all but one in kProbeEvery
+	g.waited(false, 6.0);
+	CHECK(g.skipping());
+	int waits = 0;
+	for (int i = 0; i < Gate::kProbeEvery * 3; ++i)
+		if (g.wait())
+		{
+			++waits;
+			g.waited(false, 6.0); // the probe came to nothing too
+		}
+	CHECK(waits == 3);
+	// one probe that arrives is luck, kResume in a row a faster engine: waiting again at every run
+	for (int i = 0; i < Gate::kResume; ++i)
+	{
+		CHECK(g.skipping());
+		while (!g.wait())
+		{
+		}
+		g.waited(true, 0.5);
+	}
+	CHECK(!g.skipping() && g.wait() && g.wait());
+	// a miss between the probes that arrive starts their count over
+	for (int i = 0; i < Gate::kMisses; ++i)
+		g.waited(false, 6.0);
+	for (int i = 0; i < Gate::kResume - 1; ++i)
+		g.waited(true, 0.5);
+	g.waited(false, 6.0);
+	g.waited(true, 0.5);
+	CHECK(g.skipping());
+	// a picture that came late is no reason to wait: it counts as one that did not come
+	Gate late;
+	for (int i = 0; i < Gate::kMisses; ++i)
+	{
+		CHECK(late.wait());
+		late.waited(true, Gate::kCheapMs + 1.0);
+	}
+	CHECK(late.skipping());
+}
+
+static void test_tag_book()
+{
+	using upscaler_rules::Tag;
+	using upscaler_rules::TagBook;
+	TagBook book;
+	Tag colour;
+	colour.type = 3, colour.native = 0x1000, colour.format = 10, colour.width = 1920, colour.height = 1080, colour.state = 0x80;
+	int resources = 0;
+	// the first tag of a type is logged; the same again every frame is not
+	CHECK(book.seen(colour, &resources) && resources == 1);
+	for (int i = 0; i < 100; ++i)
+		CHECK(!book.seen(colour));
+	// a history pair: a second resource of the same description is counted, not logged - alternating every frame
+	Tag other = colour;
+	other.native = 0x2000;
+	CHECK(!book.seen(other, &resources) && resources == 2);
+	for (int i = 0; i < 50; ++i)
+		CHECK(!book.seen(i % 2 ? colour : other));
+	// a new size (the render resolution changed) is logged once; so is a new extent or state
+	Tag bigger = colour;
+	bigger.width = 2560, bigger.height = 1440;
+	CHECK(book.seen(bigger) && !book.seen(bigger));
+	Tag cut = colour;
+	cut.ew = 1280, cut.eh = 720;
+	CHECK(book.seen(cut) && !book.seen(cut));
+	// types are kept apart: depth of the same size is a first of its own type
+	Tag depth = colour;
+	depth.type = 0, depth.format = 40;
+	CHECK(book.seen(depth) && book.knows(0, 0x1000) && !book.knows(1, 0x1000));
+	// a type out of range is ignored, never written past the book
+	Tag odd = colour;
+	odd.type = TagBook::kTypes + 5;
+	CHECK(!book.seen(odd) && !book.knows(odd.type, odd.native));
+	// a game that flips a description endlessly runs out of lines, never floods the log
+	int lines = 0;
+	for (uint32_t i = 0; i < 1000; ++i)
+	{
+		Tag t = colour;
+		t.width = 100 + i;
+		lines += book.seen(t) ? 1 : 0;
+	}
+	CHECK(lines > 0 && lines <= TagBook::kLines);
+	CHECK(std::string(upscaler_rules::buffer_name(3)) == "input colour" && std::string(upscaler_rules::buffer_name(999)) == "other");
+}
+
+/// Her pass before XeSS (Cyberpunk 2077 2.x, 2026-12-08: under XeSS ReShade's depth pick is an empty buffer, so she was
+/// hidden by nothing): what of xessD3D12Execute's inputs it uses, and which barrier state counts as the one XeSS reads in.
+static void test_xess_inputs()
+{
+	using namespace upscaler_rules;
+	Inputs x;
+	x.in_w = 1506, x.in_h = 847;
+	x.colour_w = 1506, x.colour_h = 847, x.mv_w = 1506, x.mv_h = 847, x.depth_w = 1506, x.depth_h = 847, x.out_w = 2560, x.out_h = 1440;
+	InputUse u = use_inputs(x);
+	CHECK(u.colour && u.depth && u.mv);
+	// a pooled texture bigger than the image at its corner is used
+	Inputs pooled = x;
+	pooled.colour_w = 2560, pooled.colour_h = 1440, pooled.depth_w = 2560, pooled.depth_h = 1440;
+	u = use_inputs(pooled);
+	CHECK(u.colour && u.depth);
+	// high-resolution motion vectors (the output's size) are not written into; the pass still is drawn
+	Inputs high = x;
+	high.mv_w = 2560, high.mv_h = 1440;
+	u = use_inputs(high);
+	CHECK(u.colour && u.depth && !u.mv);
+	// no depth given: not tested against it
+	Inputs nodepth = x;
+	nodepth.depth_w = nodepth.depth_h = 0;
+	u = use_inputs(nodepth);
+	CHECK(u.colour && !u.depth);
+	// an input size outside the colour texture: params of another layout - no pass
+	Inputs foreign = x;
+	foreign.in_w = 0x3f800000u; // a float's bits where a size was expected
+	u = use_inputs(foreign);
+	CHECK(!u.colour && !u.depth && !u.mv && std::string(u.why).find("layout") != std::string::npos);
+	// the colour off its texture's corner: no pass
+	Inputs off = x;
+	off.colour_base[0] = 8;
+	CHECK(!use_inputs(off).colour);
+	// read states: a shader resource and no write; a barrier back to drawing into it does not count
+	CHECK(read_state(0x40) && read_state(0x80) && read_state(0xc0) && read_state(0x40 | 0x20) && read_state(0xac3));
+	CHECK(!read_state(0x4) && !read_state(0x8) && !read_state(0x10) && !read_state(0x400) && !read_state(0x800) && !read_state(0));
+	CHECK(!read_state(0x40 | 0x8) && !read_state(0x80000000u | 0xc0));
+	// FidelityFX's states: the read ones as D3D12's, every other refused
+	CHECK(d3d12_state_of_ffx(1u << 2) == 0x40 && d3d12_state_of_ffx(1u << 3) == 0x80 && d3d12_state_of_ffx((1u << 2) | (1u << 3)) == 0xc0);
+	CHECK(d3d12_state_of_ffx((1u << 4) | (1u << 2)) == 0xac3 && read_state(d3d12_state_of_ffx((1u << 4) | (1u << 2))));
+	CHECK(d3d12_state_of_ffx(1u << 1) == 0 && d3d12_state_of_ffx(1u << 8) == 0 && d3d12_state_of_ffx(1u << 0) == 0);
+}
+
+static void test_upscaler_jitter()
+{
+	using namespace upscaler_rules;
+	Keeper k;
+	CHECK(k.present().api == kNone); // nothing evaluated yet
+	// Streamline: frames 10 and 11 set, 10 evaluated: 10's jitter
+	k.constants(0, 10, 0.25f, -0.125f);
+	k.constants(0, 11, -0.375f, 0.0625f);
+	CHECK(k.evaluated(0, 10));
+	Jitter before;
+	Jitter j = k.present(&before);
+	CHECK(j.api == kStreamline && j.x == 0.25f && j.y == -0.125f && before.api == kNone);
+	// another viewport's constants of a frame are not this viewport's; an evaluation naming no viewport takes the frame's
+	k.constants(1, 12, 0.5f, 0.5f);
+	CHECK(!k.evaluated(0, 12));
+	CHECK(k.evaluated(kAnyViewport, 12));
+	CHECK(k.evaluated(0, 11));
+	j = k.present(&before);
+	CHECK(j.x == -0.375f && j.y == 0.0625f && before.x == 0.25f);
+	// constants set again for a frame replace its jitter
+	k.constants(0, 13, 0.1f, 0.1f);
+	k.constants(0, 13, 0.2f, 0.2f);
+	CHECK(k.evaluated(0, 13) && k.present().x == 0.2f);
+	// FidelityFX, XeSS: the evaluation carries it
+	k.evaluated_with(kXess, 0.3f, -0.3f);
+	j = k.present();
+	CHECK(j.api == kXess && j.y == -0.3f);
+	// kStale presents in all after the last evaluation, then none
+	for (int i = 1; i < Keeper::kStale; ++i)
+		CHECK(k.present().api == kXess);
+	CHECK(k.present().api == kNone);
+	// kSlots frames' constants are kept: the oldest goes
+	for (uint32_t f = 100; f < 100 + Keeper::kSlots + 1; ++f)
+		k.constants(0, f, float(f), 0.0f);
+	CHECK(!k.evaluated(0, 100) && k.evaluated(0, 101) && k.present().x == 101.0f);
+}
+
+/// Her motion vectors are made with the game's clip-to-previous-clip matrix (Streamline's sl::Constants): kept per frame
+/// with the jitter, its storage order told from the projection, turned into rows the effect dots with a clip point.
+static void test_upscaler_motion()
+{
+	using namespace upscaler_rules;
+	auto mul = [](const float a[4][4], const float b[4][4], float out[4][4]) {
+		for (int i = 0; i < 4; ++i)
+			for (int j = 0; j < 4; ++j)
+			{
+				out[i][j] = 0.0f;
+				for (int k = 0; k < 4; ++k)
+					out[i][j] += a[i][k] * b[k][j];
+			}
+	};
+	auto transpose = [](const float a[4][4], float out[4][4]) {
+		for (int i = 0; i < 4; ++i)
+			for (int j = 0; j < 4; ++j)
+				out[i][j] = a[j][i];
+	};
+	// a reversed-Z projection with no far plane, as a row vector times it (DirectXMath's order): clip = (a x, b y, n, z)
+	const float a = 1.2f, b = 2.1f, n = 0.2f;
+	const float proj[4][4] = {{a, 0, 0, 0}, {0, b, 0, 0}, {0, 0, 0, 1}, {0, 0, n, 0}};
+	const float unproj[4][4] = {{1 / a, 0, 0, 0}, {0, 1 / b, 0, 0}, {0, 0, 0, 1 / n}, {0, 0, 1, 0}};
+	// the camera moved by -d since the frame before (a point's view position then: now + d), and turned 0 (enough here)
+	const float d[3] = {0.5f, -0.25f, 1.5f};
+	const float move[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {d[0], d[1], d[2], 1}};
+	float tmp[4][4], to_prev[4][4];
+	mul(unproj, move, tmp);
+	mul(tmp, proj, to_prev); // v * unproj * move * proj
+	CHECK(matrix_order(proj) == 1);
+	float proj_t[4][4], to_prev_t[4][4];
+	transpose(proj, proj_t);
+	transpose(to_prev, to_prev_t);
+	CHECK(matrix_order(proj_t) == -1); // the same, stored for "the matrix times a column vector"
+	const float ortho[4][4] = {{a, 0, 0, 0}, {0, b, 0, 0}, {0, 0, 0.01f, 0}, {0, 0, 0.5f, 1}};
+	CHECK(matrix_order(ortho) == 0);
+	const float near_one[4][4] = {{a, 0, 0, 0}, {0, b, 0, 0}, {0, 0, 0, 1}, {0, 0, 1, 0}};
+	CHECK(matrix_order(near_one) == 0); // a near plane at exactly 1: either order - not guessed
+	// a point at view (1, -0.5, 4): its clip now, and the frame before's from its view position then
+	const float view[3] = {1.0f, -0.5f, 4.0f};
+	const float clip[4] = {a * view[0], b * view[1], n, view[2]};
+	const float then[4] = {a * (view[0] + d[0]), b * (view[1] + d[1]), n, view[2] + d[2]};
+	const float scale[2] = {1.0f, 1.0f};
+	for (int order = 0; order < 2; ++order)
+	{
+		const Motion m = order == 0 ? motion_from(proj, to_prev, scale, 1, 0) : motion_from(proj_t, to_prev_t, scale, 1, 0);
+		CHECK(m.known && m.camera_motion == 1 && m.jittered == 0);
+		float p[4];
+		for (int i = 0; i < 4; ++i)
+			p[i] = m.prev_clip[i][0] * clip[0] + m.prev_clip[i][1] * clip[1] + m.prev_clip[i][2] * clip[2] + m.prev_clip[i][3] * clip[3];
+		for (int i = 0; i < 2; ++i)
+			CHECK(std::fabs(p[i] / p[3] - then[i] / then[3]) < 1e-5f);
+		CHECK(std::fabs(p[2] / p[3] - then[2] / then[3]) < 1e-5f);
+	}
+	// not made: no order told, a NaN in the matrix, no vector scale
+	CHECK(!motion_from(ortho, to_prev, scale, 1, 0).known);
+	float bad[4][4];
+	std::memcpy(bad, to_prev, sizeof bad);
+	bad[3][1] = std::nanf("");
+	CHECK(!motion_from(proj, bad, scale, 1, 0).known);
+	const float none[2] = {0.0f, 1.0f};
+	CHECK(!motion_from(proj, to_prev, none, 1, 0).known);
+
+	// kept per frame with the jitter: the evaluated frame's, latched at the present
+	Keeper k;
+	const Motion m10 = motion_from(proj, to_prev, scale, 1, 0);
+	Motion m11 = m10;
+	m11.prev_clip[0][3] = 7.0f;
+	k.constants(0, 10, 0.1f, 0.1f, m10);
+	k.constants(0, 11, 0.2f, 0.2f, m11);
+	CHECK(!k.motion().known); // nothing presented yet
+	CHECK(k.evaluated(0, 11));
+	k.present();
+	CHECK(k.motion().known && k.motion().prev_clip[0][3] == 7.0f);
+	CHECK(k.evaluated(0, 10));
+	k.present();
+	CHECK(k.motion().known && k.motion().prev_clip[0][3] == m10.prev_clip[0][3]);
+	// FidelityFX / XeSS with no Streamline constants set since the last evaluation: none known with their jitter
+	CHECK(!k.evaluated_with(kFidelityFx, 0.3f, 0.3f));
+	k.present();
+	CHECK(!k.motion().known);
+	// ... with constants of their jitter set just before (Cyberpunk with XeSS): those matrices, up to each axis' sign
+	k.constants(0, 12, 0.245f, -0.43f, m11);
+	CHECK(k.evaluated_with(kXess, -0.245f, 0.43f));
+	k.present();
+	CHECK(k.motion().known && k.motion().prev_clip[0][3] == 7.0f);
+	// claimed once: the next evaluation with no new constants has none
+	CHECK(!k.evaluated_with(kXess, -0.245f, 0.43f));
+	// constants of another jitter (another frame's): none
+	k.constants(0, 13, 0.1f, 0.2f, m10);
+	CHECK(!k.evaluated_with(kXess, 0.3f, 0.2f));
+	k.present();
+	CHECK(!k.motion().known);
+	// constants claimed by a Streamline evaluation are not an XeSS one's
+	k.constants(0, 14, 0.1f, 0.2f, m10);
+	CHECK(k.evaluated(0, 14));
+	CHECK(!k.evaluated_with(kXess, 0.1f, 0.2f));
+	// gone with the jitter when no evaluation came for kStale presents
+	CHECK(k.evaluated(0, 11));
+	for (int i = 0; i < Keeper::kStale; ++i)
+		k.present();
+	CHECK(k.motion().known);
+	k.present();
+	CHECK(!k.motion().known);
+
+	// the effect's texture the add-on copies her vectors from is found by its size's name (ASTRA_SIZED: name##w##_##h)
+	std::ifstream fx_file(ASTRA_FX), layer_file(std::string(ASTRA_SRC) + "/layer.cpp");
+	std::stringstream fx, layer;
+	fx << fx_file.rdbuf();
+	layer << layer_file.rdbuf();
+	CHECK(std::regex_search(fx.str(), std::regex(R"(#define\s+ASTRA_SIZED_\(name,\s*w,\s*h\)\s+name\s*##\s*w\s*##\s*_\s*##\s*h)")));
+	CHECK(std::regex_search(fx.str(), std::regex(R"(#define\s+AstraMotionTex\s+ASTRA_SIZED\(AstraMotion_\))")));
+	CHECK(std::regex_search(fx.str(), std::regex(R"(texture\s+AstraMotionTex\s*\{\s*Width\s*=\s*BUFFER_WIDTH;\s*Height\s*=\s*BUFFER_HEIGHT;\s*Format\s*=\s*RG16F;)")));
+	CHECK(layer.str().find("\"AstraMotion_%u_%u\"") != std::string::npos);
 }
 
 /// layer.cpp commits the frame's values with every run (removing the commit drew her with stale values and stayed
@@ -1793,6 +2308,49 @@ static void test_frame_meta()
 	frame_meta::pack(off, t);
 	CHECK(at(frame_meta::kPlanes, 3) == 0.0f && at(frame_meta::kHost, 2) == 0.0f && at(frame_meta::kSunParams, 3) == 0.0f);
 	CHECK(at(frame_meta::kDepthScale, 0) == 0.0f && at(frame_meta::kDepthScale, 1) == 0.0f); // (0, 0): not measured
+	CHECK(at(frame_meta::kJitter, 2) == 0.0f && at(frame_meta::kJitterPrev, 2) == 0.0f); // no upscaler known: she is tested as before
+	frame_meta::Values jv;
+	jv.jitter[0] = 0.25f, jv.jitter[1] = -0.375f, jv.jitter_api = upscaler_rules::kStreamline;
+	jv.jitter_prev[0] = -0.125f, jv.jitter_prev_api = upscaler_rules::kXess;
+	frame_meta::pack(jv, t);
+	CHECK(at(frame_meta::kJitter, 0) == 0.25f && at(frame_meta::kJitter, 1) == -0.375f && at(frame_meta::kJitter, 2) == 1.0f);
+	CHECK(at(frame_meta::kJitterPrev, 0) == -0.125f && at(frame_meta::kJitterPrev, 2) == 3.0f);
+	CHECK(at(frame_meta::kInput, 0) == 0.0f); // at presentation, or before a tonemapper
+	jv.input = true;
+	frame_meta::pack(jv, t);
+	CHECK(at(frame_meta::kInput, 0) == 1.0f); // into the upscaler's input
+	CHECK(at(frame_meta::kInput, 1) == 0.0f); // its depth not copied: the depth add-on's pick
+	jv.input_depth = true;
+	frame_meta::pack(jv, t);
+	CHECK(at(frame_meta::kInput, 1) == 1.0f);
+	jv.input = false;
+	frame_meta::pack(jv, t);
+	CHECK(at(frame_meta::kInput, 1) == 0.0f); // a copied depth is read only by her pass into the input
+	jv.input = true, jv.tone_pair = true;
+	frame_meta::pack(jv, t);
+	CHECK(at(frame_meta::kInput, 2) == 1.0f); // the picture shown of the pass before's scene: its tone curve measured
+	jv.input = false;
+	frame_meta::pack(jv, t);
+	CHECK(at(frame_meta::kInput, 2) == 0.0f);
+	// her motion vectors: the frame's matrix rows, the vectors' scale and flags - made only into the upscaler's input
+	frame_meta::Values mv;
+	mv.input = true, mv.input_mv = true, mv.motion = true, mv.camera_motion = true;
+	mv.prev_clip[0][3] = 0.5f, mv.prev_clip[3][2] = -2.0f;
+	mv.mvec_scale[0] = 1.0f / 1707.0f, mv.mvec_scale[1] = 0.25f;
+	mv.her_moved[2] = -0.03f, mv.her_moved_known = true;
+	frame_meta::pack(mv, t);
+	CHECK(at(frame_meta::kInput, 3) == 1.0f);
+	CHECK(at(frame_meta::kPrevClip0, 3) == 0.5f && at(frame_meta::kPrevClip3, 2) == -2.0f && at(frame_meta::kPrevClip1, 1) == 1.0f);
+	CHECK(at(frame_meta::kMotion, 0) == 1.0f / 1707.0f && at(frame_meta::kMotion, 1) == 0.25f && at(frame_meta::kMotion, 2) == 1.0f &&
+		  at(frame_meta::kMotion, 3) == 1.0f);
+	CHECK(at(frame_meta::kHerMoved, 2) == -0.03f && at(frame_meta::kHerMoved, 3) == 1.0f);
+	mv.input = false; // at presentation, or before a tonemapper: no vectors of hers
+	frame_meta::pack(mv, t);
+	CHECK(at(frame_meta::kInput, 3) == 0.0f && at(frame_meta::kMotion, 2) == 0.0f && at(frame_meta::kMotion, 3) == 0.0f &&
+		  at(frame_meta::kHerMoved, 3) == 0.0f);
+	mv.input = true, mv.motion = false; // no matrix known: neither her vectors nor her step
+	frame_meta::pack(mv, t);
+	CHECK(at(frame_meta::kMotion, 2) == 0.0f && at(frame_meta::kHerMoved, 3) == 0.0f);
 
 	std::ifstream f(ASTRA_FX);
 	CHECK(f.good());
@@ -1807,7 +2365,10 @@ static void test_frame_meta()
 	} texels[] = {{"Rect", frame_meta::kRect}, {"Planes", frame_meta::kPlanes}, {"Host", frame_meta::kHost}, {"Warp0", frame_meta::kWarp0},
 		{"Warp1", frame_meta::kWarp1}, {"Warp2", frame_meta::kWarp2}, {"WarpT", frame_meta::kWarpT}, {"WarpTan", frame_meta::kWarpTan},
 		{"SunCenter", frame_meta::kSunCenter}, {"SunRight", frame_meta::kSunRight}, {"SunUp", frame_meta::kSunUp}, {"SunDir", frame_meta::kSunDir},
-		{"SunParams", frame_meta::kSunParams}, {"DepthScale", frame_meta::kDepthScale}};
+		{"SunParams", frame_meta::kSunParams}, {"DepthScale", frame_meta::kDepthScale}, {"Jitter", frame_meta::kJitter},
+		{"JitterPrev", frame_meta::kJitterPrev}, {"Input", frame_meta::kInput}, {"PrevClip0", frame_meta::kPrevClip0},
+		{"PrevClip1", frame_meta::kPrevClip1}, {"PrevClip2", frame_meta::kPrevClip2}, {"PrevClip3", frame_meta::kPrevClip3},
+		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}};
 	for (const auto &x : texels)
 	{
 		std::smatch m;
@@ -1825,7 +2386,12 @@ static void test_frame_meta()
 		{"AstraRect", "Rect", ""}, {"AstraWarpRow0", "Warp0", "xyz"}, {"AstraWarpRow1", "Warp1", "xyz"}, {"AstraWarpRow2", "Warp2", "xyz"},
 		{"AstraWarpT", "WarpT", "xyz"}, {"AstraWarpIdentity", "Host", "w"}, {"AstraWarpTan", "WarpTan", "xyz"}, {"SunVActive", "SunParams", "w"},
 		{"SunVCenter", "SunCenter", "xyz"}, {"SunVRight", "SunRight", "xyz"}, {"SunVUp", "SunUp", "xyz"}, {"SunVDir", "SunDir", "xyz"},
-		{"SunVParams", "SunParams", "xyz"}, {"AstraShadow", "SunCenter", "w"}, {"AstraDepthScaleAuto", "DepthScale", "xy"}};
+		{"SunVParams", "SunParams", "xyz"}, {"AstraShadow", "SunCenter", "w"}, {"AstraDepthScaleAuto", "DepthScale", "xy"},
+		{"AstraJitter", "Jitter", "xy"}, {"AstraJitterApi", "Jitter", "z"}, {"AstraJitterPrev", "JitterPrev", "xy"}, {"AstraJitterPrevApi", "JitterPrev", "z"},
+		{"AstraInput", "Input", "x"}, {"AstraInputDepth", "Input", "y"}, {"AstraTonePair", "Input", "z"}, {"AstraInputMv", "Input", "w"},
+		{"AstraPrevClip0", "PrevClip0", ""}, {"AstraPrevClip1", "PrevClip1", ""}, {"AstraPrevClip2", "PrevClip2", ""},
+		{"AstraPrevClip3", "PrevClip3", ""}, {"AstraMvecScale", "Motion", "xy"}, {"AstraMotionKnown", "Motion", "z"},
+		{"AstraCameraMotion", "Motion", "w"}, {"AstraHerMoved", "HerMoved", "xyz"}, {"AstraHerMovedKnown", "HerMoved", "w"}};
 	for (const auto &r : reads)
 	{
 		const std::string want = std::string(R"(#define )") + r.macro + R"(\s+\(?ASTRA_FRAME\(AstraFrame)" + r.texel + R"(\))" +
@@ -1999,6 +2565,25 @@ static void test_config_rules()
 	CHECK(any_size && d32s8);
 }
 
+/// A game's profile's [reshade] lines (Cyberpunk 2077 under FSR 2.1 needs DEPTH.DepthCopyBeforeClears=1, 2026-12-08):
+/// SECTION.Key=value read with the spaces around its parts dropped; anything else left out.
+static void test_reshade_keys()
+{
+	using config_rules::ReShadeKey;
+	using config_rules::parse_reshade_key;
+	ReShadeKey k;
+	CHECK(parse_reshade_key("DEPTH.DepthCopyBeforeClears=1", k) && k.section == "DEPTH" && k.key == "DepthCopyBeforeClears" && k.value == "1");
+	CHECK(parse_reshade_key("  DEPTH . DepthCopyAtClearIndex = 0 ", k) == false); // spaces inside a name: not a name
+	CHECK(parse_reshade_key(" DEPTH.DepthCopyAtClearIndex = 0 ", k) && k.key == "DepthCopyAtClearIndex" && k.value == "0");
+	CHECK(parse_reshade_key("GENERAL.PresetPath=.\\astra-reshade\\Other.ini", k) && k.value == ".\\astra-reshade\\Other.ini");
+	CHECK(parse_reshade_key("DEPTH.FilterFormat=", k) && k.value.empty()); // an empty value is ReShade's to read
+	CHECK(!parse_reshade_key("DepthCopyBeforeClears=1", k));   // no section
+	CHECK(!parse_reshade_key("DEPTH.=1", k) && !parse_reshade_key(".Key=1", k));
+	CHECK(!parse_reshade_key("DEPTH.DepthCopyBeforeClears", k)); // no value
+	CHECK(!parse_reshade_key("DEPTH.Key=a\x01" "b", k));         // a control character (a non-ASCII one, as config.cpp reads it)
+	CHECK(!parse_reshade_key("DEP-TH.Key=1", k));
+}
+
 int main(int argc, char **argv)
 {
 	test_lines();
@@ -2006,6 +2591,7 @@ int main(int argc, char **argv)
 	test_view();
 	test_camera_pace();
 	test_ring();
+	test_feet_rules();
 	test_passfind();
 	test_pretone_rules();
 	test_outbox();
@@ -2020,8 +2606,16 @@ int main(int argc, char **argv)
 	test_tone();
 	test_tone_in_effect();
 	test_frame_meta();
+	test_upscaler_jitter();
+	test_upscaler_motion();
+	test_tag_book();
+	test_xess_inputs();
+	test_present_pace();
+	test_wait_gate();
+	test_cue_gate();
 	test_her_edge();
 	test_config_rules();
+	test_reshade_keys();
 	if (argc > 1)
 		test_lua_lines(argv[1]);
 	std::printf("%d checks, %d failed\n", g_checks, g_failed);

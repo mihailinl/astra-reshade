@@ -1,14 +1,19 @@
 #include "layer.h"
+#include "feet_rules.h"
 #include "frame_meta.h"
 #include "guard.h"
 #include "link.h"
 #include "log.h"
 #include "pretone_rules.h"
+#include "provider.h"
 #include "ring.h"
 #include "tone.h"
+#include "upscaler.h"
+#include "wait_rules.h"
 #include <windows.h>
 #include <algorithm>
 #include <atomic>
+#include <cstdarg>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -32,7 +37,7 @@ namespace layer
 			resource_view srv = {0};
 		};
 
-		std::atomic<bool> g_active{false}, g_hdrPass{false};
+		std::atomic<bool> g_active{false}, g_hdrPass{false}, g_inputPass{false}; // input: into the upscaler's input (hdr only)
 		std::atomic<uint32_t> g_hdrVpW{0}, g_hdrVpH{0}; // the tonemapper's viewport this hdr pass (0, 0: none/Present)
 		// the depth buffer ReShade's depth add-on had bound at the last run of the effects (0, 0: none) - read by
 		// pretone on a recording thread to tell the main view's tonemapper from a scene capture's (passfind.h)
@@ -56,6 +61,37 @@ namespace layer
 		ULONGLONG g_nextOpen = 0;
 
 		Layer g_world, g_depth, g_sunMap;
+		// her pass into the upscaler's input: what the game hands its upscaler, copied in step through the game's list into
+		// the effect's own texture of `semantic` (copy_input): its description, whether it was copied for the pass about to
+		// run, the image of it the upscaler reads (the tag's extent), and the game's resource and its state then
+		struct InputCopy
+		{
+			const char *semantic, *what;
+			Layer layer;
+			resource_desc desc;
+			bool copied = false;
+			uint32_t w = 0, h = 0;
+			bool failSaid = false;
+			resource game = {0};
+			resource_usage state = resource_usage::undefined;
+		};
+		InputCopy g_inDepth{"ASTRAINPUTDEPTH", "depth"};       // she is tested against it
+		InputCopy g_inMv{"ASTRAINPUTMV", "motion vectors"};     // kept where she is not, hers written where she is
+		bool g_motionPass = false;     // the pass about to run makes her motion vectors (write_input_mv copies them back)
+		bool g_mvWriteSaid = false;    // (the first write, or why none, logged once)
+		unsigned long long g_mvWrites = 0;
+		// her feet at the last pass into the input (absolute world) and the present it ran in: how far she moved since
+		double g_feet[3] = {};
+		uint64_t g_feetFrame = 0;
+		bool g_feetKnown = false;
+		constexpr double kStepM = 0.75; // further in one frame is no step but a teleport: she is taken as standing still
+		// ... and the game's tone curve measured (ASTRASHOWN, shown_at_present): the picture it presented, copied at the
+		// Present after a pass into the upscaler's input ran - the effect pairs it with the scene colour it sampled in that
+		// pass (AstraToneHdr) at the next one. g_inputRan: a pass into the input ran since the last Present; g_shownPair:
+		// the copy holds the picture of the frame whose scene colour that pass sampled
+		Layer g_shown;
+		resource_desc g_shownDesc;
+		bool g_inputRan = false, g_shownPair = false, g_shownBind = false, g_shownFailSaid = false;
 		Layer g_frameMeta; // frame_meta.h: what the effect reads in step with the frame it draws (ASTRAFRAME)
 		bool g_frameMetaFailed = false;
 		float g_metaHeld[frame_meta::kTexels * 4] = {}; // what the texture holds (once g_metaKnown)
@@ -65,7 +101,29 @@ namespace layer
 		unsigned long long g_upStaged = 0, g_upImmediate = 0, g_metaSent = 0, g_metaSame = 0, g_statRuns = 0, g_statPictures = 0;
 		// why a run she is drawn in has no new picture: its camera's picture was waited for in vain (wait_ms), or no camera
 		// of its own was sent (the game presented without a new provider camera)
-		unsigned long long g_statWaitedOut = 0, g_statNoCamera = 0, g_statDrawn = 0;
+		unsigned long long g_statWaitedOut = 0, g_statNoCamera = 0, g_statDrawn = 0, g_statNotWaited = 0;
+		wait_rules::Gate g_waitGate; // whether to wait at all (wait_rules.h)
+		bool g_waitSkipSaid = false;
+		// where a run's time goes on the present thread, for the 30-s line (ms: sums and the worst): waiting for her
+		// picture, reading it out of the ring, uploading it, the whole run. With her out The Witcher 3 presented at
+		// 33-38 fps where it made 144 without her (2026-12-07): which of these holds the present?
+		struct RunTime
+		{
+			double sum = 0.0, worst = 0.0;
+			void add(double ms)
+			{
+				sum += ms;
+				worst = ms > worst ? ms : worst;
+			}
+		};
+		RunTime g_tWait, g_tFetch, g_tCommit, g_tRun;
+		double now_ms()
+		{
+			LARGE_INTEGER t, f;
+			QueryPerformanceCounter(&t);
+			QueryPerformanceFrequency(&f);
+			return double(t.QuadPart) * 1000.0 / double(f.QuadPart);
+		}
 		ULONGLONG g_nextStat = 0;
 		uint32_t g_texW = 0, g_texH = 0, g_sunN = 0;
 		std::vector<uint8_t> g_colourCopy, g_depthCopy, g_sunCopy;
@@ -172,6 +230,18 @@ namespace layer
 			destroy(dev, g_sunMap);
 			destroy(dev, g_toneLut);
 			destroy(dev, g_frameMeta);
+			for (InputCopy *c : {&g_inDepth, &g_inMv})
+			{
+				destroy(dev, c->layer);
+				c->desc = resource_desc();
+				c->copied = false;
+				c->game = {0};
+			}
+			g_motionPass = false;
+			g_feetKnown = false;
+			destroy(dev, g_shown);
+			g_shownDesc = resource_desc();
+			g_inputRan = g_shownPair = g_shownBind = false;
 			g_frameMetaFailed = false;
 			g_metaKnown = false;
 			g_retiredLayers.collect(~uint64_t(0) >> 1, [dev](Layer &l) { destroy(dev, l); }); // the GPU was waited for
@@ -232,6 +302,10 @@ namespace layer
 			runtime->update_texture_bindings("ASTRASUN", g_sunMap.srv, g_sunMap.srv);
 			runtime->update_texture_bindings("ASTRATONE", g_toneLut.srv, g_toneLut.srv);
 			runtime->update_texture_bindings("ASTRAFRAME", g_frameMeta.srv, g_frameMeta.srv);
+			runtime->update_texture_bindings(g_inDepth.semantic, g_inDepth.layer.srv, g_inDepth.layer.srv);
+			runtime->update_texture_bindings(g_inMv.semantic, g_inMv.layer.srv, g_inMv.layer.srv);
+			runtime->update_texture_bindings("ASTRASHOWN", g_shown.srv, g_shown.srv);
+			g_shownBind = false;
 		}
 
 		/// tone.h's model into the effect's uniforms (only her pass before the tonemapper reads them).
@@ -437,6 +511,24 @@ namespace layer
 			out.ok = true;
 		}
 
+		/// Her feet as the picture just taken shows them (its bone section), absolute world and moved along with her as the
+		/// picture is, for the provider's rays down (astra_provider_feet). A frame without them leaves the last feet to age
+		/// out (provider::kFeetStaleMs).
+		void publish_feet(const ring::Frame &f)
+		{
+			view::Pose pose;
+			float aspect = 1.0f;
+			double origin[3] = {}, moved[3] = {0, 0, 0};
+			if (!f.bones.valid || !enginelink::pose_of(f.host_frame, pose, aspect, origin))
+				return;
+			enginelink::moved_since(f.host_frame, moved);
+			provider::Feet feet;
+			if (!feet_rules::feet_from(f.bones, enginelink::bones_rev(), origin, moved, feet))
+				return;
+			feet.at_ms = provider::now_ms();
+			provider::state().feet.write(feet);
+		}
+
 		/// The fetched picture (if any) and the frame's values (when they changed) into their textures, in the command
 		/// stream the effects are drawn in: through `cmd` from the staging ring (upload_through) before the game's
 		/// tonemapper and at Present on D3D12 - ReShade's update_texture_region there makes an upload buffer and WAITS for
@@ -484,6 +576,7 @@ namespace layer
 			{
 				g_lastPublish = next.frame.publish;
 				g_frame = next.frame;
+				publish_feet(next.frame);
 				g_hasFrame = true;
 				++g_frames;
 				++g_statPictures;
@@ -501,11 +594,22 @@ namespace layer
 			if (now < g_nextStat)
 				return;
 			g_nextStat = now + 30000;
-			logf("layer: last 30 s: %llu runs, %llu with her (%llu new pictures; %llu waited for in vain, %llu without a camera of their own); "
-				 "planes uploaded %llu from the staging ring, %llu through ReShade's upload; the frame's values uploaded %llu times, unchanged %llu",
-				g_statRuns, g_statDrawn, g_statPictures, g_statWaitedOut, g_statNoCamera, g_upStaged, g_upImmediate, g_metaSent, g_metaSame);
+			logf("layer: last 30 s: %llu runs, %llu with her (%llu new pictures; %llu waited for in vain, %llu not waited for, %llu without a camera of "
+				 "their own); planes uploaded %llu from the staging ring, %llu through ReShade's upload; the frame's values uploaded %llu times, "
+				 "unchanged %llu",
+				g_statRuns, g_statDrawn, g_statPictures, g_statWaitedOut, g_statNotWaited, g_statNoCamera, g_upStaged, g_upImmediate, g_metaSent,
+				g_metaSame);
+			if (g_statRuns > 0)
+			{
+				const double n = double(g_statRuns), d = double(g_statDrawn > 0 ? g_statDrawn : 1);
+				logf("layer: per run, ms mean / worst: waited for her picture %.2f / %.1f, read it %.2f / %.1f (runs with her), "
+					 "uploaded %.2f / %.1f, the whole run %.2f / %.1f",
+					g_tWait.sum / d, g_tWait.worst, g_tFetch.sum / d, g_tFetch.worst, g_tCommit.sum / n, g_tCommit.worst, g_tRun.sum / n,
+					g_tRun.worst);
+			}
+			g_tWait = g_tFetch = g_tCommit = g_tRun = RunTime();
 			g_statRuns = g_statPictures = g_upStaged = g_upImmediate = g_metaSent = g_metaSame = 0;
-			g_statWaitedOut = g_statNoCamera = g_statDrawn = 0;
+			g_statWaitedOut = g_statNoCamera = g_statDrawn = g_statNotWaited = 0;
 		}
 
 		/// ASTRAFRAME, made once per device; false: it cannot be made (she is not drawn: the effect reads zeros).
@@ -536,18 +640,36 @@ namespace layer
 			g_statNoCamera += want == 0;
 			if (want == 0 || budget <= 0.0f || g_view == nullptr)
 				return;
+			if (g_waitGate.skipping() != g_waitSkipSaid)
+			{
+				g_waitSkipSaid = g_waitGate.skipping();
+				logf(g_waitSkipSaid ? "layer: her pictures come later than %.1f ms after the camera: not waited for (one run in %d tries)"
+									: "layer: her pictures come within %.1f ms again: waited for",
+					wait_rules::Gate::kCheapMs, wait_rules::Gate::kProbeEvery);
+			}
+			if (!g_waitGate.wait())
+			{
+				++g_statNotWaited;
+				return;
+			}
 			LARGE_INTEGER f, t0, t;
 			QueryPerformanceFrequency(&f);
 			QueryPerformanceCounter(&t0);
 			for (;;)
 			{
-				if (ring::latest_host_frame(g_view, g_header) >= want)
-					break;
+				const bool arrived = ring::latest_host_frame(g_view, g_header) >= want;
 				QueryPerformanceCounter(&t);
-				if (float(t.QuadPart - t0.QuadPart) * 1000.0f / float(f.QuadPart) > budget)
+				const double ms = double(t.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart);
+				if (arrived)
+				{
+					g_waitGate.waited(true, ms);
+					break;
+				}
+				if (ms > budget)
 				{
 					++g_waitTimeouts;
 					++g_statWaitedOut;
+					g_waitGate.waited(false, ms);
 					break;
 				}
 				YieldProcessor();
@@ -564,6 +686,7 @@ namespace layer
 
 		void on_begin_effects(effect_runtime *runtime, command_list *cmd, resource_view, resource_view)
 		{
+			const double run_began = now_ms();
 			++g_runs;
 			{
 				device *dev = runtime->get_device();
@@ -586,6 +709,11 @@ namespace layer
 				make_tone_lut(runtime); // on the present thread only (an upload): pretone waits for it (tone_ready)
 			if (!make_frame_meta(runtime))
 				return; // the effect reads zeros: she is not drawn, the game passes through
+			if (g_shownBind)
+			{
+				runtime->update_texture_bindings("ASTRASHOWN", g_shown.srv, g_shown.srv); // made at a Present (no runtime there)
+				g_shownBind = false;
+			}
 			bool on = g_active && (!hdr || g_toneLut.tex.handle != 0) && open_mapping();
 			if (hdr && on)
 				set_tone(runtime);
@@ -593,14 +721,21 @@ namespace layer
 			if (on)
 			{
 				++g_statDrawn;
+				const double t0 = now_ms();
 				wait_for_frame();
+				const double t1 = now_ms();
 				fetch(runtime, next);
+				g_tWait.add(t1 - t0);
+				g_tFetch.add(now_ms() - t1);
 			}
 			const ring::Frame &shown = next.ok ? next.frame : g_frame; // the picture this frame draws, once committed
 
 			frame_meta::Values v;
 			v.run = g_runs;
 			v.hdr = hdr;
+			v.input = hdr && g_inputPass;
+			v.input_depth = v.input && g_inDepth.copied;
+			v.tone_pair = v.input && g_shownPair; // the picture shown after the pass before, of the scene it sampled
 			view::Pose host;
 			float shadow;
 			{
@@ -663,7 +798,50 @@ namespace layer
 				}
 				v.sun = sun_map;
 			}
-			if (hdr)
+			// the game's upscaler's jitter: where in each pixel its depth was sampled this frame (asked at every run: it ages there)
+			{
+				upscaler_rules::Jitter before;
+				const upscaler_rules::Jitter j = upscaler::at_present(&before);
+				if (v.active)
+				{
+					v.jitter[0] = j.x, v.jitter[1] = j.y, v.jitter_api = j.api;
+					v.jitter_prev[0] = before.x, v.jitter_prev[1] = before.y, v.jitter_prev_api = before.api;
+				}
+			}
+			// her motion vectors into the upscaler's: the frame's matrices (latched with the jitter above) and how far she
+			// moved since the pass before, in the game camera's space
+			g_motionPass = false;
+			if (v.input)
+			{
+				const upscaler_rules::Motion m = upscaler::motion();
+				v.input_mv = g_inMv.copied;
+				v.motion = m.known;
+				std::memcpy(v.prev_clip, m.prev_clip, sizeof v.prev_clip);
+				v.mvec_scale[0] = m.mvec_scale[0], v.mvec_scale[1] = m.mvec_scale[1];
+				v.camera_motion = m.camera_motion == 1;
+				double feet[3];
+				if (v.active && enginelink::shown_feet(feet))
+				{
+					const uint64_t frame = g_passFrame;
+					const float d[3] = {float(feet[0] - g_feet[0]), float(feet[1] - g_feet[1]), float(feet[2] - g_feet[2])};
+					if (g_feetKnown && g_feetFrame + 1 == frame && double(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) < kStepM * kStepM)
+					{
+						to_camera(host, d, v.her_moved);
+						v.her_moved_known = true;
+					}
+					std::copy(feet, feet + 3, g_feet);
+					g_feetFrame = frame;
+					g_feetKnown = true;
+				}
+				g_motionPass = v.active && v.input_mv && v.motion;
+			}
+			if (v.input_depth)
+			{
+				// the depth the upscaler takes: the part of it the game drew is the tag's extent
+				v.depth_scale[0] = float(g_inDepth.w) / float(g_inDepth.desc.texture.width);
+				v.depth_scale[1] = float(g_inDepth.h) / float(g_inDepth.desc.texture.height);
+			}
+			else if (hdr)
 			{
 				// the depth buffer may be on its own padded grid, never assumed the same as the scene colour's: measured
 				// fresh this run (at its top), against whatever size ReShade's own depth add-on actually picked
@@ -680,7 +858,10 @@ namespace layer
 			}
 			float values[frame_meta::kTexels * 4];
 			frame_meta::pack(v, values);
+			const double t2 = now_ms();
 			commit(runtime, cmd, next, values);
+			g_tCommit.add(now_ms() - t2);
+			g_tRun.add(now_ms() - run_began);
 			log_uploads();
 		}
 
@@ -694,7 +875,11 @@ namespace layer
 			char name[64] = "";
 			runtime->get_technique_effect_name(technique, name);
 			if (std::strcmp(name, kEffect) == 0)
+			{
 				++g_herRuns;
+				if (g_inputPass)
+					g_inputRan = true; // its scene colour sampled (AstraToneHdr): the coming Present copies what the game shows of it
+			}
 		}
 
 		void on_destroy_effect_runtime(effect_runtime *runtime)
@@ -722,12 +907,219 @@ namespace layer
 		return g_active;
 	}
 
-	void set_hdr_pass(bool hdr, unsigned long long frame, uint32_t vp_w, uint32_t vp_h)
+	void set_hdr_pass(bool hdr, unsigned long long frame, uint32_t vp_w, uint32_t vp_h, bool input)
 	{
 		g_passFrame = frame;
 		g_hdrPass = hdr;
+		g_inputPass = hdr && input;
 		g_hdrVpW = vp_w;
 		g_hdrVpH = vp_h;
+		if (!hdr || !input)
+		{
+			g_inDepth.copied = g_inMv.copied = false; // copied for one pass only
+			g_motionPass = false;
+		}
+	}
+
+	namespace
+	{
+		/// What the game hands its upscaler (`native`, in `state`), copied through `cmd` into `c`'s texture: made (and bound
+		/// to its semantic) when there is none of its size and format yet. False: nothing copied (not D3D12, the state
+		/// unknown, no plain 2D texture with a view format this add-on knows).
+		bool copy_input(effect_runtime *runtime, command_list *cmd, InputCopy &c, uint64_t native, uint32_t state, uint32_t w, uint32_t h)
+		{
+			c.copied = false;
+			// D3D12_RESOURCE_STATES has no bit this high: Streamline's "state unknown" (a menu's tag)
+			if (runtime == nullptr || cmd == nullptr || native == 0 || state >= 0x80000000u)
+				return false;
+			device *dev = cmd->get_device();
+			if (dev->get_api() != device_api::d3d12 || runtime->get_device() != dev)
+				return false;
+			const resource game = {native};
+			const resource_desc d = dev->get_resource_desc(game);
+			const format typeless = format_to_typeless(d.texture.format);
+			const format typed = format_to_default_typed(typeless);
+			if (d.type != resource_type::texture_2d || d.texture.samples != 1 || d.texture.depth_or_layers != 1 || typed == typeless)
+			{
+				if (!c.failSaid)
+				{
+					c.failSaid = true;
+					logf("layer: the %s the game's upscaler takes is no plain 2D texture with a view format this add-on knows (format %u, %u "
+						 "samples): not copied",
+						c.what, uint32_t(d.texture.format), uint32_t(d.texture.samples));
+				}
+				return false;
+			}
+			if (c.layer.tex.handle == 0 || c.desc.texture.width != d.texture.width || c.desc.texture.height != d.texture.height ||
+				c.desc.texture.levels != d.texture.levels || c.desc.texture.format != typeless)
+			{
+				retire(c.layer); // a frame in flight may still read it
+				c.desc = resource_desc(d.texture.width, d.texture.height, 1, d.texture.levels, typeless, 1, memory_heap::default_,
+					resource_usage::shader_resource | resource_usage::copy_dest);
+				if (!dev->create_resource(c.desc, nullptr, resource_usage::shader_resource, &c.layer.tex))
+				{
+					c.layer = Layer();
+					c.desc = resource_desc();
+					return false;
+				}
+				char name[96];
+				std::snprintf(name, sizeof name, "Astra: the %s the game's upscaler takes", c.what);
+				dev->set_resource_name(c.layer.tex, name);
+				if (!dev->create_resource_view(c.layer.tex, resource_usage::shader_resource, resource_view_desc(typed), &c.layer.srv))
+				{
+					dev->destroy_resource(c.layer.tex); // never used by the GPU
+					c.layer = Layer();
+					c.desc = resource_desc();
+					return false;
+				}
+				// a new texture: bound once (the descriptor is written now; the copy below fills it in step from here on)
+				runtime->update_texture_bindings(c.semantic, c.layer.srv, c.layer.srv);
+				logf("layer: the %s the game's upscaler takes (%ux%u, format %u) is copied for her pass before it", c.what, d.texture.width,
+					d.texture.height, uint32_t(d.texture.format));
+			}
+			const resource_usage was = resource_usage(state);
+			if (was != resource_usage::copy_source)
+				cmd->barrier(game, was, resource_usage::copy_source);
+			cmd->barrier(c.layer.tex, resource_usage::shader_resource, resource_usage::copy_dest);
+			cmd->copy_resource(game, c.layer.tex);
+			cmd->barrier(c.layer.tex, resource_usage::copy_dest, resource_usage::shader_resource);
+			if (was != resource_usage::copy_source)
+				cmd->barrier(game, resource_usage::copy_source, was);
+			c.w = w != 0 && w <= d.texture.width ? w : d.texture.width;
+			c.h = h != 0 && h <= d.texture.height ? h : d.texture.height;
+			c.game = game;
+			c.state = was;
+			c.copied = true;
+			return true;
+		}
+
+		void say_mv_once(const char *fmt, ...)
+		{
+			if (g_mvWriteSaid)
+				return;
+			g_mvWriteSaid = true;
+			char line[256];
+			va_list args;
+			va_start(args, fmt);
+			std::vsnprintf(line, sizeof line, fmt, args);
+			va_end(args);
+			logf("%s", line);
+		}
+	}
+
+	bool copy_input_depth(effect_runtime *runtime, command_list *cmd, uint64_t depth, uint32_t state, uint32_t w, uint32_t h)
+	{
+		return copy_input(runtime, cmd, g_inDepth, depth, state, w, h);
+	}
+
+	bool copy_input_mv(effect_runtime *runtime, command_list *cmd, uint64_t mv, uint32_t state, uint32_t w, uint32_t h)
+	{
+		return copy_input(runtime, cmd, g_inMv, mv, state, w, h);
+	}
+
+	bool write_input_mv(effect_runtime *runtime, command_list *cmd, uint32_t vp_w, uint32_t vp_h)
+	{
+		if (!g_motionPass || !g_inMv.copied || runtime == nullptr || cmd == nullptr)
+			return false;
+		bool on = true; // the effect's switch (the overlay, livetune)
+		if (const effect_uniform_variable u = runtime->find_uniform_variable(kEffect, "HerMotion"); u.handle != 0)
+			runtime->get_uniform_value_bool(u, &on, 1);
+		if (!on)
+			return false;
+		// the effect's ASTRA_SIZED(AstraMotion_) of this pass's target size: ReShade makes a permutation per size
+		char name[48];
+		std::snprintf(name, sizeof name, "AstraMotion_%u_%u", vp_w, vp_h);
+		resource_view srv = {0};
+		if (const effect_texture_variable t = runtime->find_texture_variable(kEffect, name); t.handle != 0)
+			runtime->get_texture_binding(t, &srv, nullptr);
+		device *dev = cmd->get_device();
+		const resource ours = srv.handle != 0 ? dev->get_resource_from_view(srv) : resource{0};
+		if (ours.handle == 0)
+		{
+			say_mv_once("layer: the effect's %s is not found: her motion vectors are not written into the game's", name);
+			return false;
+		}
+		const resource_desc o = dev->get_resource_desc(ours), g = dev->get_resource_desc(g_inMv.game);
+		const uint32_t w = std::min({g_inMv.w, o.texture.width, g.texture.width}), h = std::min({g_inMv.h, o.texture.height, g.texture.height});
+		if (format_to_typeless(o.texture.format) != format_to_typeless(g.texture.format) || w == 0 || h == 0)
+		{
+			say_mv_once("layer: the game's motion vectors (format %u) are not of the effect's format (%u): hers are not written into them",
+				uint32_t(g.texture.format), uint32_t(o.texture.format));
+			return false;
+		}
+		const subresource_box box{0, 0, 0, w, h, 1};
+		const resource r[2] = {ours, g_inMv.game};
+		const resource_usage from[2] = {resource_usage::shader_resource, g_inMv.state}, to[2] = {resource_usage::copy_source, resource_usage::copy_dest};
+		cmd->barrier(2, r, from, to);
+		cmd->copy_texture_region(ours, 0, &box, g_inMv.game, 0, &box);
+		cmd->barrier(2, r, to, from);
+		++g_mvWrites;
+		say_mv_once("layer: her motion vectors are written into the game's (%ux%u, format %u) before its upscaler", w, h, uint32_t(g.texture.format));
+		return true;
+	}
+
+	void shown_at_present(command_queue *queue, swapchain *swap)
+	{
+		const bool ran = g_inputRan;
+		g_inputRan = false;
+		g_shownPair = false;
+		if (!ran || queue == nullptr || swap == nullptr)
+			return; // no pass into the upscaler's input this frame: nothing to pair the picture with
+		device *dev = swap->get_device();
+		if (dev == nullptr || dev->get_api() != device_api::d3d12)
+			return;
+		const resource bb = swap->get_current_back_buffer();
+		if (bb.handle == 0)
+			return;
+		const resource_desc d = dev->get_resource_desc(bb);
+		const format typeless = format_to_typeless(d.texture.format);
+		const format typed = format_to_default_typed(typeless, 0); // the values as stored (an sRGB picture stays encoded)
+		if (d.type != resource_type::texture_2d || d.texture.samples != 1 || typed == typeless)
+		{
+			if (!g_shownFailSaid)
+			{
+				g_shownFailSaid = true;
+				logf("layer: the presented picture (format %u, %u samples) cannot be copied: the game's tone curve is not measured",
+					uint32_t(d.texture.format), uint32_t(d.texture.samples));
+			}
+			return;
+		}
+		if (g_shown.tex.handle == 0 || g_shownDesc.texture.width != d.texture.width || g_shownDesc.texture.height != d.texture.height ||
+			g_shownDesc.texture.levels != d.texture.levels || g_shownDesc.texture.depth_or_layers != d.texture.depth_or_layers ||
+			g_shownDesc.texture.format != typeless)
+		{
+			retire(g_shown); // a frame in flight may still read it
+			g_shownDesc = resource_desc(d.texture.width, d.texture.height, d.texture.depth_or_layers, d.texture.levels, typeless, 1,
+				memory_heap::default_, resource_usage::shader_resource | resource_usage::copy_dest);
+			if (!dev->create_resource(g_shownDesc, nullptr, resource_usage::shader_resource, &g_shown.tex))
+			{
+				g_shown = Layer();
+				g_shownDesc = resource_desc();
+				return;
+			}
+			dev->set_resource_name(g_shown.tex, "Astra: the picture the game presented, for its tone curve");
+			if (!dev->create_resource_view(g_shown.tex, resource_usage::shader_resource, resource_view_desc(typed), &g_shown.srv))
+			{
+				dev->destroy_resource(g_shown.tex); // never used by the GPU
+				g_shown = Layer();
+				g_shownDesc = resource_desc();
+				return;
+			}
+			g_shownBind = true; // bound at the next run of the effects
+			logf("layer: the presented picture (%ux%u, format %u) is copied after her passes into the upscaler's input: the game's tone "
+				 "curve is measured from it",
+				d.texture.width, d.texture.height, uint32_t(d.texture.format));
+		}
+		command_list *cmd = queue->get_immediate_command_list();
+		if (cmd == nullptr)
+			return;
+		const resource r[2] = {bb, g_shown.tex};
+		const resource_usage from[2] = {resource_usage::present, resource_usage::shader_resource};
+		const resource_usage to[2] = {resource_usage::copy_source, resource_usage::copy_dest};
+		cmd->barrier(2, r, from, to);
+		cmd->copy_resource(bb, g_shown.tex);
+		cmd->barrier(2, r, to, from);
+		g_shownPair = !g_shownBind; // a texture made just now is bound at the next run: paired from the one after
 	}
 
 	void set_tone_wanted(bool wanted)

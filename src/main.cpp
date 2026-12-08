@@ -17,16 +17,21 @@
 #include "config_rules.h"
 #include "guard.h"
 #include "layer.h"
+#include "livetune.h"
 #include "link.h"
 #include "log.h"
 #include "pipe.h"
+#include "present_pace.h"
 #include "pretone.h"
 #include "provider.h"
+#include "upscaler.h"
 #include <windows.h>
+#include <share.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -41,6 +46,10 @@ namespace
 {
 	FILE *g_log = nullptr;
 	uint64_t g_frame = 0;
+	present_pace::Window g_presentPace; // how evenly the game presents, logged every 10 s (present_pace.h)
+	double g_presentMsSum = 0.0, g_presentMsWorst = 0.0; // this add-on's own time in Present, for the same line
+	unsigned g_presentN = 0;
+	double g_beginsMs = 0.0, g_linkMs = 0.0, g_callbackMs = 0.0, g_presentedMs = 0.0; // its parts (sums)
 	config::Settings g_settings;
 	uint32_t g_bbWidth = 0, g_bbHeight = 0;
 	bool g_started = false;
@@ -126,7 +135,7 @@ namespace
 		float exposure = g_settings.tone_exposure;
 		reshade::get_config_value(nullptr, "ASTRA", "ToneExposure", exposure);
 		layer::tone_exposure() = std::clamp(exposure, 0.1f, 8.0f);
-		pretone::path() = g_settings.tone_present ? 1 : 0;
+		pretone::path() = g_settings.tone_path;
 	}
 
 	void save_overlay_settings()
@@ -154,16 +163,58 @@ namespace
 	/// At the start of Present, before ReShade renders its effects: her placement and the newest camera go to
 	/// the engine, and the compositor learns the camera of the frame being presented. (After the effects - the
 	/// reshade_present event - her picture would land one frame behind the world: a ghost on every fast turn.)
-	void on_present(command_queue *, swapchain *swap, const rect *, const rect *, uint32_t, const rect *)
+	void on_present(command_queue *queue, swapchain *swap, const rect *, const rect *, uint32_t, const rect *)
 	{
+		LARGE_INTEGER began, hz, mark;
+		QueryPerformanceCounter(&began);
+		QueryPerformanceFrequency(&hz);
+		const auto since = [&](LARGE_INTEGER &from) {
+			LARGE_INTEGER t;
+			QueryPerformanceCounter(&t);
+			const double ms = double(t.QuadPart - from.QuadPart) * 1000.0 / double(hz.QuadPart);
+			from = t;
+			return ms;
+		};
+		mark = began;
 		pretone::present_begins(); // first: no pass of hers on a recording thread from here to ReShade's Present work's end
+		g_beginsMs += since(mark);
+		layer::shown_at_present(queue, swap); // what the game shows of the scene her pass before its upscaler sampled
+		g_presentedMs += since(mark);
 		++g_frame;
+		{
+			present_pace::Report r;
+			if (g_presentPace.present(double(began.QuadPart) / double(hz.QuadPart), r))
+			{
+				char line[200];
+				present_pace::format(r, line, sizeof line);
+				const double n = g_presentN ? double(g_presentN) : 1.0;
+				logf("%s; this add-on at Present %.2f ms mean, %.1f worst (waiting on her passes %.2f, the link %.2f - of it the "
+					 "provider's callback %.2f -, after %.2f)",
+					line, g_presentMsSum / n, g_presentMsWorst, g_beginsMs / n, g_linkMs / n, g_callbackMs / n, g_presentedMs / n);
+				// a provider's present callback is paid at every frame of the game (astra_provider.h): say so once a minute
+				static ULONGLONG warned_at = 0;
+				if (g_callbackMs / n > 1.0 && GetTickCount64() - warned_at > 60000)
+				{
+					warned_at = GetTickCount64();
+					logf("WARNING: the provider's present callback takes %.2f ms of every frame: the game loses that much of each one "
+						 "(no WriteProcessMemory, VirtualQuery or other address-space calls there: astra_provider.h)",
+						g_callbackMs / n);
+				}
+				g_presentMsSum = g_presentMsWorst = g_beginsMs = g_linkMs = g_callbackMs = g_presentedMs = 0.0;
+				g_presentN = 0;
+			}
+		}
 		if (!g_started)
 		{
 			g_started = true; // threads start here, not in DllMain (loader lock)
 			g_presenter = swap != nullptr ? swap->get_device() : nullptr;
 			pipeserver::start();
 			enginelink::start(g_settings.port, g_settings.token);
+			// the game's upscaler's jitter (upscaler.h); [ASTRA] UpscalerJitter=0 leaves the game's imports alone
+			if (std::strcmp(reshade_ini_value("ASTRA", "UpscalerJitter").c_str(), "0") != 0)
+				upscaler::install();
+			else
+				logf("upscaler: [ASTRA] UpscalerJitter=0: the game's imports are left alone");
 		}
 		if (swap != nullptr)
 		{
@@ -179,7 +230,10 @@ namespace
 			std::lock_guard<std::mutex> lock(g_frameLock);
 			g_begunEarly = g_frameBegun;
 		}
+		since(mark);
 		begin_frame(); // nothing if it ran at this frame's tonemapper
+		g_linkMs += since(mark);
+		g_callbackMs += enginelink::stats().callback_ms;
 		{
 			std::lock_guard<std::mutex> lock(g_frameLock);
 			if (g_begunEarly && enginelink::stats().provider_fresh)
@@ -197,7 +251,15 @@ namespace
 			g_earlyFrames = g_camerasBetween = 0;
 			g_nextTimingLog = GetTickCount64() + 30000;
 		}
+		since(mark);
 		pretone::presented(swap, g_bbWidth, g_bbHeight);
+		g_presentedMs += since(mark);
+		LARGE_INTEGER ended;
+		QueryPerformanceCounter(&ended);
+		const double ms = double(ended.QuadPart - began.QuadPart) * 1000.0 / double(hz.QuadPart);
+		g_presentMsSum += ms;
+		g_presentMsWorst = ms > g_presentMsWorst ? ms : g_presentMsWorst;
+		++g_presentN;
 	}
 
 	/// The threads stop with the device they started for - here, not in DllMain: ReShade unloads its add-ons right
@@ -229,6 +291,7 @@ namespace
 			ps.malformed, provider::refused() ? "  REFUSED values" : "");
 		ImGui::TextDisabled("%s", layer::status());
 		ImGui::TextDisabled("%s", pretone::status());
+		ImGui::TextDisabled("%s", upscaler::status());
 		bool changed = false;
 		changed |= ImGui::Checkbox("Show Astra", &enginelink::enabled());
 		ImGui::SameLine();
@@ -304,17 +367,30 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 			const std::string seeded = seed_reshade_ini();
 			const config::ReShadeKeys astra { widen(reshade_ini_value("ASTRA", "Port")), widen(reshade_ini_value("ASTRA", "Token")) };
 			g_settings = config::load(astra);
-			_wfopen_s(&g_log, g_settings.log_path.c_str(), L"a");
+			g_log = _wfsopen(g_settings.log_path.c_str(), L"a", _SH_DENYWR); // readable while the game runs (_wfopen_s shares nothing)
 			logf("---- Astra (astra-reshade) loaded; settings from %ls; engine port %d%s; tone: exposure %.2f, path %s%s%s", g_settings.source.c_str(),
-				g_settings.port, g_settings.token.empty() ? "" : ", token set", g_settings.tone_exposure, g_settings.tone_present ? "present" : "auto",
+				g_settings.port, g_settings.token.empty() ? "" : ", token set", g_settings.tone_exposure, g_settings.tone_path == 1 ? "present" : g_settings.tone_path == 2 ? "upscaler" : "auto",
 				g_settings.tone_engine.empty() ? "" : ", engine ", g_settings.tone_engine.c_str());
 			if (!seeded.empty())
 				logf("ReShade.ini: set what her effect needs and it lacked:%s", seeded.c_str());
+			// the game's profile's [reshade] keys, over ReShade.ini's own (config_rules::ReShadeKey) - here, while ReShade
+			// loads add-ons, before its generic-depth add-on reads them at the game's first device
+			std::string forced;
+			for (const config_rules::ReShadeKey &k : g_settings.reshade)
+			{
+				reshade::set_config_value(nullptr, k.section.c_str(), k.key.c_str(), k.value.c_str());
+				forced += ' ' + k.section + '.' + k.key + '=' + k.value;
+			}
+			if (!forced.empty() || g_settings.reshade_refused != 0)
+				logf("ReShade.ini: set by the game's profile ([reshade]):%s%s", forced.empty() ? " nothing" : forced.c_str(),
+					g_settings.reshade_refused != 0 ? " (some lines were not SECTION.Key=value: left out)" : "");
 		}
 		guard::install();
 		load_overlay_settings();
 		layer::install();
+		livetune::install(g_settings.log_path.substr(0, g_settings.log_path.find_last_of(L"\\/") + 1)); // astra-tune.ini beside the log
 		pretone::install(begin_frame, g_settings.tone_engine);
+		upscaler::register_events();
 		reshade::register_event<reshade::addon_event::present>(on_present);
 		reshade::register_event<reshade::addon_event::destroy_device>(on_destroy_device);
 		reshade::register_overlay("Astra", on_overlay);
@@ -325,6 +401,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 			pipeserver::stop(); // already stopped with their device (on_destroy_device): nothing to join
 			enginelink::stop();
 		}
+		upscaler::uninstall(); // the game's imports back before this module is unmapped (with the guard its reads run under)
 		guard::uninstall(); // never leave a vectored handler pointing into this module once it is unmapped
 		reshade::unregister_addon(module);
 		if (g_log)

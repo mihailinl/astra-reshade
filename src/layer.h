@@ -5,6 +5,14 @@
 #include "view.h"
 #include <cstdint>
 
+namespace reshade::api
+{
+	struct effect_runtime;
+	struct command_list;
+	struct command_queue;
+	struct swapchain;
+}
+
 namespace layer
 {
 	/// From DllMain: subscribes to ReShade's effect events.
@@ -18,8 +26,28 @@ namespace layer
 	/// `frame`: the present it belongs to (pretone's count; set at every present too) - the clock of the staging ring
 	/// her planes are uploaded from. `vp_w`/`vp_h` (hdr only): the tonemapper's viewport - her copy's size - so the
 	/// depth uv scale (frame_meta's, for a game whose depth buffer is on a padded grid too) can be measured fresh
-	/// every run, against whatever size ReShade's own depth add-on actually picked.
-	void set_hdr_pass(bool hdr, unsigned long long frame, uint32_t vp_w = 0, uint32_t vp_h = 0);
+	/// every run, against whatever size ReShade's own depth add-on actually picked. `input` (hdr only): the scene colour is
+	/// the game's upscaler's input (pretone's Path=upscaler) - frame_meta::kInput.
+	void set_hdr_pass(bool hdr, unsigned long long frame, uint32_t vp_w = 0, uint32_t vp_h = 0, bool input = false);
+	/// Her pass into the upscaler's input, right before set_hdr_pass(true, ..., input): the depth the game hands its upscaler
+	/// (`depth`, a D3D12 resource in `state` - D3D12_RESOURCE_STATES; its image w x h at the corner, 0: all of it) copied
+	/// through `cmd` into the effect's own texture (ASTRAINPUTDEPTH), in step with the pass - never bound in its place: a
+	/// binding is written on the CPU at once, while the pass is executed when the GPU gets to the game's command list.
+	/// false (nothing copied - none tagged, its state unknown, not Direct3D 12): the effect tests her against ReShade's
+	/// depth add-on's pick. Cleared at set_hdr_pass(false).
+	bool copy_input_depth(reshade::api::effect_runtime *runtime, reshade::api::command_list *cmd, uint64_t depth, uint32_t state, uint32_t w, uint32_t h);
+	/// The same for the motion vectors the game hands its upscaler (ASTRAINPUTMV): the effect keeps them where she is not
+	/// and writes hers where she is (AstraMotion_<w>_<h>), and write_input_mv copies that back into the game's.
+	bool copy_input_mv(reshade::api::effect_runtime *runtime, reshade::api::command_list *cmd, uint64_t mv, uint32_t state, uint32_t w, uint32_t h);
+	/// After her pass into the upscaler's input ran (its effects' size vp_w x vp_h): the motion vectors it made copied into
+	/// the game's, through `cmd`, before the upscaler reads them - when copy_input_mv copied them for this pass, the frame's
+	/// matrices were known and the effect's HerMotion is on. False: the game's are left as they are.
+	bool write_input_mv(reshade::api::effect_runtime *runtime, reshade::api::command_list *cmd, uint32_t vp_w, uint32_t vp_h);
+	/// At every Present (after pretone::present_begins: no pass of hers is recorded meanwhile), before ReShade's own work
+	/// there: when a pass into the upscaler's input ran this frame, the picture the game presents is copied (ASTRASHOWN)
+	/// through the queue's immediate command list - the next such pass pairs it with the scene colour this one sampled,
+	/// and so measures the game's tone curve (frame_meta::kInput z). Direct3D 12 only.
+	void shown_at_present(reshade::api::command_queue *queue, reshade::api::swapchain *swap);
 	/// pretone may draw her pass before the tonemapper (an Unreal game): only then is the tone table made - on the
 	/// present thread, the next time the effects run there. Elsewhere nothing of it exists.
 	void set_tone_wanted(bool wanted);

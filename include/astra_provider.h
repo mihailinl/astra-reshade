@@ -25,7 +25,9 @@
  *                                                     astra_provider_camera (with <far>: astra_provider_camera2)
  *   A <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <vx> <vy> <vz> <speed> <0|1> <scale>    astra_provider_avatar
  *   N <point>                                                                             astra_provider_anchor
+ *   B <0|1>                                                                               astra_provider_carried
  *   K <name> <value|null>                                                                 astra_provider_param
+ *   W <scale|null>                                                                        astra_provider_time
  *   V <0|1>                                                                               astra_provider_visible
  *   L <tx> <ty> <tz> <r> <g> <b> <intensity> <visible>                                    astra_provider_light
  *   P <state> | T <token> | R                                                             astra_provider_cue
@@ -33,7 +35,8 @@
  *   E <engine>                                                                            astra_provider_engine
  *   M <text>                                                                              astra_provider_log
  * A frame's lines may come in one write ("A ...\nC ...\n"); send the avatar BEFORE the camera.
- * astra_provider_on_present has no line: a pipe cannot call back.
+ * astra_provider_on_present has no line: a pipe cannot call back. Nor have astra_provider_feet and astra_provider_ground:
+ * a pipe cannot read her feet back to cast its rays from.
  */
 #ifndef ASTRA_PROVIDER_H
 #define ASTRA_PROVIDER_H
@@ -44,8 +47,11 @@ extern "C" {
 
 /* 1: camera, avatar, visible, light, cue, identity.
  * 2: + camera2 (the far plane), anchor, param, log, on_present.
- * 3: + engine. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
-#define ASTRA_PROVIDER_VERSION 3
+ * 3: + engine.
+ * 4: + carried.
+ * 5: + time.
+ * 6: + feet, ground. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
+#define ASTRA_PROVIDER_VERSION 6
 
 #ifdef ASTRA_PROVIDER_EXPORTS
 #define ASTRA_PROVIDER_API __declspec(dllexport)
@@ -82,11 +88,39 @@ ASTRA_PROVIDER_API void astra_provider_avatar(const double pos[3], const float f
  * with the seat point puts her pelvis on a seat. Kept until changed; NULL or "" = "feet". Version 2. */
 ASTRA_PROVIDER_API void astra_provider_anchor(const char *point);
 
+/* Something carries her - a car she sits in, a lift, a moving platform - and the air around her moves with it: her
+ * placement's motion is then not her travel through the air, and her hair and clothes feel none of it (in a car they
+ * streamed as if she ran beside it). Kept until changed; 0 (the default) = she moves through still air. Version 4. */
+ASTRA_PROVIDER_API void astra_provider_carried(int carried);
+
 /* One more animator parameter for her animation set, beside speed and airborne: a RAW fact (a number; a bool
  * as 1/0), never a decision - what it means is her set's call. name: [A-Za-z_][A-Za-z0-9_]*, <= 32 characters.
  * Kept and sent with every placement until changed; a NaN value hands it back to the set's default. At most 16
  * (more are refused). Version 2. */
 ASTRA_PROVIDER_API void astra_provider_param(const char *name, float value);
+
+/* How fast the game's WORLD runs against the wall clock - a raw fact: 0.3 while a bullet time or a Sandevistan slows it
+ * to 30 %, above 1 for a fast-forward (at most 4); NaN when it runs at its own rate again. Her body (her clips, her
+ * hair's and clothes' springs, her breath) follows it; her voice does not. Kept until changed and said again to every
+ * engine connection; call it when the rate CHANGES (a level, not a stream). A paused world is no scale: hide her
+ * (astra_provider_visible) instead. Refused: a negative or infinite scale. Version 5. */
+ASTRA_PROVIDER_API void astra_provider_time(float scale);
+
+/* Her feet - the ankles of her body, the bones leftFoot and rightFoot - where the picture of her the add-on composited last
+ * shows them (absolute world, glTF metres; moved along with her as that picture is): to find the ground under each
+ * (astra_provider_ground). Returns which it wrote: 1 = left, 2 = right, 3 = both; 0 = none known (no picture of her for a
+ * quarter of a second, a 2D character, an engine that streams no bones). Either pointer may be NULL. Version 6. */
+ASTRA_PROVIDER_API int astra_provider_feet(double left[3], double right[3]);
+
+/* The ground under her feet, as the game found it - a ray down from a little above each foot (astra_provider_feet),
+ * through the game's static world, never her own collider. Per foot six numbers: a point of the ground under it
+ * (absolute world, glTF) and the ground's up there (its surface normal, any length; zero = straight up). mask: 1 = left
+ * is given, 2 = right; a side you found nothing under is left out. Her legs set her feet on it: her pelvis goes down to
+ * the lower foot's ground, the other leg bends onto the higher, a planted foot lies on a slope; ground farther from her
+ * `pos` than about a stair and a half is not hers and is ignored. Sent with her placement while younger than a quarter
+ * of a second and while her anchor is her feet: call it each frame you have rays, and stop while she is in the air or
+ * seated (without it she stands on the flat floor at her `pos`). Version 6. */
+ASTRA_PROVIDER_API void astra_provider_ground(const double left[6], const double right[6], int mask);
 
 /* 0: she is not shown (a menu, a loading screen, the game paused). Default 1. A provider that stops
  * sending cameras hides her too (after ~0.3 s). */
@@ -120,7 +154,12 @@ ASTRA_PROVIDER_API void astra_provider_log(const char *line);
  * anything - so a camera written inside it IS the frame being presented (the add-on's camera delay does not
  * apply to it). One provider at a time: a second registration replaces the first. NULL unregisters - do it
  * before your module unloads. Contain your own faults in it (the add-on does not wrap it: fault guards of two
- * modules must not nest). Version 2. */
+ * modules must not nest). Version 2.
+ * Every millisecond in it is a millisecond of every frame of the game: keep it well under one. No call that waits
+ * on the process's address-space lock there - WriteProcessMemory, VirtualQuery, VirtualProtect, VirtualAlloc: a game
+ * streaming its world holds that lock all the time, and five WriteProcessMemory calls a frame cost The Witcher 3
+ * 14 ms of every frame (33-38 fps where it made 144, 2026-12-07). The add-on logs the callback's time every 10 s
+ * (`pace:`) and warns when it passes a millisecond. */
 ASTRA_PROVIDER_API void astra_provider_on_present(void (*callback)(void *context), void *context);
 
 #ifdef __cplusplus
