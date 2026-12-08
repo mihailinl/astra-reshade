@@ -111,6 +111,7 @@ namespace upscaler_rules
 				m_next = (m_next + 1) % kSlots;
 			}
 			*s = Slot{true, viewport, frame, x, y, motion};
+			m_unclaimed = static_cast<int>(s - m_slots);
 		}
 
 		/// Streamline: (viewport, frame) evaluated - its constants' jitter is the frame's. kAnyViewport: the inputs named
@@ -120,14 +121,27 @@ namespace upscaler_rules
 			const Slot *s = find(viewport, frame);
 			if (s == nullptr)
 				return false;
+			m_unclaimed = -1;
 			take(Jitter{s->x, s->y, kStreamline}, s->motion);
 			return true;
 		}
 
-		/// FidelityFX, XeSS: an evaluation carrying its own jitter (no matrices read: her motion vectors are not written).
-		void evaluated_with(int api, float x, float y)
+		/// FidelityFX, XeSS: an evaluation carrying its own jitter. Its matrices are those of the newest Streamline
+		/// constants set since the last evaluation, when their jitter is this one up to each axis' sign (the APIs' signs
+		/// may differ): Cyberpunk with XeSS keeps setting Streamline's constants every frame (2026-12-08), and her motion
+		/// vectors need them. Else none (her motion vectors are not written). True: the matrices were taken.
+		bool evaluated_with(int api, float x, float y)
 		{
-			take(Jitter{x, y, api}, Motion());
+			Motion motion;
+			if (m_unclaimed >= 0)
+			{
+				const Slot &s = m_slots[m_unclaimed];
+				if (same_jitter(s.x, x) && same_jitter(s.y, y))
+					motion = s.motion;
+			}
+			m_unclaimed = -1;
+			take(Jitter{x, y, api}, motion);
+			return motion.known;
 		}
 
 		/// Once per present: the jitter of the newest evaluation, or none when no evaluation came for kStale presents.
@@ -180,8 +194,15 @@ namespace upscaler_rules
 			m_sinceEval = 0;
 		}
 
+		static bool same_jitter(float a, float b)
+		{
+			return std::fabs(std::fabs(a) - std::fabs(b)) < 1e-3f;
+		}
+
 		Slot m_slots[kSlots] = {};
 		int m_next = 0;
+		/// The slot the newest constants were written to, until an evaluation claims it (-1: none since).
+		int m_unclaimed = -1;
 		Jitter m_newest, m_lastPresented;
 		Motion m_newestMotion, m_motionPresented;
 		int m_sinceEval = kStale;
@@ -284,4 +305,74 @@ namespace upscaler_rules
 		PerType m_types[kTypes];
 		int m_lines = 0;
 	};
+
+	/// A state a texture is in where an upscaler reads it (D3D12_RESOURCE_STATES - the values of ReShade's
+	/// resource_usage): a shader resource and nothing that writes. XeSS's params do not say the state of its inputs, so
+	/// upscaler.cpp takes it from the game's barriers, and only one of these counts: a barrier that puts the texture back
+	/// to being drawn into for the next frame, recorded on another thread before XeSS's call, must not.
+	inline bool read_state(uint32_t s)
+	{
+		constexpr uint32_t shader_resource = 0x40 | 0x80;
+		// render target, unordered access, depth write, stream out, copy dest, resolve dest; ReShade's `general`
+		constexpr uint32_t writes = 0x4 | 0x8 | 0x10 | 0x100 | 0x400 | 0x1000 | 0x80000000u;
+		return (s & shader_resource) != 0 && (s & writes) == 0;
+	}
+
+	/// A FidelityFX resource state (FfxApiResourceState, ffx_api_types.h) as the D3D12 state it stands for (its DX12
+	/// backend's mapping) - only the states an upscaler's input is read in; 0 for any other (her pass is then not drawn).
+	inline uint32_t d3d12_state_of_ffx(uint32_t s)
+	{
+		constexpr uint32_t compute_read = 1u << 2, pixel_read = 1u << 3, copy_src = 1u << 4;
+		if (s == compute_read)
+			return 0x40; // NON_PIXEL_SHADER_RESOURCE
+		if (s == pixel_read)
+			return 0x80; // PIXEL_SHADER_RESOURCE
+		if (s == (pixel_read | compute_read))
+			return 0xc0;
+		if (s == (copy_src | compute_read))
+			return 0xac3; // GENERIC_READ
+		return 0;
+	}
+
+	/// What her pass before an upscaler called with its inputs (XeSS's execute params, FidelityFX's dispatch description)
+	/// reads of the call: the input size (the render resolution), where the colour, motion vectors and depth sit in their
+	/// textures (FidelityFX: at the corner), those textures' own sizes (their D3D12 descriptions; 0 x 0: none given) and
+	/// the output's.
+	struct Inputs
+	{
+		uint32_t in_w = 0, in_h = 0;
+		uint32_t colour_base[2] = {}, mv_base[2] = {}, depth_base[2] = {};
+		uint32_t colour_w = 0, colour_h = 0, mv_w = 0, mv_h = 0, depth_w = 0, depth_h = 0, out_w = 0, out_h = 0;
+	};
+
+	/// Which of the inputs her pass uses: the colour (she is drawn into it - not: she is drawn at presentation), the depth
+	/// (she is tested against it), the motion vectors (hers are written into them). `why`: the colour refused.
+	struct InputUse
+	{
+		bool colour = false, depth = false, mv = false;
+		const char *why = "";
+	};
+
+	inline InputUse use_inputs(const Inputs &x)
+	{
+		InputUse u;
+		// an input size outside the colour texture: not the params' layout this add-on reads (another SDK version)
+		if (x.in_w == 0 || x.in_h == 0 || x.colour_w < x.in_w || x.colour_h < x.in_h)
+		{
+			u.why = "the input size is not within the input colour's texture (params of another layout?)";
+			return u;
+		}
+		if (x.colour_base[0] != 0 || x.colour_base[1] != 0)
+		{
+			u.why = "the input colour is off its texture's corner"; // pretone draws at the corner
+			return u;
+		}
+		u.colour = true;
+		u.depth = x.depth_w >= x.in_w && x.depth_h >= x.in_h && x.depth_base[0] == 0 && x.depth_base[1] == 0;
+		// motion vectors at the OUTPUT size (XeSS's HIGH_RES_MV, FSR's display-resolution vectors) are not written into:
+		// hers are made at the input's
+		const bool high_res = x.out_w > x.in_w && x.mv_w >= x.out_w && x.mv_h >= x.out_h;
+		u.mv = !high_res && x.mv_w >= x.in_w && x.mv_h >= x.in_h && x.mv_base[0] == 0 && x.mv_base[1] == 0;
+		return u;
+	}
 }

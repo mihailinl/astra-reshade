@@ -20,6 +20,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include <RED4ext/RED4ext.hpp>
 #include <RED4ext/Scripting/Natives/Generated/ent/EntityID.hpp>
+#include <RED4ext/Scripting/Natives/Generated/game/StatsObjectID.hpp>
 #include <RED4ext/Scripting/Natives/ScriptGameInstance.hpp>
 #include <RED4ext/Scripting/Natives/Transform.hpp>
 #include <RED4ext/Scripting/Stack.hpp>
@@ -28,7 +29,9 @@
 #include "core.h"
 #include "../../common/astra_addon.hpp"
 #include "../../common/follow.hpp"
+#include "../../common/health_rules.hpp"
 #include "../../common/sun.hpp"
+#include "../../common/world_rate.hpp"
 
 #include <windows.h>
 
@@ -82,6 +85,7 @@ struct Settings
 	int probe = 0;          // write the camera every 100 ms into cam-now.txt (the FOV measurement)
 	int ground = 1;         // trace the ground under her
 	int ride = 1;           // in V's car she sits in the passenger seat (0: hidden while he drives)
+	int world_time = 1;     // her body slows with the world (a Sandevistan, the scanner): world_rate.hpp (0: never)
 	int photo_mode = 1;     // in the photo mode she stays on screen, standing still (0: hidden). The game's own photo
 	                        // never has her (it is taken from its render, before ReShade); a Steam or Game Bar shot has
 	int cam_data = 0;       // debug: log GetActiveCameraData's raw floats every 2 s
@@ -173,6 +177,7 @@ void read_settings()
 	g_set.sun_hour = ini_float(L"sun", L"Hour", -1, p);
 	g_set.sun_lit = static_cast<int>(ini_float(L"sun", L"Lit", 0, p));
 	g_set.photo_mode = static_cast<int>(ini_float(L"her", L"PhotoMode", 1, p));
+	g_set.world_time = static_cast<int>(ini_float(L"her", L"WorldTime", 1, p));
 }
 
 // ---- RTTI helpers ----
@@ -289,10 +294,17 @@ void recon2()
 	};
 	if (!words.empty())
 	{
-		fprintf(f, "#### types\n");
-		rtti->types.for_each([&](const CName &n, rtti::IType *&) {
-			if (match(n.ToString()))
-				fprintf(f, "%s\n", n.ToString());
+		fprintf(f, "#### types (an enum with its values)\n");
+		rtti->types.for_each([&](const CName &n, rtti::IType *&t) {
+			if (!match(n.ToString()))
+				return;
+			fprintf(f, "%s\n", n.ToString());
+			if (t && t->GetType() == rtti::ERTTIType::Enum)
+			{
+				const CEnum *e = static_cast<const CEnum *>(t);
+				for (uint32_t i = 0; i < e->hashList.size() && i < e->valueList.size(); i++)
+					fprintf(f, "   %s = %lld\n", e->hashList[i].ToString() ? e->hashList[i].ToString() : "?", static_cast<long long>(e->valueList[i]));
+			}
 		});
 		fprintf(f, "#### global functions\n");
 		rtti->funcs.for_each([&](const CName &n, CGlobalFunction *&fn) {
@@ -700,6 +712,34 @@ void set_visible(int v)
 	logf("visible %d", v);
 }
 
+// How fast the game's world runs, told to the add-on when it changes: the simulation clock against the wall over a
+// quarter second (common/world_rate.hpp) - 0.15-0.41 while the scanner is up (measured 2026-12-08), lower under a
+// Sandevistan. Her body slows with it, her voice does not. `shown`: she is in the world this tick; a hidden tick, a
+// still world (a pause, a load, the photo mode) is her own time again.
+void say_world_rate(bool shown, uint64_t sim_ticks)
+{
+	static astra::world_rate::Rate rate;
+	static float said = astra::world_rate::Rate::kOwn;
+	if (!g_addon.time || !g_b.sim_time)
+		return;
+	LARGE_INTEGER q, f;
+	QueryPerformanceCounter(&q);
+	QueryPerformanceFrequency(&f);
+	const float s = rate.tick(double(q.QuadPart) / double(f.QuadPart), double(sim_ticks) / 1e7, shown && g_set.world_time && sim_ticks != 0);
+	if ((s != s && said != said) || s == said)
+		return;
+	said = s;
+	g_addon.time(s);
+	static int lines = 0;
+	if (lines++ < 200)
+	{
+		if (s != s)
+			logf("the world runs at its own rate: her body too");
+		else
+			logf("the world runs at %.2f: her body with it", s);
+	}
+}
+
 // The ground under (x, y): a ray down through the Static collision group, from above the higher of her and his feet
 // to below the lower. A hit higher than a step above his feet is a car roof, a table, a crate - not hers (NaN).
 double trace_ground(IScriptable *sq, double x, double y, double her_z, double his_z)
@@ -1031,6 +1071,154 @@ void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z)
 	}
 }
 
+// GetAllBlackboardDefs().<def_name>: the definition (into `all`, which must outlive both) and the id of its <field>
+// (inside the definition). Null: something on the way was not there.
+void *bb_field_id(Handle<IScriptable> &all, const char *def_name, const char *field, Handle<IScriptable> **def_out)
+{
+	StackArgs_t none;
+	if (!ExecuteGlobalFunction("GetAllBlackboardDefs", &all, none) || !all)
+		return nullptr;
+	CProperty *dp = all->GetType()->GetProperty(def_name);
+	if (!dp)
+		return nullptr;
+	Handle<IScriptable> *def = dp->GetValuePtr<Handle<IScriptable>>(all.GetPtr());
+	if (!def || !*def)
+		return nullptr;
+	CProperty *fp = (*def)->GetType()->GetProperty(field);
+	if (!fp)
+		return nullptr;
+	if (def_out)
+		*def_out = def;
+	return fp->GetValuePtr<uint8_t>(def->GetPtr());
+}
+
+// An Int32 field of the player's own state machine blackboard (PlayerStateMachine.<field>: Combat, Locomotion,
+// HighLevel, Vision, Zones - a local blackboard, not BlackboardSystem.Get's), read through
+// PlayerPuppet.GetPlayerStateMachineBlackboard. ok=false: something on the way was not there.
+int32_t psm_int(IScriptable *player, const char *field, bool &ok)
+{
+	ok = false;
+	if (!player)
+		return 0;
+	Handle<IScriptable> all;
+	void *id = bb_field_id(all, "PlayerStateMachine", field, nullptr);
+	CBaseFunction *gb = id ? player->GetType()->GetFunction("GetPlayerStateMachineBlackboard") : nullptr;
+	Handle<IScriptable> board;
+	if (!gb || !invoke(player, gb, &board, {}) || !board)
+		return 0;
+	CBaseFunction *gi = board->GetType()->GetFunction("GetInt");
+	int32_t v = 0;
+	if (!gi || !invoke(board.GetPtr(), gi, &v, { id }))
+		return 0;
+	ok = true;
+	return v;
+}
+
+// The player's state for her animation set: RAW facts - the game's own enum values under the names of their fields;
+// what a value means is her animation set's call (`when = ["combat == 1"]`), never this provider's. Kept in the add-on
+// as parameters (a level, sent with every placement), so each goes out only when it changes. The values of the game's
+// enums: astra-recon2.txt with [debug] ReconWords = gamePSM.
+struct PlayerFacts
+{
+	static constexpr int kCount = 5;
+	static constexpr const char *kFields[kCount] = { "Combat", "Locomotion", "HighLevel", "Vision", "Zones" };
+	static constexpr const char *kParams[kCount] = { "combat", "locomotion", "high_level", "vision", "zones" };
+	int32_t value[kCount] = {};
+	bool ok[kCount] = {}, sent[kCount] = {};
+	ULONGLONG at = 0;
+};
+PlayerFacts g_facts;
+
+// V's health as a fraction of his max: StatPoolsSystem.GetStatPoolValue(StatsObjectID of V, Health, perc = true) / 100
+// (gameStatPoolsSystem's natives and gamedataStatPoolType.Health = 17: astra-recon2.txt, CP 2.5). ok=false: something
+// on the way was not there.
+float v_health(IScriptable *player, bool &ok)
+{
+	ok = false;
+	static const char *const kPools[] = { "gameStatPoolsSystem", "gameIStatPoolsSystem", nullptr };
+	IScriptable *pools = player ? game_system(kPools) : nullptr;
+	if (!pools)
+		return 0.0f;
+	static CBaseFunction *get = nullptr, *id_fn = nullptr;
+	static bool looked = false;
+	if (!looked)
+	{
+		looked = true;
+		get = pools->GetType()->GetFunction("GetStatPoolValue");
+		if (get && (get->params.size() != 3 || type_name(get->params[0]->type) != "gameStatsObjectID"))
+			get = nullptr;
+		id_fn = getter(player->GetType(), "GetEntityID", "entEntityID");
+		logf("health: StatPoolsSystem.GetStatPoolValue %p, V's entity id %p", get, id_fn);
+	}
+	if (!get || !id_fn)
+		return 0.0f;
+	ent::EntityID id{};
+	if (!call(player, id_fn, &id))
+		return 0.0f;
+	game::StatsObjectID of{};
+	of.entityHash = id.hash;
+	of.idType = game::StatIDType::EntityID;
+	int32_t pool = 17; // gamedataStatPoolType.Health
+	bool perc = true;
+	float v = 0.0f;
+	if (!invoke(pools, get, &v, { &of, &pool, &perc }))
+		return 0.0f;
+	ok = true;
+	return v / 100.0f;
+}
+
+// V's health for her pack: the `health` parameter and the pack's own `hurt` token (common/health_rules.hpp). Read only
+// while she is shown: the main menu's world has a V of its own at 0 health (seen 2026-12-08 13:07, `health 0.000` before
+// the save loaded). A gap in the reads (a load, a menu) starts over, so a loaded save's lower health is no hurt.
+void send_health(IScriptable *player, ULONGLONG now)
+{
+	static astra::health_rules::Health rules;
+	static ULONGLONG last_read = 0, next = 0;
+	static int said = 0;
+	if (now < next)
+		return;
+	next = now + 250;
+	bool ok = false;
+	const float h = v_health(player, ok);
+	if (!ok)
+		return;
+	if (now - last_read > 2000)
+		rules.reset();
+	last_read = now;
+	const auto step = rules.read(now, h);
+	if (step.say && g_addon.param)
+		g_addon.param("health", step.value);
+	if (step.hurt && g_addon.cue)
+		g_addon.cue("trigger", "hurt");
+	if ((step.hurt || (step.say && said < 6)) && said < 60)
+	{
+		++said;
+		logf("health %.3f%s", double(step.value), step.hurt ? ": hurt" : "");
+	}
+}
+
+void send_facts(IScriptable *player)
+{
+	const ULONGLONG now = GetTickCount64();
+	if (now < g_facts.at)
+		return;
+	g_facts.at = now + 250;
+	for (int i = 0; i < PlayerFacts::kCount; ++i)
+	{
+		bool ok = false;
+		const int32_t v = psm_int(player, PlayerFacts::kFields[i], ok);
+		g_facts.ok[i] = ok;
+		if (!ok || (g_facts.sent[i] && v == g_facts.value[i]))
+			continue;
+		g_facts.value[i] = v;
+		if (g_addon.param)
+		{
+			g_addon.param(PlayerFacts::kParams[i], static_cast<float>(v));
+			g_facts.sent[i] = true;
+		}
+	}
+}
+
 // A Bool field of one of the game's script blackboards: GetAllBlackboardDefs().<def>.<field> read from
 // BlackboardSystem.Get(<def>) - e.g. UI_System.IsInMenu. ok=false: something on the way was not there.
 bool bb_bool(IScriptable *bbs, const char *def_name, const char *field, bool &ok)
@@ -1038,20 +1226,10 @@ bool bb_bool(IScriptable *bbs, const char *def_name, const char *field, bool &ok
 	ok = false;
 	if (!bbs)
 		return false;
-	StackArgs_t none;
-	Handle<IScriptable> all;
-	if (!ExecuteGlobalFunction("GetAllBlackboardDefs", &all, none) || !all)
+	Handle<IScriptable> all, *def = nullptr;
+	void *id = bb_field_id(all, def_name, field, &def);
+	if (!id)
 		return false;
-	CProperty *dp = all->GetType()->GetProperty(def_name);
-	if (!dp)
-		return false;
-	Handle<IScriptable> *def = dp->GetValuePtr<Handle<IScriptable>>(all.GetPtr());
-	if (!def || !*def)
-		return false;
-	CProperty *fp = (*def)->GetType()->GetProperty(field);
-	if (!fp)
-		return false;
-	void *id = fp->GetValuePtr<uint8_t>(def->GetPtr());
 	CBaseFunction *get = bbs->GetType()->GetFunction("Get");
 	Handle<IScriptable> board;
 	if (!get || !invoke(bbs, get, &board, { def }) || !board)
@@ -1257,6 +1435,8 @@ void tick()
 		CBaseFunction *go = getter(pc, "GetWorldOrientation", "Quaternion");
 		have_player = call(player.GetPtr(), gp, &ppos) && call(player.GetPtr(), go, &prot);
 	}
+	if (have_player)
+		send_facts(player.GetPtr());
 	bool paused = false;
 	if (g_b.paused)
 		call(times, g_b.paused, &paused);
@@ -1396,8 +1576,30 @@ void tick()
 			g_her.mode == astra::follow::Mode::Follow ? "follow" : g_her.mode == astra::follow::Mode::Roam ? "roam" : "idle", g_tick_worst_ms);
 		g_tick_worst_ms = 0;
 		if (have_player)
+		{
 			logf("  player class %s, mounted %d, ground %.2f, in menu %d (%d)", player->GetType()->name.ToString(), mounted, g_ground,
 				in_menu, in_menu_ok);
+			// the facts sent, and how fast the world's simulation runs against the wall clock (a Sandevistan slows the
+			// world, not V: whether the simulation clock slows with it is what this line shows) and V's own dilation
+			static uint64_t sim_was = 0;
+			static LONGLONG qpc_was = 0;
+			LARGE_INTEGER q, fq;
+			QueryPerformanceCounter(&q);
+			QueryPerformanceFrequency(&fq);
+			const double wall = qpc_was ? double(q.QuadPart - qpc_was) / double(fq.QuadPart) : 0.0;
+			const double world_speed = wall > 0.5 && sim_ticks > sim_was ? double(sim_ticks - sim_was) / 1e7 / wall : -1.0;
+			sim_was = sim_ticks, qpc_was = q.QuadPart;
+			float v_dilation = -1.0f;
+			call(player.GetPtr(), getter(player->GetType(), "GetTimeDilationValue", "Float"), &v_dilation);
+			std::string facts;
+			for (int i = 0; i < PlayerFacts::kCount; ++i)
+			{
+				char one[48];
+				std::snprintf(one, sizeof(one), " %s %d%s", PlayerFacts::kParams[i], g_facts.value[i], g_facts.ok[i] ? "" : "(?)");
+				facts += one;
+			}
+			logf("  facts:%s | world speed %.2f, V's dilation %.2f", facts.c_str(), world_speed, v_dilation);
+		}
 		logf("  time stamp %.3f sim %llu still %d settling %d | photo %d (%d) popup %d (%d) ft loading %d (%d) done %d (%d)", game_stamp,
 			static_cast<unsigned long long>(sim_ticks), world_still, settling, photo, photo_ok, popup, popup_ok, ft_load, ft_ok, ft_done,
 			ft2_ok);
@@ -1408,12 +1610,16 @@ void tick()
 	const bool photo_shown = photo && g_set.photo_mode;
 	if (photo && !photo_shown)
 		paused = true;
-	if (!have_cam || !have_player || ((paused || in_menu || world_still || settling) && !photo_shown) || (mounted && !seated))
+	const bool hidden = !have_cam || !have_player || ((paused || in_menu || world_still || settling) && !photo_shown) || (mounted && !seated);
+	// the photo mode holds the world still: her own time there (she poses)
+	say_world_rate(!hidden && !photo, sim_ticks);
+	if (hidden)
 	{
 		set_visible(0);
 		return;
 	}
 	set_visible(1);
+	send_health(player.GetPtr(), GetTickCount64());
 
 	static bool was_seated = false;
 	if (seated != was_seated)

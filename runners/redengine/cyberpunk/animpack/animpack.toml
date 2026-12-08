@@ -22,6 +22,10 @@
 # put her feet out under Cyberpunk's low cars (2026-12-07). `clips/car_seat.LICENSE.txt` says what the
 # clip is made from (CC0) and `../tools/make_car_seat.py` makes it.
 #
+# And V's state (0.5.0): on guard by V in a fight, standing quietly in a scene that holds V; and
+# (0.6.0) crouching when V crouches and flinching when he is hurt (`clips/ual1.glb`, CC0,
+# `clips/ual1.LICENSE.txt`).
+#
 # Install: zip this folder's CONTENTS (animpack.toml at the archive's root) into
 # `astra.cyberpunk2077-glitch.astrapack` and drop it into
 # `<Astra user root>/inbox/packs/astra.cyberpunk2077/` (README, "Install by hand").
@@ -30,7 +34,7 @@
 name    = "Cyberpunk 2077: glitches"
 kind    = "vrm"
 uid     = "astra.cyberpunk2077/glitch"
-version = "0.4.0"
+version = "0.6.0"
 owner   = "integration:astra.cyberpunk2077"
 games   = ["astra.cyberpunk2077"]
 
@@ -167,3 +171,187 @@ to = "idle"
 [[states.seat.transitions]]
 on = "dragged"
 to = "drag"
+
+# ── V's state: she answers the game (0.5.0) ───────────────────────────────────
+# The provider sends V's state machine as it is (`core.cpp` PlayerFacts): the game's own enum
+# values under the names of their fields, each when it changes. What a value MEANS is decided
+# here. The values in Cyberpunk 2.x (`astra-recon2.txt`, `[debug] ReconWords = gamePSM`):
+#   combat      0 none, 1 in combat, 2 out of combat, 3 stealth (crouching counts as stealth)
+#   locomotion  0 none, 1 crouch, 2 sprint, 3 Kerenzikov, 5 jump, 6 vault, 7 dodge, 8 dodge in the
+#               air, 9 a workspot (a car seat), 10 slide, 11 slide fall, 12 crouch sprint, 13 crouch dodge
+#   high_level  0 none, 1–5 a scene's tier (1 is free play; 3 holds V in a dialogue; 4 and 5 are
+#               cinematic), 6 swimming
+#   vision      0 none, 1 focus (the scanner)
+#   zones       0 none, 1 public, 2 safe, 3 restricted, 4 dangerous
+#   health      V's health, a fraction of his max (0..1; StatPoolsSystem), said when it moves a percent
+# and the provider's own token `hurt`: his health fell (a burst of shots is one).
+[parameters]
+speed      = { type = "float", default = 0.0, body_relative = true }
+airborne   = { type = "bool", default = false }
+combat     = { type = "float", default = 0.0 }
+locomotion = { type = "float", default = 0.0 }
+high_level = { type = "float", default = 0.0 }
+vision     = { type = "float", default = 0.0 }
+zones      = { type = "float", default = 0.0 }
+health     = { type = "float", default = 1.0 }
+
+# The engine's compiled-in GAME MOVES (`builtin:nayu-anims/<file>`, astra-companion
+# src/config/builtin/animations/game-moves.LICENSE.txt): the pack carries no bytes of them, so the
+# bought clips among them never leave the engine as files.
+# KAWAII Animations (bought, inside the product only): a bare-handed fighter's guard.
+[[clips]]
+name = "cp_alert"
+file = "builtin:nayu-anims/stance_fists.fbx"
+loop = true
+fade = 0.3
+
+# Quaternius, Universal Animation Library (CC0): standing easy, breathing — a plain idle that is
+# not her desktop idle, so none of her desktop life (gestures, work windows) plays in a scene.
+[[clips]]
+name   = "cp_still"
+file   = "builtin:nayu-anims/ual_fight.glb"
+source = "Idle_Loop"
+loop   = true
+fade   = 0.5
+
+# In a fight she stands on guard by V (the owner, 2026-12-07: «в бою — настороженная стойка
+# рядом»), and keeps out of it. A STANDING pose: left the moment she moves, so her gait takes over
+# from her default state, and taken again when she stops.
+[states.cp_alert]
+clip = "cp_alert"
+loop = true
+[[states.cp_alert.transitions]]
+when = ["combat != 1"]
+to   = "@default"
+[[states.cp_alert.transitions]]
+when = ["speed > 0.15"]
+to   = "@default"
+[[states.cp_alert.transitions]]
+when = ["airborne"]
+to   = "@default"
+cut  = true
+
+# In a scene that holds V (a dialogue, a cinematic) she stands quietly and lets it play: no
+# gestures, no wandering idles. Tier 2 lets V walk, so it is not a scene for her.
+[states.cp_still]
+clip = "cp_still"
+loop = true
+calm = true
+[[states.cp_still.transitions]]
+when = ["high_level < 3"]
+to   = "@default"
+[[states.cp_still.transitions]]
+when = ["high_level > 5"]
+to   = "@default"
+[[states.cp_still.transitions]]
+when = ["speed > 0.15"]
+to   = "@default"
+
+# When V crouches (`locomotion == 1`; a crouched sprint, 12, she runs as V does) she crouches beside
+# him, and sneaks crouched when he moves. Quaternius, Universal Animation Library (CC0), the in-place
+# clips. The sneak's tempo follows her speed as her walk's does: its own pace is 0.75 m/s against
+# the walk's 0.975 (measured on the clips' root motion, UAL1_Standard_RM.glb, 2026-12-08), so it
+# stands at 0.77 of the walk's `at` (0.7 in the engine's set) — a first fit, unseen in the game yet.
+[[clips]]
+name   = "cp_crouch"
+file   = "clips/ual1.glb"
+source = "Crouch_Idle_Loop"
+loop   = true
+fade   = 0.3
+
+[[clips]]
+name   = "cp_crouch_move"
+file   = "clips/ual1.glb"
+source = "Crouch_Fwd_Loop"
+loop   = true
+fade   = 0.3
+
+[states.cp_crouch]
+clip = "cp_crouch"
+loop = true
+[[states.cp_crouch.transitions]]
+when = ["locomotion != 1"]
+to   = "@default"
+[[states.cp_crouch.transitions]]
+when = ["airborne"]
+to   = "@default"
+cut  = true
+
+[states.cp_crouch_move]
+[[states.cp_crouch_move.variants]]
+loop  = true
+blend = { param = "speed", rate = "match", points = [
+  { clip = "cp_crouch_move", at = 0.54 },
+] }
+[[states.cp_crouch_move.transitions]]
+when = ["locomotion != 1"]
+to   = "@default"
+[[states.cp_crouch_move.transitions]]
+when = ["airborne"]
+to   = "@default"
+cut  = true
+[[states.cp_crouch_move.transitions]]
+when = ["speed < 0.08"]
+to   = "cp_crouch"
+
+# When V is hurt (the provider's own `hurt`: his health FELL — `core.cpp` send_health,
+# common/health_rules.hpp; a burst of shots is one) she flinches with him, once, and is back where
+# she was. Quaternius, Universal Animation Library (CC0): `Hit_Chest`, in place. Not while she
+# runs (a hit in place would skate), sits in the car, or crouches (the hit stands her up).
+[[clips]]
+name   = "cp_hurt"
+file   = "clips/ual1.glb"
+source = "Hit_Chest"
+fade   = 0.12
+
+[states.cp_hurt]
+clip = "cp_hurt"
+loop = false
+# Back on guard straight away in a fight (through her default it started an idle for one frame).
+[[states.cp_hurt.transitions]]
+on   = "clip_finished"
+when = ["combat == 1", "speed < 0.08"]
+to   = "cp_alert"
+[[states.cp_hurt.transitions]]
+on = "clip_finished"
+to = "@default"
+[[states.cp_hurt.transitions]]
+when = ["airborne"]
+to   = "@default"
+cut  = true
+
+[[any]]
+id     = "cp-hurt"
+on     = "hurt"
+when   = ["speed < 0.3", "!airborne"]
+to     = "cp_hurt"
+cut    = true
+fade   = 0.12
+except = ["seat", "cp_crouch", "cp_crouch_move"]
+
+# Never out of her car seat: V fights from the car, and talks in it, and she stays seated; nor out
+# of a flinch before it is over. Crouching comes first: crouched in a fight (behind cover) she
+# crouches too.
+[[any]]
+id     = "cp-crouch-move"
+when   = ["locomotion == 1", "speed > 0.15", "!airborne"]
+to     = "cp_crouch_move"
+except = ["seat", "cp_hurt"]
+
+[[any]]
+id     = "cp-crouch"
+when   = ["locomotion == 1", "speed < 0.08", "!airborne"]
+to     = "cp_crouch"
+except = ["seat", "cp_hurt"]
+
+[[any]]
+id     = "cp-alert"
+when   = ["combat == 1", "speed < 0.08", "!airborne"]
+to     = "cp_alert"
+except = ["seat", "cp_hurt"]
+
+[[any]]
+id     = "cp-still"
+when   = ["high_level >= 3", "high_level <= 5", "combat != 1", "speed < 0.08", "!airborne"]
+to     = "cp_still"
+except = ["seat", "cp_hurt"]

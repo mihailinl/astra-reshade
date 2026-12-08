@@ -140,6 +140,19 @@ namespace lines
 			sink.param(f.f[1], float(v));
 			return true;
 		}
+		case 'W':
+		{
+			// W <scale|null>
+			double v;
+			if (f.n != 2)
+				return false;
+			if (std::strcmp(f.f[1], "null") == 0)
+				v = std::nan("");
+			else if (!num(f.f[1], v))
+				return false;
+			sink.time(float(v));
+			return true;
+		}
 		case 'V':
 		{
 			double v;

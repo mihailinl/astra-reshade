@@ -1278,13 +1278,48 @@ float4 PS_ToneCurveKeep(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Tar
 	return tex2Dfetch(sAstraToneCurve, int2(pos.xy));
 }
 
-/// A bin of the kept curve, one channel (`mask`): its shown value, and whether it counts (measured, not too old).
+/// How far one channel of a bin may stand from the bin's luma (the game's grade tinting it), at most: past it the bins
+/// measure noise, not a grade. A dark bin has few smooth cells and the game's grain; each channel inverted through its
+/// own bins on its own, her shadows came out pink and green for the first minute after a load, until those bins settled
+/// (Cyberpunk 2077 under XeSS, 2026-12-08, shots\cp-f2-sheet.png).
+static const float ToneTintMax = 1.3;
+
+/// A bin of the kept curve with all three channels measured and not too old: its shown value (linear). False: not so.
+bool tone_bin_rgb(int b, out float3 rgb)
+{
+	const float4 v = tex2Dfetch(sAstraToneCurve, int2(clamp(b, 0, TONE_BINS - 1), 0));
+	rgb = v.rgb;
+	return b >= 0 && b < TONE_BINS && all(v.rgb > 1e-6) && v.w <= ToneMaxAge;
+}
+
+/// A bin of the kept curve, one channel (`mask`): its shown value, and whether it counts (measured, not too old). Where
+/// all three channels are measured, the value is the bin's luma times the channel's tint - its share of the luma, averaged
+/// with the bins beside it that are measured too, held within ToneTintMax and brought back to the bin's own luma: the
+/// curve keeps the game's grade, and a lone bin's noise no longer tints her (ToneTintMax).
 float tone_bin(int b, float3 mask, out bool valid)
 {
 	const float4 v = tex2Dfetch(sAstraToneCurve, int2(b, 0));
 	const float y = dot(v.rgb, mask);
 	valid = y > 1e-6 && v.w <= ToneMaxAge;
-	return y;
+	float3 here;
+	if (!valid || !tone_bin_rgb(b, here))
+		return y;
+	const float l = luma(here);
+	float3 tint = here / l;
+	float n = 1.0;
+	float3 side;
+	if (tone_bin_rgb(b - 1, side))
+	{
+		tint += side / luma(side);
+		n += 1.0;
+	}
+	if (tone_bin_rgb(b + 1, side))
+	{
+		tint += side / luma(side);
+		n += 1.0;
+	}
+	tint = clamp(tint / n, 1.0 / ToneTintMax, ToneTintMax);
+	return l * dot(tint / luma(tint), mask);
 }
 
 /// Past the curve's last bin (x0, y0) nothing of the game's was measured - at night that is everything brighter than its

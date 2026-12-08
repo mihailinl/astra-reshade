@@ -305,4 +305,53 @@ namespace config_rules
 		{ "DEPTH", "UseAspectRatioHeuristics", "0" },
 		{ "DEPTH", "FilterFormat", "6" },
 	};
+
+	/// A ReShade.ini key a game's profile ini sets: `[reshade] SECTION.Key=value` - game data its integration ships,
+	/// applied at load OVER ReShade.ini's own value (unlike kSeeds: ReShade writes back every key it knows, so "only when
+	/// missing" would never reach a game that ran once). It reaches ReShade's generic-depth add-on as the seeds do (read
+	/// at the game's first device). Cyberpunk 2077 2.x under FSR 2.1: the depth that add-on picks is a full-size buffer
+	/// that is noise behind the car's glass, and her hair vanished in its dots; with DEPTH.DepthCopyBeforeClears=1 it
+	/// picks the scene's own depth (1506x847) and her hair stays whole (2026-12-08).
+	struct ReShadeKey
+	{
+		std::string section, key, value;
+	};
+
+	/// One line of [reshade] as GetPrivateProfileSection gives it (`SECTION.Key=value`, spaces around the parts
+	/// dropped). False: not of that form - the section and the key each a name of letters, digits and '_', one dot
+	/// between them, a value of printable characters.
+	inline bool parse_reshade_key(const std::string &line, ReShadeKey &out)
+	{
+		auto trim = [](const std::string &s) {
+			size_t a = 0, b = s.size();
+			while (a < b && (s[a] == ' ' || s[a] == '\t'))
+				++a;
+			while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t'))
+				--b;
+			return s.substr(a, b - a);
+		};
+		auto name = [](const std::string &s) {
+			if (s.empty())
+				return false;
+			for (const char c : s)
+				if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+					return false;
+			return true;
+		};
+		const size_t eq = line.find('=');
+		if (eq == std::string::npos)
+			return false;
+		const std::string lhs = trim(line.substr(0, eq)), value = trim(line.substr(eq + 1));
+		const size_t dot = lhs.find('.');
+		if (dot == std::string::npos)
+			return false;
+		const std::string section = lhs.substr(0, dot), key = lhs.substr(dot + 1);
+		if (!name(section) || !name(key))
+			return false;
+		for (const char c : value)
+			if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f)
+				return false;
+		out = ReShadeKey{section, key, value};
+		return true;
+	}
 }

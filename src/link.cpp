@@ -13,6 +13,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <thread>
 
@@ -42,7 +43,9 @@ namespace enginelink
 		std::string g_token;
 		int g_generation = -1;
 		bool g_answered = false; // the engine's hello came for this connection
-		bool g_capsLight = false, g_capsCues = false;
+		bool g_capsLight = false, g_capsCues = false, g_capsTime = false;
+		// the world's time scale this connection's engine was told (NaN: its own rate - what a new connection starts at)
+		float g_timeSaid = std::numeric_limits<float>::quiet_NaN();
 		double g_origin[3] = {};
 		bool g_originSet = false;
 		hello_rules::Asked g_asked; // this connection's hellos: the ring asked for and the ring made
@@ -193,6 +196,7 @@ namespace enginelink
 			const std::string list = caps == std::string::npos ? std::string() : m.substr(caps, m.find(']', caps) - caps);
 			g_capsLight = list.find("\"light\"") != std::string::npos;
 			g_capsCues = list.find("\"cues\"") != std::string::npos;
+			g_capsTime = list.find("\"time\"") != std::string::npos;
 			const hello_rules::Reply reply = hello_rules::read_reply(m);
 			g_asked.answered(reply);
 			g_backoff.answered();
@@ -376,7 +380,8 @@ namespace enginelink
 			// a new connection: say who we are and how large her picture is; her pose follows with the next frame
 			g_generation = g_ws.generation();
 			g_answered = false;
-			g_capsLight = g_capsCues = false;
+			g_capsLight = g_capsCues = g_capsTime = false;
+			g_timeSaid = std::numeric_limits<float>::quiet_NaN();
 			g_sentIndex = ~uint64_t(0);
 			g_camSaid = false;
 			g_cues.connected();
@@ -445,6 +450,25 @@ namespace enginelink
 		}
 		const float sun_up = have_light ? std::clamp(light.toward[1] * 5.0f, 0.0f, 1.0f) : 0.0f;
 		layer::set_shadow(have_light ? sun_up * light.visible : 0.0f);
+
+		// how fast the game's world runs (a Sandevistan slows it): said when it CHANGES, once this connection's engine
+		// answered (its caps say whether it takes `time`) - her body slows with it, her voice does not
+		if (g_answered && g_capsTime)
+		{
+			const float scale = ps.time();
+			const bool own = scale != scale, was_own = g_timeSaid != g_timeSaid;
+			if (own != was_own || (!own && std::fabs(scale - g_timeSaid) > 1e-3f))
+			{
+				if (own)
+					sendf("{\"t\":\"time\"}");
+				else
+					sendf("{\"t\":\"time\",\"scale\":%.3f}", double(scale));
+				g_timeSaid = scale;
+				static unsigned said = 0;
+				if (said++ < 60)
+					logf(own ? "link: the world runs at its own rate again" : "link: the world runs at %.2f", double(scale));
+			}
+		}
 
 		// the game's NEWEST camera goes last: the engine draws the moment it reads it (once per game camera: a
 		// present without a new one asks for no new picture)

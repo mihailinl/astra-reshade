@@ -373,6 +373,17 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 				g_settings.tone_engine.empty() ? "" : ", engine ", g_settings.tone_engine.c_str());
 			if (!seeded.empty())
 				logf("ReShade.ini: set what her effect needs and it lacked:%s", seeded.c_str());
+			// the game's profile's [reshade] keys, over ReShade.ini's own (config_rules::ReShadeKey) - here, while ReShade
+			// loads add-ons, before its generic-depth add-on reads them at the game's first device
+			std::string forced;
+			for (const config_rules::ReShadeKey &k : g_settings.reshade)
+			{
+				reshade::set_config_value(nullptr, k.section.c_str(), k.key.c_str(), k.value.c_str());
+				forced += ' ' + k.section + '.' + k.key + '=' + k.value;
+			}
+			if (!forced.empty() || g_settings.reshade_refused != 0)
+				logf("ReShade.ini: set by the game's profile ([reshade]):%s%s", forced.empty() ? " nothing" : forced.c_str(),
+					g_settings.reshade_refused != 0 ? " (some lines were not SECTION.Key=value: left out)" : "");
 		}
 		guard::install();
 		load_overlay_settings();

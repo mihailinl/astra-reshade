@@ -92,6 +92,11 @@ struct Recorder : lines::Sink
 		a = n;
 		value = v;
 	}
+	void time(float s) override
+	{
+		calls.push_back("time");
+		value = s;
+	}
 	void visible(int on) override { calls.push_back(on ? "visible1" : "visible0"); }
 	void light(const float t[3], const float c[3], float i, float v) override
 	{
@@ -159,6 +164,9 @@ static void test_lines()
 	CHECK(parse(r, "K vspeed -2.5") && near(r.value, -2.5));
 	CHECK(parse(r, "K vspeed null") && r.value != r.value); // NaN: hand it back to the set's default
 	CHECK(!parse(r, "K vspeed") && !parse(r, "K vspeed fast") && !parse(r, "K vspeed inf"));
+	CHECK(parse(r, "W 0.3") && r.calls.back() == "time" && near(r.value, 0.3));
+	CHECK(parse(r, "W null") && r.calls.back() == "time" && r.value != r.value); // NaN: the world's own rate again
+	CHECK(!parse(r, "W") && !parse(r, "W slow") && !parse(r, "W 0.3 1"));
 	CHECK(parse(r, "V 0") && r.calls.back() == "visible0");
 	CHECK(parse(r, "V 1") && r.calls.back() == "visible1");
 	CHECK(parse(r, "L 0 1 0 1 0.9 0.8 1.0 0.5") && r.calls.back() == "light" && near(r.fwd[0], 0) && near(r.vel[0], 1) && near(r.scale, 0.5));
@@ -341,6 +349,13 @@ static void test_provider()
 		st.set_param(("p" + std::to_string(i)).c_str(), float(i));
 	CHECK(st.take_params().size() == provider::kMaxParams);
 	CHECK(st.refused == 2 + 2 + 1 + 4 + (20 - (provider::kMaxParams - 1))); // cues, anchors, an engine, params, the 17th on
+	// how fast the world runs: nothing said is its own rate; a scale is kept until changed, bounded; NaN hands it back;
+	// a negative or infinite one is refused and the last kept
+	CHECK(st.time() != st.time());
+	CHECK(st.set_time(0.3f) && st.time() == 0.3f && st.time() == 0.3f);
+	CHECK(!st.set_time(-0.1f) && !st.set_time(INFINITY) && st.time() == 0.3f);
+	CHECK(st.set_time(9.0f) && st.time() == provider::State::kMaxTime);
+	CHECK(st.set_time(NAN) && st.time() != st.time());
 	// the present callback: one at a time, the last registration wins, NULL unregisters
 	static int called = 0;
 	struct Cb
@@ -1881,6 +1896,50 @@ static void test_tag_book()
 	CHECK(std::string(upscaler_rules::buffer_name(3)) == "input colour" && std::string(upscaler_rules::buffer_name(999)) == "other");
 }
 
+/// Her pass before XeSS (Cyberpunk 2077 2.x, 2026-12-08: under XeSS ReShade's depth pick is an empty buffer, so she was
+/// hidden by nothing): what of xessD3D12Execute's inputs it uses, and which barrier state counts as the one XeSS reads in.
+static void test_xess_inputs()
+{
+	using namespace upscaler_rules;
+	Inputs x;
+	x.in_w = 1506, x.in_h = 847;
+	x.colour_w = 1506, x.colour_h = 847, x.mv_w = 1506, x.mv_h = 847, x.depth_w = 1506, x.depth_h = 847, x.out_w = 2560, x.out_h = 1440;
+	InputUse u = use_inputs(x);
+	CHECK(u.colour && u.depth && u.mv);
+	// a pooled texture bigger than the image at its corner is used
+	Inputs pooled = x;
+	pooled.colour_w = 2560, pooled.colour_h = 1440, pooled.depth_w = 2560, pooled.depth_h = 1440;
+	u = use_inputs(pooled);
+	CHECK(u.colour && u.depth);
+	// high-resolution motion vectors (the output's size) are not written into; the pass still is drawn
+	Inputs high = x;
+	high.mv_w = 2560, high.mv_h = 1440;
+	u = use_inputs(high);
+	CHECK(u.colour && u.depth && !u.mv);
+	// no depth given: not tested against it
+	Inputs nodepth = x;
+	nodepth.depth_w = nodepth.depth_h = 0;
+	u = use_inputs(nodepth);
+	CHECK(u.colour && !u.depth);
+	// an input size outside the colour texture: params of another layout - no pass
+	Inputs foreign = x;
+	foreign.in_w = 0x3f800000u; // a float's bits where a size was expected
+	u = use_inputs(foreign);
+	CHECK(!u.colour && !u.depth && !u.mv && std::string(u.why).find("layout") != std::string::npos);
+	// the colour off its texture's corner: no pass
+	Inputs off = x;
+	off.colour_base[0] = 8;
+	CHECK(!use_inputs(off).colour);
+	// read states: a shader resource and no write; a barrier back to drawing into it does not count
+	CHECK(read_state(0x40) && read_state(0x80) && read_state(0xc0) && read_state(0x40 | 0x20) && read_state(0xac3));
+	CHECK(!read_state(0x4) && !read_state(0x8) && !read_state(0x10) && !read_state(0x400) && !read_state(0x800) && !read_state(0));
+	CHECK(!read_state(0x40 | 0x8) && !read_state(0x80000000u | 0xc0));
+	// FidelityFX's states: the read ones as D3D12's, every other refused
+	CHECK(d3d12_state_of_ffx(1u << 2) == 0x40 && d3d12_state_of_ffx(1u << 3) == 0x80 && d3d12_state_of_ffx((1u << 2) | (1u << 3)) == 0xc0);
+	CHECK(d3d12_state_of_ffx((1u << 4) | (1u << 2)) == 0xac3 && read_state(d3d12_state_of_ffx((1u << 4) | (1u << 2))));
+	CHECK(d3d12_state_of_ffx(1u << 1) == 0 && d3d12_state_of_ffx(1u << 8) == 0 && d3d12_state_of_ffx(1u << 0) == 0);
+}
+
 static void test_upscaler_jitter()
 {
 	using namespace upscaler_rules;
@@ -1995,10 +2054,26 @@ static void test_upscaler_motion()
 	CHECK(k.evaluated(0, 10));
 	k.present();
 	CHECK(k.motion().known && k.motion().prev_clip[0][3] == m10.prev_clip[0][3]);
-	// FidelityFX / XeSS hand no matrices read here: none known with their jitter
-	k.evaluated_with(kFidelityFx, 0.3f, 0.3f);
+	// FidelityFX / XeSS with no Streamline constants set since the last evaluation: none known with their jitter
+	CHECK(!k.evaluated_with(kFidelityFx, 0.3f, 0.3f));
 	k.present();
 	CHECK(!k.motion().known);
+	// ... with constants of their jitter set just before (Cyberpunk with XeSS): those matrices, up to each axis' sign
+	k.constants(0, 12, 0.245f, -0.43f, m11);
+	CHECK(k.evaluated_with(kXess, -0.245f, 0.43f));
+	k.present();
+	CHECK(k.motion().known && k.motion().prev_clip[0][3] == 7.0f);
+	// claimed once: the next evaluation with no new constants has none
+	CHECK(!k.evaluated_with(kXess, -0.245f, 0.43f));
+	// constants of another jitter (another frame's): none
+	k.constants(0, 13, 0.1f, 0.2f, m10);
+	CHECK(!k.evaluated_with(kXess, 0.3f, 0.2f));
+	k.present();
+	CHECK(!k.motion().known);
+	// constants claimed by a Streamline evaluation are not an XeSS one's
+	k.constants(0, 14, 0.1f, 0.2f, m10);
+	CHECK(k.evaluated(0, 14));
+	CHECK(!k.evaluated_with(kXess, 0.1f, 0.2f));
 	// gone with the jitter when no evaluation came for kStale presents
 	CHECK(k.evaluated(0, 11));
 	for (int i = 0; i < Keeper::kStale; ++i)
@@ -2386,6 +2461,25 @@ static void test_config_rules()
 	CHECK(any_size && d32s8);
 }
 
+/// A game's profile's [reshade] lines (Cyberpunk 2077 under FSR 2.1 needs DEPTH.DepthCopyBeforeClears=1, 2026-12-08):
+/// SECTION.Key=value read with the spaces around its parts dropped; anything else left out.
+static void test_reshade_keys()
+{
+	using config_rules::ReShadeKey;
+	using config_rules::parse_reshade_key;
+	ReShadeKey k;
+	CHECK(parse_reshade_key("DEPTH.DepthCopyBeforeClears=1", k) && k.section == "DEPTH" && k.key == "DepthCopyBeforeClears" && k.value == "1");
+	CHECK(parse_reshade_key("  DEPTH . DepthCopyAtClearIndex = 0 ", k) == false); // spaces inside a name: not a name
+	CHECK(parse_reshade_key(" DEPTH.DepthCopyAtClearIndex = 0 ", k) && k.key == "DepthCopyAtClearIndex" && k.value == "0");
+	CHECK(parse_reshade_key("GENERAL.PresetPath=.\\astra-reshade\\Other.ini", k) && k.value == ".\\astra-reshade\\Other.ini");
+	CHECK(parse_reshade_key("DEPTH.FilterFormat=", k) && k.value.empty()); // an empty value is ReShade's to read
+	CHECK(!parse_reshade_key("DepthCopyBeforeClears=1", k));   // no section
+	CHECK(!parse_reshade_key("DEPTH.=1", k) && !parse_reshade_key(".Key=1", k));
+	CHECK(!parse_reshade_key("DEPTH.DepthCopyBeforeClears", k)); // no value
+	CHECK(!parse_reshade_key("DEPTH.Key=a\x01" "b", k));         // a control character (a non-ASCII one, as config.cpp reads it)
+	CHECK(!parse_reshade_key("DEP-TH.Key=1", k));
+}
+
 int main(int argc, char **argv)
 {
 	test_lines();
@@ -2410,11 +2504,13 @@ int main(int argc, char **argv)
 	test_upscaler_jitter();
 	test_upscaler_motion();
 	test_tag_book();
+	test_xess_inputs();
 	test_present_pace();
 	test_wait_gate();
 	test_cue_gate();
 	test_her_edge();
 	test_config_rules();
+	test_reshade_keys();
 	if (argc > 1)
 		test_lua_lines(argv[1]);
 	std::printf("%d checks, %d failed\n", g_checks, g_failed);

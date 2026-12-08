@@ -35,9 +35,29 @@ namespace
 	// void *commandList; seven FfxApiResource (void *resource, a description of eight uint32_t, uint32_t state: 48
 	// bytes); FfxApiFloatCoords2D jitterOffset; ... }.
 	constexpr uint64_t kFfxDispatchUpscale = 0x00010001u; // FFX_API_DISPATCH_DESC_TYPE_UPSCALE
+	constexpr size_t kFfxCommandList = 16;
+	// the seven resources in order: color, depth, motionVectors, exposure, reactive, transparencyAndComposition, output
+	constexpr size_t kFfxRes = 48, kFfxColour = 24, kFfxDepth = kFfxColour + kFfxRes, kFfxMv = kFfxDepth + kFfxRes,
+					 kFfxOutput = kFfxColour + 6 * kFfxRes;
+	constexpr size_t kFfxResState = 8 + 32; // FfxApiResource: void *resource; 32 bytes of description; uint32_t state
 	constexpr size_t kFfxJitter = 16 + 8 + 7 * 48;
-	// XeSS (xess_d3d12.h): xess_d3d12_execute_params_t { six ID3D12Resource *; float jitterOffsetX, jitterOffsetY; ... }.
+	// after the jitter: FfxApiFloatCoords2D motionVectorScale; FfxApiDimensions2D renderSize (two uint32_t)
+	constexpr size_t kFfxRenderSize = kFfxJitter + 16;
+	// XeSS (xess_d3d12.h): xess_d3d12_execute_params_t { ID3D12Resource *pColorTexture, *pVelocityTexture, *pDepthTexture,
+	// *pExposureScaleTexture, *pResponsivePixelMaskTexture, *pOutputTexture; float jitterOffsetX, jitterOffsetY,
+	// exposureScale; uint32_t resetHistory, inputWidth, inputHeight; xess_coord_t (two uint32_t) inputColorBase,
+	// inputMotionVectorBase, inputDepthBase, ... }.
+	constexpr size_t kXessColour = 0, kXessVelocity = 8, kXessDepth = 16, kXessOutput = 40;
 	constexpr size_t kXessJitter = 6 * 8;
+	constexpr size_t kXessInputSize = kXessJitter + 16;
+	constexpr size_t kXessColourBase = kXessInputSize + 8;
+	constexpr size_t kXessMvBase = kXessColourBase + 8;
+	constexpr size_t kXessDepthBase = kXessMvBase + 8;
+	// xess_d3d12_init_params_t { xess_2d_t outputResolution (two uint32_t); xess_quality_settings_t qualitySetting (an
+	// enum); uint32_t initFlags; ... }.
+	constexpr size_t kXessInitOutput = 0;
+	constexpr size_t kXessInitQuality = 8;
+	constexpr size_t kXessInitFlags = 12;
 	// Streamline, the rest of sl::Constants after the jitter: float2 mvecScale, cameraPinholeOffset; float3 cameraPos,
 	// Up, Right, Fwd; float cameraNear, Far, FOV, AspectRatio, motionVectorsInvalidValue; then sl::Boolean (a char:
 	// 0 false, 1 true, 2 invalid) depthInverted, cameraMotionIncluded, motionVectors3D, reset, orthographicProjection,
@@ -60,6 +80,7 @@ namespace
 	using EvaluateFn = int (*)(uint32_t feature, const void *frame, const void **inputs, uint32_t count, void *cmd);
 	using FfxDispatchFn = uint32_t (*)(void *context, const void *desc);
 	using XessExecuteFn = int (*)(void *context, void *command_list, const void *params);
+	using XessInitFn = int (*)(void *context, const void *params);
 	using SetTagFn = int (*)(const void *viewport, const void *tags, uint32_t count, void *cmd);
 	using SetTagForFrameFn = int (*)(const void *frame, const void *viewport, const void *tags, uint32_t count, void *cmd);
 
@@ -71,6 +92,7 @@ namespace
 		kXessExecute,
 		kSetTag,
 		kSetTagForFrame,
+		kXessInit,
 		kImports
 	};
 
@@ -88,6 +110,9 @@ namespace
 	int hook_xess_execute(void *context, void *command_list, const void *params);
 	int hook_set_tag(const void *viewport, const void *tags, uint32_t count, void *cmd);
 	int hook_set_tag_for_frame(const void *frame, const void *viewport, const void *tags, uint32_t count, void *cmd);
+	int hook_xess_init(void *context, const void *params);
+	void xess_pass(void *command_list, const void *params);
+	void ffx_pass(const void *desc);
 
 	Import g_imports[kImports] = {
 		{"sl.interposer.dll", "slSetConstants", reinterpret_cast<void *>(&hook_set_constants)},
@@ -96,6 +121,10 @@ namespace
 		{"libxess.dll", "xessD3D12Execute", reinterpret_cast<void *>(&hook_xess_execute)},
 		{"sl.interposer.dll", "slSetTag", reinterpret_cast<void *>(&hook_set_tag)},
 		{"sl.interposer.dll", "slSetTagForFrame", reinterpret_cast<void *>(&hook_set_tag_for_frame)},
+		// only told, never read on: when the game sets XeSS up (a mode or resolution change). Cyberpunk 2077 sets it up
+		// before the first Present, before these hooks are in, and an upscaler chosen in its menu takes effect only at the
+		// next start (2026-12-08)
+		{"libxess.dll", "xessD3D12Init", reinterpret_cast<void *>(&hook_xess_init)},
 	};
 
 	std::mutex g_lock; // the keeper, the trace, the status, the tag book
@@ -146,6 +175,23 @@ namespace
 			return;
 		g_seen[w] = true;
 		logf("upscaler: the game calls %s %s", g_imports[w].name, what);
+	}
+
+	/// Once per API (under g_lock): whether its evaluations carry the frame's matrices (her motion vectors written), and
+	/// again when that changes (at most 8 lines a run), so a log tells which part of a run had them.
+	void motion_seen(int api, bool known)
+	{
+		static int told[4] = {-1, -1, -1, -1};
+		static int lines = 0;
+		if (api < 0 || api >= 4 || told[api] == static_cast<int>(known) || lines >= 8)
+			return;
+		told[api] = static_cast<int>(known);
+		++lines;
+		logf(known ? "upscaler: %s's evaluations carry the matrices of the game's Streamline constants (their jitter is "
+					 "its): her motion vectors are written"
+				   : "upscaler: %s's evaluations carry no frame matrices (no Streamline constants of its jitter): her motion "
+					 "vectors are not written",
+			upscaler_rules::api_name(api));
 	}
 
 	void fault(const char *what)
@@ -543,13 +589,16 @@ namespace
 			{
 				if (r.type == kFfxDispatchUpscale)
 				{
-					std::lock_guard<std::mutex> hold(g_lock);
-					g_keep.evaluated_with(upscaler_rules::kFidelityFx, r.x, r.y);
-					++g_evaluations;
-					char what[64];
-					std::snprintf(what, sizeof what, "to upscale (jitter %.3f %.3f)", r.x, r.y);
-					first_call(kFfxDispatch, what);
-					trace(" F[%.2f,%.2f]", r.x, r.y);
+					{
+						std::lock_guard<std::mutex> hold(g_lock);
+						motion_seen(upscaler_rules::kFidelityFx, g_keep.evaluated_with(upscaler_rules::kFidelityFx, r.x, r.y));
+						++g_evaluations;
+						char what[64];
+						std::snprintf(what, sizeof what, "to upscale (jitter %.3f %.3f)", r.x, r.y);
+						first_call(kFfxDispatch, what);
+						trace(" F[%.2f,%.2f]", r.x, r.y);
+					}
+					ffx_pass(desc);
 				}
 			}
 			else
@@ -572,18 +621,248 @@ namespace
 					r.y = float_at(r.params, kXessJitter + 4);
 				}))
 			{
-				std::lock_guard<std::mutex> hold(g_lock);
-				g_keep.evaluated_with(upscaler_rules::kXess, r.x, r.y);
-				++g_evaluations;
-				char what[64];
-				std::snprintf(what, sizeof what, "(jitter %.3f %.3f)", r.x, r.y);
-				first_call(kXessExecute, what);
-				trace(" X[%.2f,%.2f]", r.x, r.y);
+				{
+					std::lock_guard<std::mutex> hold(g_lock);
+					motion_seen(upscaler_rules::kXess, g_keep.evaluated_with(upscaler_rules::kXess, r.x, r.y));
+					++g_evaluations;
+					char what[64];
+					std::snprintf(what, sizeof what, "(jitter %.3f %.3f)", r.x, r.y);
+					first_call(kXessExecute, what);
+					trace(" X[%.2f,%.2f]", r.x, r.y);
+				}
+				xess_pass(command_list, params);
 			}
 			else
 				fault("xessD3D12Execute");
 		}
 		return reinterpret_cast<XessExecuteFn>(g_imports[kXessExecute].original)(context, command_list, params);
+	}
+
+	// ---- her pass before XeSS or FidelityFX ([tone] Path=upscaler) -------------------------------------------------
+	// As at slEvaluateFeature, from the upscaler's own call: its input colour, motion vectors and depth (and the states
+	// they are in) read off its params, her pass drawn on the command list it is recorded on. XeSS's params do not say the
+	// states: each is the one the game's last barrier put that texture in for reading (upscaler_rules::read_state),
+	// watched for the textures XeSS was last given. FidelityFX's params say them.
+	struct Watched
+	{
+		std::atomic<uint64_t> handle{0};
+		std::atomic<uint32_t> state{0};
+	};
+	enum Input
+	{
+		kInColour,
+		kInMv,
+		kInDepth,
+		kInputs
+	};
+	Watched g_xessIn[kInputs];
+
+	void on_barrier(reshade::api::command_list *, uint32_t count, const reshade::api::resource *resources, const reshade::api::resource_usage *,
+		const reshade::api::resource_usage *new_states)
+	{
+		if (g_xessIn[kInColour].handle.load(std::memory_order_relaxed) == 0)
+			return; // no XeSS: one load per barrier call
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			const uint64_t h = resources[i].handle;
+			const uint32_t s = uint32_t(new_states[i]);
+			if (h == 0 || !upscaler_rules::read_state(s))
+				continue;
+			for (Watched &w : g_xessIn)
+				if (w.handle.load(std::memory_order_relaxed) == h)
+					w.state.store(s, std::memory_order_relaxed);
+		}
+	}
+
+	/// The texture XeSS is given as `which` this frame: watched from now on (another one than before: its state is not
+	/// known until a barrier of the game's says it). Returns its state, 0: not known yet.
+	uint32_t watch(Input which, uint64_t handle)
+	{
+		Watched &w = g_xessIn[which];
+		if (w.handle.exchange(handle, std::memory_order_relaxed) != handle)
+			w.state.store(0, std::memory_order_relaxed);
+		return w.state.load(std::memory_order_relaxed);
+	}
+
+	/// An upscaler's inputs as its call names them, their textures' sizes asked of the textures themselves.
+	struct Given
+	{
+		ID3D12Resource *tex[kInputs] = {};
+		ID3D12Resource *output = nullptr;
+		upscaler_rules::Inputs x;
+		uint32_t colour_format = 0;
+	};
+
+	/// Under a guard (the caller's): the sizes of `in`'s textures, from their D3D12 descriptions.
+	void describe(Given &in)
+	{
+		auto size = [](ID3D12Resource *t, uint32_t &w, uint32_t &h) {
+			if (t == nullptr)
+				return;
+			const D3D12_RESOURCE_DESC d = t->GetDesc();
+			w = uint32_t(d.Width), h = d.Height;
+		};
+		size(in.tex[kInColour], in.x.colour_w, in.x.colour_h);
+		size(in.tex[kInMv], in.x.mv_w, in.x.mv_h);
+		size(in.tex[kInDepth], in.x.depth_w, in.x.depth_h);
+		size(in.output, in.x.out_w, in.x.out_h);
+		if (in.tex[kInColour] != nullptr)
+			in.colour_format = uint32_t(in.tex[kInColour]->GetDesc().Format);
+	}
+
+	/// What was logged of one upscaler's pass, once each.
+	struct PassLog
+	{
+		const char *api;
+		bool inputs = false, refused = false, states = false;
+	};
+	PassLog g_xessLog{"XeSS"}, g_ffxLog{"FidelityFX"};
+
+	/// Which of `in` her pass uses, logged the first time. False: none (she is drawn at presentation).
+	upscaler_rules::InputUse uses(const Given &in, PassLog &log)
+	{
+		const upscaler_rules::InputUse use = upscaler_rules::use_inputs(in.x);
+		if (!log.inputs)
+		{
+			log.inputs = true;
+			logf("upscaler: %s's inputs: colour %ux%u of a %ux%u texture (format %u), motion vectors %ux%u%s, depth %ux%u%s, output %ux%u", log.api,
+				in.x.in_w, in.x.in_h, in.x.colour_w, in.x.colour_h, in.colour_format, in.x.mv_w, in.x.mv_h, use.mv ? "" : " (not written into)",
+				in.x.depth_w, in.x.depth_h, use.depth ? "" : " (not tested against)", in.x.out_w, in.x.out_h);
+		}
+		if (!use.colour && !log.refused)
+		{
+			log.refused = true;
+			logf("upscaler: her pass is not drawn before %s: %s", log.api, use.why);
+		}
+		return use;
+	}
+
+	/// The upscaler is about to run on `command_list`: her pass into its input colour (pretone decides whether it is drawn:
+	/// [tone] Path=upscaler). `state`: each input's state, 0 not known.
+	void pass_before(void *command_list, const Given &in, const upscaler_rules::InputUse &use, const uint32_t (&state)[kInputs], PassLog &log)
+	{
+		reshade::api::command_list *list = check_list(command_list);
+		if (list == nullptr)
+			return;
+		pretone::upscaler_seen();
+		// an input whose state is not known: at presentation this frame (a depth left out would fall back to ReShade's
+		// pick, an empty one under XeSS in Cyberpunk 2077 2.x, 2026-12-08)
+		if (state[kInColour] == 0 || (use.mv && state[kInMv] == 0) || (use.depth && state[kInDepth] == 0))
+			return;
+		if (!log.states)
+		{
+			log.states = true;
+			logf("upscaler: %s's inputs are taken out of and put back in the states colour 0x%x, motion vectors 0x%x, depth 0x%x", log.api,
+				state[kInColour], state[kInMv], state[kInDepth]);
+		}
+		auto tagged = [&in, &state](Input i, bool used) {
+			pretone::Tagged t;
+			if (used && in.tex[i] != nullptr)
+				t.native = uint64_t(uintptr_t(in.tex[i])), t.state = state[i], t.w = in.x.in_w, t.h = in.x.in_h;
+			return t;
+		};
+		pretone::at_upscaler(list, tagged(kInColour, true), tagged(kInDepth, use.depth), tagged(kInMv, use.mv));
+	}
+
+	/// xessD3D12Execute is about to run: its inputs read (under a guard: a fault stops the reads, not the game), their
+	/// states watched, her pass before it.
+	void xess_pass(void *command_list, const void *params)
+	{
+		struct
+		{
+			const void *params;
+			Given in;
+		} r{params, {}};
+		if (!guard::run("upscaler: xessD3D12Execute's inputs", [&r] {
+				const auto *p = static_cast<const uint8_t *>(r.params);
+				std::memcpy(&r.in.tex[kInColour], p + kXessColour, sizeof(void *));
+				std::memcpy(&r.in.tex[kInMv], p + kXessVelocity, sizeof(void *));
+				std::memcpy(&r.in.tex[kInDepth], p + kXessDepth, sizeof(void *));
+				std::memcpy(&r.in.output, p + kXessOutput, sizeof(void *));
+				r.in.x.in_w = u32_at(p, kXessInputSize);
+				r.in.x.in_h = u32_at(p, kXessInputSize + 4);
+				std::memcpy(r.in.x.colour_base, p + kXessColourBase, sizeof r.in.x.colour_base);
+				std::memcpy(r.in.x.mv_base, p + kXessMvBase, sizeof r.in.x.mv_base);
+				std::memcpy(r.in.x.depth_base, p + kXessDepthBase, sizeof r.in.x.depth_base);
+				describe(r.in);
+			}))
+		{
+			fault("xessD3D12Execute's inputs");
+			return;
+		}
+		const upscaler_rules::InputUse use = uses(r.in, g_xessLog);
+		if (!use.colour)
+			return;
+		uint32_t state[kInputs] = {};
+		state[kInColour] = watch(kInColour, uint64_t(uintptr_t(r.in.tex[kInColour])));
+		if (use.mv)
+			state[kInMv] = watch(kInMv, uint64_t(uintptr_t(r.in.tex[kInMv])));
+		if (use.depth)
+			state[kInDepth] = watch(kInDepth, uint64_t(uintptr_t(r.in.tex[kInDepth])));
+		pass_before(command_list, r.in, use, state, g_xessLog);
+	}
+
+	/// ffxDispatch is about to upscale (FSR 3.1 / 4 through AMD's loader): its inputs and their states read off
+	/// ffxDispatchDescUpscale (under a guard), her pass before it. Not seen live yet: Cyberpunk 2077 offers FSR 3/4 on AMD
+	/// cards only (2026-12-08).
+	void ffx_pass(const void *desc)
+	{
+		struct
+		{
+			const void *desc;
+			void *command_list;
+			Given in;
+			uint32_t ffx_state[kInputs];
+		} r{desc, nullptr, {}, {}};
+		if (!guard::run("upscaler: ffxDispatch's inputs", [&r] {
+				const auto *p = static_cast<const uint8_t *>(r.desc);
+				std::memcpy(&r.command_list, p + kFfxCommandList, sizeof(void *));
+				const size_t at[kInputs] = {kFfxColour, kFfxMv, kFfxDepth};
+				for (int i = 0; i < kInputs; ++i)
+				{
+					std::memcpy(&r.in.tex[i], p + at[i], sizeof(void *));
+					r.ffx_state[i] = u32_at(p, at[i] + kFfxResState);
+				}
+				std::memcpy(&r.in.output, p + kFfxOutput, sizeof(void *));
+				r.in.x.in_w = u32_at(p, kFfxRenderSize);
+				r.in.x.in_h = u32_at(p, kFfxRenderSize + 4);
+				describe(r.in);
+			}))
+		{
+			fault("ffxDispatch's inputs");
+			return;
+		}
+		const upscaler_rules::InputUse use = uses(r.in, g_ffxLog);
+		if (!use.colour)
+			return;
+		uint32_t state[kInputs];
+		for (int i = 0; i < kInputs; ++i)
+			state[i] = upscaler_rules::d3d12_state_of_ffx(r.ffx_state[i]);
+		pass_before(r.command_list, r.in, use, state, g_ffxLog);
+	}
+
+	/// Every XeSS set-up the game makes (a mode or a resolution change: rare), logged with what it asked for.
+	int hook_xess_init(void *context, const void *params)
+	{
+		if (!g_off && params != nullptr)
+		{
+			struct
+			{
+				const void *params;
+				uint32_t w, h, quality, flags;
+			} r{params, 0, 0, 0, 0};
+			if (guard::run("upscaler: xessD3D12Init", [&r] {
+					const auto *p = static_cast<const uint8_t *>(r.params);
+					std::memcpy(&r.w, p + kXessInitOutput, 4);
+					std::memcpy(&r.h, p + kXessInitOutput + 4, 4);
+					std::memcpy(&r.quality, p + kXessInitQuality, 4);
+					std::memcpy(&r.flags, p + kXessInitFlags, 4);
+				}))
+				logf("upscaler: the game sets XeSS up: output %ux%u, quality %u, flags 0x%x", r.w, r.h, r.quality, r.flags);
+			else
+				fault("xessD3D12Init");
+		}
+		return reinterpret_cast<XessInitFn>(g_imports[kXessInit].original)(context, params);
 	}
 
 	/// The game executable's import address table entry of `im`, by name (an import by ordinal, or a table bound
@@ -636,6 +915,7 @@ namespace upscaler
 	void register_events()
 	{
 		reshade::register_event<reshade::addon_event::init_command_list>(on_init_command_list);
+		reshade::register_event<reshade::addon_event::barrier>(on_barrier);
 	}
 
 	void install()

@@ -181,6 +181,13 @@ extern "C" void astra_provider_param(const char *name, float value)
 	s.set_param(name, value);
 }
 
+extern "C" void astra_provider_time(float scale)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	s.set_time(scale);
+}
+
 extern "C" void astra_provider_log(const char *line)
 {
 	// a provider's own log lines: its first 1000, then every 100th (never a flood)

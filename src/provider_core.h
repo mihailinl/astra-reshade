@@ -11,6 +11,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <limits>
 #include <vector>
 
 namespace provider
@@ -370,6 +371,29 @@ namespace provider
 			return out;
 		}
 
+		/// How fast the game's world runs (astra_provider_time): a scale from 0, at most kMaxTime, or NaN - its own rate.
+		/// False (kept as it was): negative or infinite.
+		bool set_time(float scale)
+		{
+			const bool own = scale != scale;
+			if (!own && !(scale >= 0.0f && scale - scale == 0.0f))
+			{
+				++refused;
+				return false;
+			}
+			std::lock_guard<std::mutex> lock(m_lock);
+			m_time = own ? scale : (scale > kMaxTime ? kMaxTime : scale);
+			return true;
+		}
+		/// The scale the provider said last (NaN: the world's own rate, or nothing said).
+		float time()
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			return m_time;
+		}
+		/// Her engine's bound on the `time` message's scale (MAX_WORLD_TIME): a faster world is said as this.
+		static constexpr float kMaxTime = 4.0f;
+
 		void set_present_callback(void (*fn)(void *), void *context)
 		{
 			std::lock_guard<std::mutex> lock(m_lock);
@@ -388,6 +412,7 @@ namespace provider
 		std::string m_anchor = "feet";
 		bool m_carried = false;
 		std::vector<Param> m_params;
+		float m_time = std::numeric_limits<float>::quiet_NaN();
 		PresentCallback m_present;
 	};
 

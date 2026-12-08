@@ -27,6 +27,7 @@
  *   N <point>                                                                             astra_provider_anchor
  *   B <0|1>                                                                               astra_provider_carried
  *   K <name> <value|null>                                                                 astra_provider_param
+ *   W <scale|null>                                                                        astra_provider_time
  *   V <0|1>                                                                               astra_provider_visible
  *   L <tx> <ty> <tz> <r> <g> <b> <intensity> <visible>                                    astra_provider_light
  *   P <state> | T <token> | R                                                             astra_provider_cue
@@ -46,8 +47,9 @@ extern "C" {
 /* 1: camera, avatar, visible, light, cue, identity.
  * 2: + camera2 (the far plane), anchor, param, log, on_present.
  * 3: + engine.
- * 4: + carried. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
-#define ASTRA_PROVIDER_VERSION 4
+ * 4: + carried.
+ * 5: + time. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
+#define ASTRA_PROVIDER_VERSION 5
 
 #ifdef ASTRA_PROVIDER_EXPORTS
 #define ASTRA_PROVIDER_API __declspec(dllexport)
@@ -94,6 +96,13 @@ ASTRA_PROVIDER_API void astra_provider_carried(int carried);
  * Kept and sent with every placement until changed; a NaN value hands it back to the set's default. At most 16
  * (more are refused). Version 2. */
 ASTRA_PROVIDER_API void astra_provider_param(const char *name, float value);
+
+/* How fast the game's WORLD runs against the wall clock - a raw fact: 0.3 while a bullet time or a Sandevistan slows it
+ * to 30 %, above 1 for a fast-forward (at most 4); NaN when it runs at its own rate again. Her body (her clips, her
+ * hair's and clothes' springs, her breath) follows it; her voice does not. Kept until changed and said again to every
+ * engine connection; call it when the rate CHANGES (a level, not a stream). A paused world is no scale: hide her
+ * (astra_provider_visible) instead. Refused: a negative or infinite scale. Version 5. */
+ASTRA_PROVIDER_API void astra_provider_time(float scale);
 
 /* 0: she is not shown (a menu, a loading screen, the game paused). Default 1. A provider that stops
  * sending cameras hides her too (after ~0.3 s). */
