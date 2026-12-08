@@ -69,6 +69,17 @@ runners\redengine\witcher3\build-win.ps1 -Out <folder>                          
 `extern/RED4ext.SDK` is a submodule (Cyberpunk only). The Witcher 3 provider needs no SDK and no ReShade headers: it
 registers itself through ReShade's `ReShadeRegisterAddon` export.
 
+## Through Astra's launcher (Cyberpunk 2077, in progress)
+
+`cyberpunk/astra-gi.toml`, packed by `tools/package-cyberpunk.sh`. The owner's choice (2026-12-09): the game folder
+gets RED4ext and `AstraRED4.dll` only; ReShade (as `d3d_ReShade64.dll`), `astra.addon64` and her shaders stay in
+Astra's profile (`reshade/`), and the plugin loads them at its load, early in the game's start, ONLY on Astra's own
+start: `-AstraConfig` on the command line, or a fresh `play-arm.json` in the profile, consumed as the Unreal loader
+consumes it (`loader/start_win.h`, the decision in `loader/start_rules.h`). A plain Steam Play: RED4ext loads, the
+plugin registers nothing, the game runs as without her. A ReShade beside the exe WITH `astra.addon64` beside it (the
+hand install below) carries her in any start; the player's own ReShade alone keeps her out, armed or not. What it
+decided: `<profile>/astra-loader.log`, and for Astra's start `<profile>/astra-loader-status.json`.
+
 ## Install by hand
 
 - **Cyberpunk 2077**: RED4ext, then `AstraRED4.dll` into `red4ext\plugins\AstraRED4\`; ReShade + `astra.addon64` +
@@ -105,3 +116,13 @@ stack and buffer.
   recon in a running game first; a quest's or a place's name cannot reach her AI at all (Link v1 takes enums of ids
   only, no free text). Checked against a stand-in daemon only (`tools/link-mock.py`), not yet against Astra: the
   daemon gives a link file only to an integration from a signed catalogue row.
+- Cyberpunk 2077 through the launcher: the manifest has no `[[game_files]]` yet. RED4ext finds its folder from the
+  exe's path only (`<root>/red4ext/`, its plugins below it; WopsS/RED4ext `src/dll/Paths.cpp`, read 2026-12-09), but
+  the launcher's `${game}` is the folder holding the exe (`bin/x64`) and a destination may not climb out of it: it
+  needs a way to name the game's root. And a player's own RED4ext (`bin/x64/winmm.dll`, a hijack name) is refused as
+  `foreign-loader`: it should be shared, as a Doorstop is. Until then RED4ext and the plugin are installed by hand.
+  Her ReShade loaded from the plugin is not yet seen live: RED4ext loads plugins before the game's renderer starts,
+  but that her picture appears is to be checked in the game.
+- `loader/start_win.h` holds copies of `loader/dwmapi_proxy.cpp`'s helpers (file reads and writes, the log, the
+  version resource, the environment) and of its arm and ReShade steps: the proxy moves onto it at its next change
+  that is built and run under Wine (`tools/proxytest.sh`): it cannot be built or run on a Windows desk.

@@ -2,6 +2,7 @@
 // the arm file must say, what counts as the player's own ReShade, and the status file the launcher reads.
 // Run: tests/run.sh (any Linux/macOS clang++ or g++). The DLL itself runs under Wine in tools/proxytest.sh.
 #include "../loader/loader_rules.h"
+#include "../loader/start_rules.h"
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -300,6 +301,21 @@ static void test_status_json()
 		std::string::npos);
 }
 
+// An in-process loader's decision (loader/start_rules.h, the Cyberpunk plugin's): a hand install runs in any start, the
+// player's own ReShade keeps Astra out even on her own start, and with no ReShade beside the exe only her start runs her.
+static void test_start_rules()
+{
+	using start_rules::decide;
+	using start_rules::Run;
+	CHECK(decide(true, true, false) == Run::ByHand);
+	CHECK(decide(true, true, true) == Run::ByHand);
+	CHECK(decide(true, false, true) == Run::Off);
+	CHECK(decide(true, false, false) == Run::Off);
+	CHECK(decide(false, false, true) == Run::FromProfile);
+	CHECK(decide(false, false, false) == Run::Off);
+	CHECK(decide(false, true, false) == Run::Off); // an add-on with no ReShade beside it carries nothing
+}
+
 int main()
 {
 	test_has_flag();
@@ -312,6 +328,7 @@ int main()
 	test_reads_back();
 	test_strip_mods_paths();
 	test_status_json();
+	test_start_rules();
 	std::printf("loader: %d checks, %d failed\n", g_checks, g_failed);
 	return g_failed == 0 ? 0 : 1;
 }

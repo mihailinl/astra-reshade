@@ -25,9 +25,8 @@ UE4SS_SHA256=3c72142a383e25e9f9553ac9e4d5677aa572e98cb369cac57200efb2e381e603
 # is a ROLLING tag, so the pinned zip (digest below) is mirrored as an asset of our own v0.2.1 release, same as UE4SS_URL above.
 CGC_URL=${CGC_URL:-https://github.com/mihailinl/astra-reshade/releases/download/v0.2.1/zCustomGameConfigs.zip}
 CGC_SHA256=edb6445506c75a3b0c20c039eca41820e8a3aaa07a4559b519fe66020352b111
-RESHADE_DLL_SHA256=0cee63f9c9f13f3ac909c5b4903f4dbb4b719a7ab3b4f13b0deaf83c814b94f7
-# ReShade's shader header: crosire/reshade-shaders, branch slim at fd00221 (CC0-1.0)
-RESHADE_FXH_SHA256=6dabfbbaf968c3871905d2ea17f96572ff7b1cec01310b5d0e5252b66b30174f
+# ReShade 6.8.0 Addon's ReShade64.dll and ReShade.fxh: RESHADE_DLL_SHA256, RESHADE_FXH_SHA256
+. "$HERE/tools/pins.sh"
 
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 need() { [ -f "$1" ] || { echo "missing $1 ($2)"; exit 1; }; }
