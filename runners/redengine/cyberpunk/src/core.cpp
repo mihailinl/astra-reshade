@@ -1834,6 +1834,35 @@ void tick()
 	// in the photo mode the world stands still and so does she, wherever the drone camera flies
 	if (!g_her.placed || (g_set.follow && !photo))
 		astra::follow::step(g_her, p, g_motion, dt, g_ground);
+	// ...but she poses for the photographer: she turns to its camera while the photo mode puts it in place (live
+	// 2026-12-08: facing V, she showed the photo mode her back; and its drone flies from V's eye to a spot before him in
+	// its first frames, so the camera the mode BEGINS at is still V's), then holds - the drone may fly round her for
+	// another side. By the wall clock: the photo mode stops the simulation's, so `dt` is 0 there.
+	static bool photo_was = false;
+	static ULONGLONG photo_from = 0, photo_ms = 0;
+	if (photo_shown && !photo_was)
+		photo_from = photo_ms = now_ms;
+	photo_was = photo_shown;
+	if (photo_shown && g_her.placed && now_ms - photo_from < 3000)
+	{
+		const double wall_dt = std::min(0.1, double(now_ms - photo_ms) / 1000.0);
+		photo_ms = now_ms;
+		const double face = std::atan2(cam.position.Y - g_her.y, cam.position.X - g_her.x) * 180.0 / astra::follow::PI;
+		g_her.yaw = astra::follow::turn(g_her.yaw, face, 270.0 * wall_dt);
+	}
+	// once, as her turn ends: which way she faces against its camera (the check needs no picture of her; live f4,
+	// 2026-12-08: 0 degrees off from 1 s on)
+	static bool photo_said_turn = false;
+	if (!photo_shown || now_ms - photo_from < 3000)
+		photo_said_turn = false;
+	else if (g_her.placed && !photo_said_turn)
+	{
+		photo_said_turn = true;
+		const double face = std::atan2(cam.position.Y - g_her.y, cam.position.X - g_her.x) * 180.0 / astra::follow::PI;
+		logf("photo %.1f s: she faces %.0f, its camera %.1f m away at %.0f (%.0f off)", double(now_ms - photo_from) / 1000.0,
+			g_her.yaw, std::hypot(cam.position.X - g_her.x, cam.position.Y - g_her.y), face,
+			std::fabs(astra::follow::wrap180(face - g_her.yaw)));
+	}
 	// her teleport in a puff of smoke: her animation set throws it (astra-companion's teleport_* rows)
 	astra::follow::raise_puffs(g_her, g_puffs, [](const char *token) {
 		if (g_addon.cue)

@@ -160,16 +160,19 @@ to = "slow_trail"
 # While the world is slow she leaves a ghost of her last picture behind as she or the camera moves —
 # her own colours, the `echo` of her glitches (the plan of 2026-12-07: «замедляется вместе с миром +
 # шлейф из своих же кадров»). The scanner slows the world too (to 0.15, 2026-12-08), but it is a
-# look, not a move: no trail while `vision` is up. Her glitch frames run on her body's time, so `fps`
-# is her time's: 40 is a new ghost about six times a wall second at 0.15, twelve at 0.3.
+# look, not a move: no trail while `vision` is up. The ghost is her picture of the glitch frame
+# before, and her glitch frames run on her body's time: how far behind her it stays is 1/`fps` of
+# HER motion. 40 kept it a 40th of her second behind - under her, unseen (live 2026-12-08); 10 keeps
+# it a tenth behind (0.35 m at a run: within the quarter of her height her cropped picture leaves a
+# ghost, `ECHO_REACH`), a new one every half a wall second at 0.2.
 [effects.slow_trail]
 kind = "glitch"
 fade_in = 0.15
 fade_out = 0.3
 
 [effects.slow_trail.glitch]
-fps = 40.0
-echo = 0.55
+fps = 10.0
+echo = 0.6
 
 [interactions.slow_trail]
 clip = "slow_trail"
