@@ -18,7 +18,6 @@
 #include <RED4ext/RED4ext.hpp>
 
 #include "core.h"
-#include "../../../../loader/start_rules.h"
 #include "../../../../loader/start_win.h"
 
 #include <windows.h>
@@ -125,52 +124,6 @@ void core_exit()
 }
 #endif
 
-/// Whether the core runs in this start, and her ReShade loaded from the profile when it is Astra's (see the top).
-bool astra_runs()
-{
-	const start_win::Launch l = start_win::launch();
-	const start_win::BesideExe beside = start_win::reshade_beside(l.exe_dir);
-	const start_win::Start st = start_win::judge_start(l);
-	loader_rules::Status status;
-	status.armed_by = st.by;
-	const std::string armed = "armed by " + st.by;
-	const std::string there = beside.file + " " + beside.version;
-	switch (start_rules::decide(beside.reshade, beside.addon, st.armed))
-	{
-	case start_rules::Run::ByHand:
-		// no status: its reasons are the Unreal loader's (stale-astra would tell the player nothing of Astra's loaded,
-		// while here she runs) - and an older one, from a start of another kind, is taken away
-		if (st.armed)
-			l.log.line(armed + ": a ReShade with astra.addon64 is beside the exe (" + there + ", installed by hand): it carries her, none loaded from the profile");
-		start_win::drop_status(l);
-		return true;
-	case start_rules::Run::Off:
-		if (!st.armed)
-		{
-			l.log.line("AstraRED4: not armed (" + st.why + "): idle, the game runs without Astra");
-			return false;
-		}
-		l.log.line(armed + ", but the player's own ReShade is beside the exe (" + there + "): nothing of Astra's loaded");
-		status.file = beside.file, status.version = beside.version;
-		start_win::write_status(l, status, "foreign-reshade");
-		return false;
-	case start_rules::Run::FromProfile:
-		break;
-	}
-	DWORD err = 0;
-	if (start_win::load_our_reshade(l.profile, err) == nullptr)
-	{
-		status.error = start_win::error_text("ReShade did not load", err);
-		l.log.line(armed + ": " + status.error + " from the profile's reshade folder; Astra does not run");
-		start_win::write_status(l, status, "load-failed");
-		return false;
-	}
-	status.reshade = true;
-	l.log.line(armed + ": ReShade loaded from the profile");
-	start_win::write_status(l, status, "loaded");
-	return true;
-}
-
 bool on_enter(RED4ext::CGameApplication *)
 {
 	return true;
@@ -210,7 +163,7 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle aHandle, RED4e
 	{
 		g_dir = module_dir();
 		g_rt[0] = aSdk->runtime->major, g_rt[1] = aSdk->runtime->minor, g_rt[2] = static_cast<int>(aSdk->runtime->patch);
-		if (!astra_runs())
+		if (!start_win::astra_runs("AstraRED4"))
 			break; // nothing registered: the core never runs in this start
 		static RED4ext::v1::GameState state{ &on_enter, &on_update, &on_exit };
 		aSdk->gameStates->Add(aHandle, RED4ext::EGameStateType::Running, &state);

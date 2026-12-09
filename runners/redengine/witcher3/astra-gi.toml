@@ -1,27 +1,35 @@
 # astra-gi.toml (schema 1, astra-bepinex/docs/GAME-INTEGRATION-MANIFEST.md + AstraPlugins spec/games/manifest.md;
 # read by astra-game-launcher). "Astra in The Witcher 3": she walks beside Geralt, and her AI hears what the game is like
 # (Astra Link). The pieces, all in the game's process:
-#   modAstra (ours)        a script mod, <root>/mods/modAstra: every frame it writes the camera, Geralt and the world
-#                          into an array of floats (runners/redengine/witcher3/mod/modAstra/content/scripts/local/astra.ws)
-#   ReShade (BSD-3)        ReShade64.dll as bin/x64_dx12/dxgi.dll
-#   astra.addon64 (ours)   our ReShade add-on + AstraPassthrough.fx beside it: composites her with the game's depth,
-#                          and holds the Link session with Astra's daemon (src/gamelink.cpp)
-#   AstraW3.addon64 (ours) the provider: finds the script's array and hands her, the camera and the Link's facts to the
-#                          add-on (runners/redengine/witcher3/src/astra_w3.cpp)
+#   dsound.dll (ours)      the loader, bin/x64_dx12/dsound.dll in the GAME folder: every export forwarded to System32's
+#                          dsound.dll, and ReShade loaded from the profile on Astra's own start only
+#                          (runners/redengine/witcher3/src/loader.cpp)
+#   modAstra (ours)        a script mod, <root>/mods/modAstra in the GAME folder: every frame it writes the camera, Geralt
+#                          and the world into an array of floats (mod/modAstra/content/scripts/local/astra.ws)
+#   ReShade (BSD-3)        ReShade64.dll as d3d_ReShade64.dll (and ReShade.fxh, CC0), in the PROFILE (${profile}/reshade/)
+#   astra.addon64 (ours)   our ReShade add-on + AstraPassthrough.fx beside it, in the PROFILE: composites her with the
+#                          game's depth, and holds the Link session with Astra's daemon (src/gamelink.cpp)
+#   AstraW3.addon64 (ours) the provider, in the PROFILE beside them: finds the script's array and hands her, the camera
+#                          and the Link's facts to the add-on (runners/redengine/witcher3/src/astra_w3.cpp)
 #
-# NOT YET HERE - the [[game_files]] (owed by the launcher, runners/redengine/README.md "Open"): the script mod lives in
-# the game's ROOT (<root>/mods/, two folders above the exe), but ${game} is the folder holding the exe (bin/x64_dx12) and
-# a destination may not climb out of it. Until the launcher can name the game's root, all four are installed by hand
-# (runners/redengine/README.md "Install by hand"); this manifest gives the Link and the launch. The add-on reads the
-# profile's ini named by -AstraConfig (src/config.cpp), so a plain Steam Play still shows her, with no Link.
+# The owner's choice (2026-12-09, as Cyberpunk's "1a"): the game folder gets the loader and the script mod only; ReShade
+# and the add-ons stay in the profile, and the loader loads them ONLY on Astra's own start - the argument below
+# (-AstraConfig), or a fresh ${profile}/play-arm.json (loader/start_win.h) - from its DllMain, before the game's
+# renderer. A plain Steam Play: the loader only forwards, the script mod writes its array and nobody reads it, no
+# ReShade, no Astra. The player's own ReShade beside the exe keeps her out (two ReShades cannot share a process):
+# ${profile}/astra-loader-status.json says foreign-reshade, ${profile}/astra-loader.log says why. A dsound.dll of the
+# player's own (an ASI loader) is never replaced: the install is refused foreign-loader.
+# The script mod lives in the game's install folder (<root>/mods/, two folders above the exe): ${game_root} names it
+# (launcher 0.9.0, so Astra 0.2.10 and a catalogue entry's min_astra = "0.2.10"). The game loads a mods\ folder only
+# when its name starts with "mod".
 schema = 1
 
 [integration]
 id = "astra.witcher3"
 name = "Astra in The Witcher 3"
 version = "0.1.0"
-authors = ["mihailinl"]
-license = "MIT"
+authors = ["KNICE", "mihailinl"]
+license = "MIT AND BSD-3-Clause AND CC0-1.0" # ours: MIT; ReShade: BSD-3-Clause; ReShade.fxh: CC0-1.0
 repo = "https://github.com/mihailinl/astra-reshade"
 
 # the [[config_writes]] row below hands the add-on the avatar bridge's ${bridge_token}: "presentation" allows it
@@ -58,8 +66,34 @@ exe = "bin/x64_dx12/witcher3.exe" # relative to the game folder; ${game} is the 
 platforms = ["windows-x64"]
 anti_cheat = "none"
 
+# ---- the game (tools/package-witcher3.sh stages game/ as the game lays it out; both auto-filled) ----
+
+# the loader (runners/redengine/witcher3/build-win.ps1)
+[[game_files]]
+from = "game/bin/x64_dx12/dsound.dll"
+to = "${game}/dsound.dll"
+sha256 = "@sha256:game/bin/x64_dx12/dsound.dll@"
+
+# the script mod, compiled by the game at its start ("Mods enabled." in the main menu)
+[[game_files]]
+from = "game/mods/modAstra/content/scripts/local/astra.ws"
+to = "${game_root}/mods/modAstra/content/scripts/local/astra.ws"
+sha256 = "@sha256:game/mods/modAstra/content/scripts/local/astra.ws@"
+
+# ---- the profile (Astra's own folder for this game) ----
+
+# ReShade 6.8.0 with full add-on support (ReShade64.dll from ReShade_Setup_6.8.0_Addon.exe, unmodified, as
+# d3d_ReShade64.dll: loader/loader_rules.h::kOurReShadeFile), our add-on and the provider beside it (ReShade loads every
+# add-on of its folder), and astra-reshade/Shaders/: her effect, its game hooks and ReShade's shader header
+# (crosire/reshade-shaders, branch slim at fd00221, CC0-1.0). No ReShade.ini ships: ReShade rewrites it while the game
+# runs; the add-on sets what her effect needs, only where missing.
+[[files]]
+from = "reshade/**"
+to = "${profile}/reshade/"
+
 [launch]
-# Astra's start, as the add-on reads it (src/config.cpp): -AstraConfig, the ini below - its PATH only, never the token.
+# Astra's start, as the loader (loader/start_win.h) and the add-on (src/config.cpp) read it: -AstraConfig, the ini
+# below - its PATH only, never the token. A start that drops it is armed by ${profile}/play-arm.json instead.
 # --launcher-skip: Steam starts the game through CD Projekt's REDprelauncher (beside the game's root), which otherwise
 # opens REDlauncher and waits for its Play button (Cyberpunk's Link stand, 2026-12-09).
 args = ["--launcher-skip", "-AstraConfig", "${profile}/astra-reshade.ini"]

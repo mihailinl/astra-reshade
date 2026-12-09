@@ -34,7 +34,7 @@ ReShade (the add-on build) and `astra.addon64` are installed as for any game (th
 | her spot | beside V (the follow brain above; she appears in front of him at a side, 30° off his look at 3.3 m); moved off parked cars (rays down through the `Vehicle` collision group) and walls (the human navmesh, `FindPointInSphereOnlyHumanNavmesh` - only where V himself stands on it) to the nearest free spot around him (the follow brain's `free_spot_around`); put inside a car, she steps out, or is put at her spot when the way out crosses another car or a wall | beside Geralt; she appears beside him (`[her] Back=0.2`, `Side=1.1`: the camera hangs ~2.5 m behind him); moved off fences and walls by `NavigationCircleTest` / `NavigationFindSafeSpot` |
 | her way | the follow brain's `find_way`: straight if clear, else via a point of V's trail or a corner; none for 2 s: she is put at her spot. Clear = rays at her knees and chest through `Static` and `Vehicle` | the same, clear = `NavigationLineTest` |
 | the sun | `common/sun.hpp`: an arc from the game's clock (`[sun]` Latitude, Declination, Yaw, Noon; `Hour` pins the hour), a ray from her chest toward it (`Static` + `Terrain`) for her shade, the sky's clearness for the strength. Clearness: only the rain (`GetRainIntensity`): 2.5's `worldWeatherScriptInterface` has no weather state | the same; clearness from the weather's name (the HUD's "Clear" is `WT_Mid_Clouds`, 0.9: the game's own shadows are sharp in it); the ray is `StaticTrace` |
-| settings | `red4ext\plugins\AstraRED4\AstraRED4.ini` | `bin\x64_dx12\AstraW3.ini` |
+| settings | `red4ext\plugins\AstraRED4\AstraRED4.ini` | `AstraW3.ini` beside `AstraW3.addon64`: `bin\x64_dx12\` by hand, `<profile>\reshade\` through Astra's launcher |
 
 Both read their ini every 2 s, so the knobs below can be tried in a running game:
 
@@ -63,7 +63,7 @@ Both read their ini every 2 s, so the knobs below can be tried in a running game
 ```powershell
 runners\redengine\cyberpunk\build-win.ps1 -Sdk <RED4ext.SDK checkout> -Out <folder>   # AstraRED4.dll
 runners\redengine\cyberpunk\build-win.ps1 -Sdk ... -Out ... -Hot                      # + AstraRED4Core.dll, reloaded live
-runners\redengine\witcher3\build-win.ps1 -Out <folder>                                # AstraW3.addon64
+runners\redengine\witcher3\build-win.ps1 -Out <folder>                                # AstraW3.addon64, dsound.dll
 ```
 
 `extern/RED4ext.SDK` is a submodule (Cyberpunk only). The Witcher 3 provider needs no SDK and no ReShade headers: it
@@ -80,18 +80,54 @@ plugin registers nothing, the game runs as without her. A ReShade beside the exe
 hand install below) carries her in any start; the player's own ReShade alone keeps her out, armed or not. What it
 decided: `<profile>/astra-loader.log`, and for Astra's start `<profile>/astra-loader-status.json`.
 
+The game's files name its install folder, `${game_root}` (launcher 0.9.0, Astra 0.2.10): RED4ext 1.31.1's loader
+beside the exe and `red4ext/RED4ext.dll`, out of RED4ext's own release zip (pinned in `tools/pins.sh`), and
+`red4ext/plugins/AstraRED4/AstraRED4.dll`. A RED4ext the player already has is shared: only the plugin is placed, and
+RED4ext stays at uninstall while other plugins load through it. The plugin's folder is claimed: a hand-installed
+`red4ext\plugins\AstraRED4\` is refused `game-folder-taken` until it is removed.
+
 ## Through Astra's launcher (The Witcher 3, in progress)
 
-`witcher3/astra-gi.toml`, packed by `tools/package-witcher3.sh`: only Astra Link (its schemas and her skill) and the
-launch (`--launcher-skip -AstraConfig <profile>/astra-reshade.ini`); the game's files are the hand install below. The
-add-on reads the ini `-AstraConfig` names: Astra's Play gives her the bridge and Link; a plain Steam Play shows her
-with no Link. Both packers take a release's own `[integration]` repo, version and id (`tools/gi-overrides.sh`).
+`witcher3/astra-gi.toml`, packed by `tools/package-witcher3.sh`. The owner's choice (2026-12-09), as Cyberpunk's: the
+game folder gets two files of ours, our loader as `bin\x64_dx12\dsound.dll` and the script mod
+(`${game_root}/mods/modAstra/`, launcher 0.9.0, Astra 0.2.10); ReShade (as `d3d_ReShade64.dll`), `astra.addon64`,
+`AstraW3.addon64` and her shaders stay in the profile (`reshade/`). The game imports `dsound.dll` (DirectSoundCreate8,
+by ordinal), and `dsound` is not one of Windows' KnownDLLs, so the copy beside the exe is the one loaded, before the
+game's renderer starts. It forwards all twelve exports, ordinals kept, to System32's own
+(`\\.\GLOBALROOT\SystemRoot\System32\dsound.dll`, a linker forwarder: no code of ours on the game's sound path;
+`loader/dsound.exports`, `loader/gen_forwarders.py`), and from its `DllMain` makes the Cyberpunk plugin's decision
+(`start_win::astra_runs`): ReShade from the profile on Astra's own start only (`-AstraConfig`, or a fresh
+`play-arm.json`). A plain Steam Play: the loader only forwards, the script writes its array and nobody reads it, no
+ReShade. The hand install below (a ReShade with `astra.addon64` beside the exe) still carries her in any start; the
+player's own ReShade alone (their `dxgi.dll`) keeps her out, and the install goes through without touching it. A
+`dsound.dll` of the player's (an ASI loader) is refused `foreign-loader`, never replaced. What it decided:
+`<profile>/astra-loader.log`, and for Astra's start `<profile>/astra-loader-status.json`.
+
+`tools/w3loadertest.ps1` (Windows, no game, no real profile) checks the loader beside a test exe that imports
+`dsound.dll` as the game does: a plain start (the import bound in System32's `dsound.dll`, ordinal 11 the same
+function, nothing loaded, nothing written), an armed one (a fake ReShade from a scratch profile, its base path and
+loading check set and put back, status `loaded`), the player's ReShade beside it (`foreign-reshade`), the hand install
+(no status), no ReShade in the profile (`load-failed`, the game runs). All five passed on 2026-12-09.
+
+Both packers share `tools/redengine-pack.sh` (ReShade with our add-on and her shaders, the licences, the staged-file
+checks) and take a release's own `[integration]` repo, version and id (`tools/gi-overrides.sh`). Both releases pass
+`gi-probe check --provenance first-party` of launcher 0.9.1 (2026-12-09), and its CLI installed and uninstalled them
+in fake game folders: Cyberpunk without RED4ext (all three files placed, then removed with their empty folders), with
+the player's RED4ext and a plugin of theirs (shared: only ours placed and removed), with ours and a plugin the player
+added later (ours kept), with a hand-installed `AstraRED4\` (`game-folder-taken`); The Witcher 3 clean (the loader
+and the script mod in the game, six files in the profile; at uninstall both are removed with `mods\modAstra\`, another
+mod's folder kept), with an ASI loader of the player's as `dsound.dll` (`foreign-loader`) and with their ReShade as
+`dxgi.dll` (ours installed beside it, theirs untouched). A test release under another id is a community one, and 0.9.1
+refuses its game files (a loader's name not declared, a file neither beside the exe nor below a folder named after its
+id: `red4ext/`, `mods/`); launchers before 0.9.0 refuse
+`${game_root}` itself. So `GI_ID` also drops the `[[game_files]]` from the release's copy of the manifest and `game/`
+from its zip: a test release's game files stay the hand install below.
 
 ## Install by hand
 
 - **Cyberpunk 2077**: RED4ext, then `AstraRED4.dll` into `red4ext\plugins\AstraRED4\`; ReShade + `astra.addon64` +
   `astra-reshade\` into `bin\x64\`. Her glitches (a game pack: she vanishes, arrives and changes in a glitch, and
-  glitches now and then): zip `cyberpunk\animpack\animpack.toml` alone (at the archive's root) into
+  glitches now and then): zip `cyberpunk\animpack\`'s contents (`animpack.toml` at the archive's root, `clips\`) into
   `astra.cyberpunk2077-glitch.astrapack` and drop it into `<Astra user root>\inbox\packs\astra.cyberpunk2077\`; the
   engine installs it at its next start, or at once while it runs. An edited pack needs a higher `version`.
 - **The Witcher 3**: ReShade (as `dxgi.dll`) + `astra.addon64` + `astra-reshade\` + `AstraW3.addon64` into
@@ -110,9 +146,7 @@ stack and buffer.
 
 - The Witcher 3: the sun's arc matches Geralt's shadow to ~15-20° (seen live 2026-12-06 in the afternoon at the
   Seven Cats inn; no script getter for the game's own sun direction to compare exactly). Dialogue hides her (seen
-  live 2026-12-06 at the Seven Cats notice board: flag 4 through the whole scene). Its manifest (`witcher3/astra-gi.toml`)
-  has the Link and the launch but no `[[game_files]]`: the script mod lives in the game's root (`<root>/mods/`, two
-  folders above the exe), out of `${game}`'s reach, as Cyberpunk's RED4ext; the four pieces are installed by hand.
+  live 2026-12-06 at the Seven Cats notice board: flag 4 through the whole scene).
 - The Witcher 3, Astra Link: `goal_reached` is checked by its tests only (`AstraGoalWatch` in the script: an objective
   of the quest he tracks gone from active to done; the one tracked before is watched 300 ticks longer, as the game may
   highlight the next one first).
@@ -128,13 +162,15 @@ stack and buffer.
   Steam → `--launcher-skip`, the session's hello and its context, `district` and `wanted` included); `goal_reached` is
   checked by its tests only. The money does not fit (the context's 8 keys are taken): a tool for it, not a key. A
   quest's or a place's name cannot reach her AI at all (Link v1 takes enums of ids only, no free text).
-- Cyberpunk 2077 through the launcher: the manifest has no `[[game_files]]` yet. RED4ext finds its folder from the
-  exe's path only (`<root>/red4ext/`, its plugins below it; WopsS/RED4ext `src/dll/Paths.cpp`, read 2026-12-09), but
-  the launcher's `${game}` is the folder holding the exe (`bin/x64`) and a destination may not climb out of it: it
-  needs a way to name the game's root. And a player's own RED4ext (`bin/x64/winmm.dll`, a hijack name) is refused as
-  `foreign-loader`: it should be shared, as a Doorstop is. Until then RED4ext and the plugin are installed by hand.
-  Her ReShade loaded from the plugin is not yet seen live: RED4ext loads plugins before the game's renderer starts,
-  but that her picture appears is to be checked in the game.
+- Both games through the launcher: the `[[game_files]]` need launcher 0.9.0 (`${game_root}`, a shared RED4ext), so
+  Astra 0.2.10, and each catalogue entry `min_astra = "0.2.10"`. Not yet installed by Astra itself: the test stand's
+  releases are community ones (`knlce.*`), and 0.9.1 refuses their game files (the section above). ReShade loaded
+  from the profile is not yet seen live in either game: RED4ext loads plugins, and the game loads `dsound.dll`, before
+  the renderer starts, but that her picture appears is to be checked in the game.
+- Cyberpunk 2077, her glitches through the launcher (`[[files]]` into `${astra_pack_inbox}`): owed. The launcher and
+  the catalogue take an `.astrapack` only as a content bundle (`astrachar.json` its last entry, listing every file
+  with its digest), which the companion's own export writes (astra-companion `config/animpack/ops/archive.rs::export`);
+  the pack is still dropped into the inbox by hand.
 - `loader/start_win.h` holds copies of `loader/dwmapi_proxy.cpp`'s helpers (file reads and writes, the log, the
   version resource, the environment) and of its arm and ReShade steps: the proxy moves onto it at its next change
   that is built and run under Wine (`tools/proxytest.sh`): it cannot be built or run on a Windows desk.

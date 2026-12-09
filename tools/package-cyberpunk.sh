@@ -1,59 +1,57 @@
 #!/bin/bash
 # build/astra-gi-cyberpunk.zip, the release asset of "Astra in Cyberpunk 2077" (runners/redengine/cyberpunk/astra-gi.toml),
 # staged in build/astra-gi-cyberpunk/ as the manifest lays it out:
+#   game/      into the game (launcher 0.9.0's ${game_root}, so Astra 0.2.10): RED4ext's loader (bin/x64/winmm.dll) and
+#              red4ext/RED4ext.dll, out of RED4ext's own release zip, and our plugin, red4ext/plugins/AstraRED4/
 #   reshade/   into the profile: ReShade 6.8.0 Addon's ReShade64.dll under the loader's name for it
 #              (loader/loader_rules.h::kOurReShadeFile), our add-on beside it, astra-reshade/Shaders/ (her effect, the
 #              foundation's empty game hooks, ReShade.fxh) - what our RED4ext plugin loads on Astra's own start
 #   astra/     Astra Link: the context's and the events' schemas, her skill for the game
 #   LICENSES/
-# The game folder's files (RED4ext, AstraRED4.dll) are not in it yet: the manifest's header says what the launcher owes.
-# Inputs, each checked: ADDON (default build/astra.addon64, ./build.sh), RESHADE_DLL and RESHADE_FXH (default the
-# submodule's third_party, its tools/fetch_deps.sh), both against tools/pins.sh. PYTHON (default python3) runs the
-# packer, tools/gi-pack.py (on Windows' Git Bash python3 may be the Store stub: PYTHON=py). GI_REPO, GI_VERSION, GI_ID:
-# the release's own [integration] repo, version and id (tools/gi-overrides.sh).
+# Inputs, each checked: PLUGIN (default build/redengine/AstraRED4.dll, runners/redengine/cyberpunk/build-win.ps1);
+# RED4EXT_ZIP (default build/cache/red4ext-<version>.zip, fetched from WopsS/RED4ext's release when absent), against
+# tools/pins.sh; ADDON, RESHADE_DLL, RESHADE_FXH (tools/redengine-pack.sh). PYTHON (default python3) runs the packer,
+# tools/gi-pack.py (on Windows' Git Bash python3 may be the Store stub: PYTHON=py). GI_REPO, GI_VERSION, GI_ID: the
+# release's own [integration] repo, version and id (tools/gi-overrides.sh).
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-. "$HERE/tools/pins.sh"
+. "$HERE/tools/redengine-pack.sh"
 . "$HERE/tools/gi-overrides.sh"
-TP="$HERE/extern/minecraft-in-death-stranding/third_party"
-CACHE="$HERE/build/cache"
 OUT="$HERE/build/astra-gi-cyberpunk"
 ZIP="$HERE/build/astra-gi-cyberpunk.zip"
 CP="$HERE/runners/redengine/cyberpunk"
-ADDON=${ADDON:-$HERE/build/astra.addon64}
-RESHADE_DLL=${RESHADE_DLL:-$TP/reshade-6.8.0-addon/ReShade64.dll}
-RESHADE_FXH=${RESHADE_FXH:-$TP/shaders/ReShade.fxh}
+PLUGIN=${PLUGIN:-$HERE/build/redengine/AstraRED4.dll}
+RED4EXT_ZIP=${RED4EXT_ZIP:-$CACHE/red4ext-$RED4EXT_VERSION.zip}
 PYTHON=${PYTHON:-python3}
 
-sha() { sha256sum "$1" | cut -d' ' -f1; }
-need() { [ -f "$1" ] || { echo "missing $1 ($2)"; exit 1; }; }
-need "$ADDON" "run ./build.sh, or set ADDON"
-need "$RESHADE_DLL" "run extern/minecraft-in-death-stranding/tools/fetch_deps.sh, or set RESHADE_DLL"
-need "$RESHADE_FXH" "run extern/minecraft-in-death-stranding/tools/fetch_deps.sh, or set RESHADE_FXH"
-[ "$(sha "$RESHADE_DLL")" = "$RESHADE_DLL_SHA256" ] || { echo "$RESHADE_DLL is not 6.8.0 Addon's ReShade64.dll"; exit 1; }
-[ "$(sha "$RESHADE_FXH")" = "$RESHADE_FXH_SHA256" ] || { echo "$RESHADE_FXH is not the pinned ReShade.fxh (reshade-shaders slim fd00221)"; exit 1; }
-RS_NAME=$(sed -n 's/.*kOurReShadeFile = L"\(.*\)";.*/\1/p' "$HERE/loader/loader_rules.h")
-[ -n "$RS_NAME" ] || { echo "no kOurReShadeFile in loader/loader_rules.h"; exit 1; }
+need "$PLUGIN" "run runners/redengine/cyberpunk/build-win.ps1, or set PLUGIN"
+mkdir -p "$CACHE"
+[ -f "$RED4EXT_ZIP" ] || curl -fsSL -o "$RED4EXT_ZIP" \
+	"https://github.com/WopsS/RED4ext/releases/download/v$RED4EXT_VERSION/red4ext-$RED4EXT_VERSION.zip"
+[ "$(sha "$RED4EXT_ZIP")" = "$RED4EXT_ZIP_SHA256" ] || { echo "$RED4EXT_ZIP is not RED4ext $RED4EXT_VERSION's release zip"; exit 1; }
 
 rm -rf "$OUT"
-mkdir -p "$OUT/reshade/astra-reshade/Shaders" "$OUT/LICENSES" "$CACHE"
-cp "$RESHADE_DLL" "$OUT/reshade/$RS_NAME"
-cp "$ADDON" "$OUT/reshade/astra.addon64"
-cp "$HERE/shaders/AstraPassthrough.fx" "$HERE/shaders/AstraGame.fxh" "$RESHADE_FXH" "$OUT/reshade/astra-reshade/Shaders/"
+mkdir -p "$OUT/game/red4ext/plugins/AstraRED4" "$OUT/LICENSES"
+# RED4ext's two files for the game and its licences, by name out of its zip (Git Bash may have no unzip)
+"$PYTHON" -I - "$RED4EXT_ZIP" "$OUT" <<'PY'
+import os, sys, zipfile
+z, out = zipfile.ZipFile(sys.argv[1]), sys.argv[2]
+for name, dest in (("bin/x64/winmm.dll", "game/bin/x64/winmm.dll"), ("red4ext/RED4ext.dll", "game/red4ext/RED4ext.dll"),
+                   ("red4ext/LICENSE.txt", "LICENSES/RED4ext-MIT.txt"),
+                   ("red4ext/THIRD_PARTY_LICENSES.txt", "LICENSES/RED4ext-THIRD_PARTY_LICENSES.txt")):
+    os.makedirs(os.path.dirname(os.path.join(out, dest)), exist_ok=True)
+    with open(os.path.join(out, dest), "wb") as f:
+        f.write(z.read(name))
+PY
+[ "$(sha "$OUT/game/bin/x64/winmm.dll")" = "$RED4EXT_LOADER_SHA256" ] || { echo "RED4ext's winmm.dll is not the pinned one"; exit 1; }
+[ "$(sha "$OUT/game/red4ext/RED4ext.dll")" = "$RED4EXT_DLL_SHA256" ] || { echo "RED4ext.dll is not the pinned one"; exit 1; }
+cp "$PLUGIN" "$OUT/game/red4ext/plugins/AstraRED4/AstraRED4.dll"
+reshade_stage "$OUT/reshade"
 cp -r "$CP/astra" "$OUT/astra"
-cp "$HERE/LICENSE" "$OUT/LICENSES/astra-reshade-MIT.txt"
-# the WebSocket client and the fault guard compiled into astra.addon64 come from this MIT repository (and its own lineage)
-cp "$HERE/extern/minecraft-in-death-stranding/LICENSE" "$OUT/LICENSES/minecraft-in-death-stranding-MIT.txt"
-cp "$HERE/extern/minecraft-in-death-stranding/mc/LICENSE.universal-modder" "$OUT/LICENSES/universal-modder-MIT.txt"
-[ -f "$CACHE/ReShade-LICENSE.md" ] || curl -fsSL -o "$CACHE/ReShade-LICENSE.md" https://raw.githubusercontent.com/crosire/reshade/v6.8.0/LICENSE.md
-cp "$CACHE/ReShade-LICENSE.md" "$OUT/LICENSES/ReShade-BSD-3-Clause.md"
+reshade_licenses "$OUT/LICENSES"
 
 gi_overrides "$CP/astra-gi.toml" "$HERE/build/astra-gi-cyberpunk.toml"
-
-# every file [integration.link] names must be in the zip (the install refuses link-invalid otherwise)
-for f in $(sed -n 's/^\(context\|skill\|data\|params\|result\) *= *"\(.*\)".*/\2/p' "$MANIFEST"); do
-	need "$OUT/$f" "named by [integration.link]"
-done
+staged_check "$CP/astra-gi.toml" "$MANIFEST" "$OUT"
 
 rm -f "$ZIP"
 "$PYTHON" "$HERE/tools/gi-pack.py" "$MANIFEST" "$OUT" "$ZIP"

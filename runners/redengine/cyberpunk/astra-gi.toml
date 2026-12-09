@@ -15,22 +15,20 @@
 # no Astra. The player's own ReShade beside the exe keeps her out (two ReShades cannot share a process):
 # ${profile}/astra-loader-status.json says foreign-reshade, ${profile}/astra-loader.log says why.
 #
-# NOT YET HERE - the [[game_files]] (owed by the launcher, runners/redengine/README.md "Open"):
-#   - RED4ext finds its folder from the exe's path only (<root>/red4ext/, <root>/red4ext/plugins/; WopsS/RED4ext
-#     src/dll/Paths.cpp, read 2026-12-09), but ${game} is the folder holding the exe (bin/x64) and a destination may not
-#     climb out of it: the launcher needs a way to name the game's ROOT (two folders above this exe) for
-#     red4ext/plugins/AstraRED4/ (and red4ext/RED4ext.dll when the player has none);
-#   - a player's own RED4ext (bin/x64/winmm.dll, a hijack name) is refused as foreign-loader today: it should be SHARED,
-#     as a Doorstop is (our plugin beside their plugins), when its version carries this game's patch.
-# Until then RED4ext and the plugin are installed by hand (runners/redengine/README.md "Install by hand"); this
-# manifest gives the profile, the Link and the launch.
+# The game's files name its install folder, ${game_root} (launcher 0.9.0, so Astra 0.2.10 and a catalogue entry's
+# min_astra = "0.2.10"): RED4ext finds its folder from the exe's path only (<root>/red4ext/, its plugins below it;
+# WopsS/RED4ext src/dll/Paths.cpp, read 2026-12-09), two folders above ${game}. A RED4ext the player already has is
+# SHARED (launcher 0.9.0: its loader beside the exe is RED4ext's, by its version resource, and red4ext/RED4ext.dll is
+# there): only our plugin is placed, and RED4ext refuses a plugin built for another of its versions itself. Ours stays
+# at uninstall while other plugins load through it. red4ext/plugins/AstraRED4/ is claimed: one there already that is
+# not this install's (a hand install) is game-folder-taken - remove it first.
 schema = 1
 
 [integration]
 id = "astra.cyberpunk2077"
 name = "Astra in Cyberpunk 2077"
 version = "0.1.0"
-authors = ["mihailinl"]
+authors = ["KNICE", "mihailinl"]
 license = "MIT AND BSD-3-Clause AND CC0-1.0" # ours and RED4ext: MIT; ReShade: BSD-3-Clause; ReShade.fxh: CC0-1.0
 repo = "https://github.com/mihailinl/astra-reshade"
 
@@ -71,6 +69,25 @@ steam_appid = 1091500
 exe = "bin/x64/Cyberpunk2077.exe" # relative to the game folder; ${game} is the folder holding it
 platforms = ["windows-x64"]       # RED4ext under Proton is not tried yet
 anti_cheat = "none"
+
+# ---- the game (tools/package-cyberpunk.sh stages game/ as the game lays it out) ----
+
+# RED4ext 1.31.1, out of its own release zip, unmodified (tools/pins.sh): its loader beside the exe, and RED4ext itself
+[[game_files]]
+from = "game/bin/x64/winmm.dll"
+to = "${game}/winmm.dll"
+sha256 = "@sha256:game/bin/x64/winmm.dll@"
+
+[[game_files]]
+from = "game/red4ext/RED4ext.dll"
+to = "${game_root}/red4ext/RED4ext.dll"
+sha256 = "@sha256:game/red4ext/RED4ext.dll@"
+
+# our plugin (runners/redengine/cyberpunk/build-win.ps1), auto-filled
+[[game_files]]
+from = "game/red4ext/plugins/AstraRED4/AstraRED4.dll"
+to = "${game_root}/red4ext/plugins/AstraRED4/AstraRED4.dll"
+sha256 = "@sha256:game/red4ext/plugins/AstraRED4/AstraRED4.dll@"
 
 # ---- the profile (Astra's own folder for this game) ----
 

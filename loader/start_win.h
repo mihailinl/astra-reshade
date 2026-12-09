@@ -1,8 +1,11 @@
 #pragma once
 // Astra's own start, as a loader inside the game's process judges it, and our ReShade loaded from the profile - the
-// Windows half shared by an in-process loader that is not the game folder's dwmapi.dll: today the Cyberpunk RED4ext
-// plugin (runners/redengine/cyberpunk/src/plugin.cpp), whose game folder holds RED4ext and that plugin only, while
-// ReShade and the add-on stay in Astra's profile (the owner's choice for Cyberpunk, 2026-12-09).
+// Windows half shared by an in-process loader that is not the game folder's dwmapi.dll: the Cyberpunk RED4ext plugin
+// (runners/redengine/cyberpunk/src/plugin.cpp) and The Witcher 3's dsound.dll (runners/redengine/witcher3/src/
+// loader.cpp), whose game folders hold that loader only, while ReShade and the add-on stay in Astra's profile (the
+// owner's choice for Cyberpunk, 2026-12-09, and for The Witcher 3 the same morning).
+//   astra_runs(who)     the whole decision, start_rules::decide over the three below, logged and written to the
+//                       status file as the Unreal loader writes it
 //   judge_start()       -AstraConfig on the command line, or a fresh ${profile}/play-arm.json for this appid, which
 //                       the start consumes as loader/dwmapi_proxy.cpp does (deleted; rewritten as a restart-only arm
 //                       on a start armed by argv) - loader_rules.h's decisions
@@ -15,6 +18,7 @@
 // Wine by tools/proxytest.sh only, and its digest is pinned by the Unreal manifest): it moves onto this header at its
 // next built-and-tested change (runners/redengine/README.md, Open). Kernel32 only; no dialog, never ends the process.
 #include "loader_rules.h"
+#include "start_rules.h"
 #include "../src/steam_env.h"
 #include <windows.h>
 #include <cstdint>
@@ -385,5 +389,52 @@ namespace start_win
 		const std::wstring path = config_rules::file_in(l.profile, L"astra-loader-status.json");
 		if (!path.empty() && is_file(path) && !DeleteFileW(path.c_str()))
 			l.log.line(error_text("an older astra-loader-status.json could not be deleted", GetLastError()));
+	}
+
+	/// Whether Astra runs in this start, and her ReShade loaded from the profile when it is Astra's (start_rules::decide):
+	/// the whole decision of a loader that keeps ReShade in the profile. `who` names it in the log's "not armed" line.
+	inline bool astra_runs(const char *who)
+	{
+		const Launch l = launch();
+		const BesideExe beside = reshade_beside(l.exe_dir);
+		const Start st = judge_start(l);
+		loader_rules::Status status;
+		status.armed_by = st.by;
+		const std::string armed = "armed by " + st.by;
+		const std::string there = beside.file + " " + beside.version;
+		switch (start_rules::decide(beside.reshade, beside.addon, st.armed))
+		{
+		case start_rules::Run::ByHand:
+			// no status: its reasons are the Unreal loader's (stale-astra would tell the player nothing of Astra's loaded,
+			// while here she runs) - and an older one, from a start of another kind, is taken away
+			if (st.armed)
+				l.log.line(armed + ": a ReShade with astra.addon64 is beside the exe (" + there + ", installed by hand): it carries her, none loaded from the profile");
+			drop_status(l);
+			return true;
+		case start_rules::Run::Off:
+			if (!st.armed)
+			{
+				l.log.line(std::string(who) + ": not armed (" + st.why + "): idle, the game runs without Astra");
+				return false;
+			}
+			l.log.line(armed + ", but the player's own ReShade is beside the exe (" + there + "): nothing of Astra's loaded");
+			status.file = beside.file, status.version = beside.version;
+			write_status(l, status, "foreign-reshade");
+			return false;
+		case start_rules::Run::FromProfile:
+			break;
+		}
+		DWORD err = 0;
+		if (load_our_reshade(l.profile, err) == nullptr)
+		{
+			status.error = error_text("ReShade did not load", err);
+			l.log.line(armed + ": " + status.error + " from the profile's reshade folder; Astra does not run");
+			write_status(l, status, "load-failed");
+			return false;
+		}
+		status.reshade = true;
+		l.log.line(armed + ": ReShade loaded from the profile");
+		write_status(l, status, "loaded");
+		return true;
 	}
 }
