@@ -15,6 +15,8 @@
 #include "../../common/astra_addon.hpp"
 #include "../../common/feet_ground.hpp"
 #include "../../common/follow.hpp"
+#include "../../common/health_rules.hpp"
+#include "../../common/link_facts.hpp"
 #include "../../common/sun.hpp"
 
 #include <windows.h>
@@ -65,6 +67,11 @@ enum Slot
 	kNavZ = 60,       // the navmesh's height where she stands, 1 if found (the log: her ground is the static world's)
 	kFeet = 64,       // her feet (written by us): left x, y, z, 1 if known; right the same
 	kFeetAnswer = 72, // per foot: the x, y it is about, the ground's height, its up (x, y, z), 1 if found
+	kVitality = 86,   // Astra Link: Geralt's vitality 0..1, [87] 1 in combat + 2 dead, [88] his region's code,
+	kLinkFlags = 87,  // [89] the objectives he tracked that the script saw done, [90] 1 if [86..89] are written
+	kRegion = 88,
+	kGoals = 89,
+	kLinkOk = 90,
 	kSeqEnd = 95,
 };
 enum Flag
@@ -370,7 +377,18 @@ void scanner()
 				return;
 			}
 			if (g_addon.identity)
-				g_addon.identity("astra.witcher3", "The Witcher 3: Wild Hunt");
+			{
+				// [debug] Integration: the [integration] id this game's integration is installed under when it is not
+				// Astra's own - a test release in another repository may not carry the astra. prefix (the catalogue
+				// refuses it reserved-id) - for Astra Link's hello and its link file name the installed id
+				char id[64] = "astra.witcher3";
+				wchar_t w[64];
+				GetPrivateProfileStringW(L"debug", L"Integration", L"", w, 64, (g_dir + L"AstraW3.ini").c_str());
+				if (w[0])
+					WideCharToMultiByte(CP_UTF8, 0, w, -1, id, sizeof id, nullptr, nullptr);
+				logf("identity %s", id);
+				g_addon.identity(id, "The Witcher 3: Wild Hunt");
+			}
 			if (g_addon.engine)
 				g_addon.engine("redengine3");
 			if (g_addon.anchor)
@@ -397,10 +415,90 @@ unsigned long long g_frame = 0;
 double g_ground = NAN;
 double g_prev_t = 0;
 
+// Astra Link (provider API 7, AstraPlugins spec/games/link-v1.md): what happens in the Continent, for her AI - the
+// add-on keeps the session, and only when Astra started the game from its catalogue; otherwise these calls do nothing.
+//   the context (witcher3/astra/context.json, 8 keys, link-v1.md section 6's maximum): hour, health_pct, combat (calm /
+//   fighting: IsInCombat), on_horse, in_boat, foul_weather (the script's sky clarity: rain, storm, fog or snow), region
+//   (link_facts::witcher3_region), indoors - ids, numbers and booleans, never the game's text;
+//   quiet while paused, loading, in a dialogue or a cutscene, or under the free camera;
+//   the events session_started, player_hurt, player_died (link_facts::Lifecycle; no player_revived: a death in this
+//   game is a load) and goal_reached (link_facts::Tally over the script's count of tracked objectives done).
+// A script from before Astra Link ([90] 0) gives only session_started and the context the older slots carry.
+int g_quiet_said = -1;
+
+/// Astra Link's quiet, said when it changes (also with no script array: the main menu, a load).
+void link_quiet(bool quiet)
+{
+	if (g_addon.link_quiet && int(quiet) != g_quiet_said)
+	{
+		g_quiet_said = int(quiet);
+		g_addon.link_quiet(quiet ? 1 : 0);
+	}
+}
+
+void send_link(const float s[kLen], int flags, bool in_world, ULONGLONG now)
+{
+	if (!g_addon.link_context || !g_addon.link_event || !g_addon.link_quiet)
+		return; // an add-on before provider API 7
+	link_quiet(!in_world || (flags & (kPaused | kLoading | kScene | kFreeCam)));
+	const bool live = g_addon.link_state && g_addon.link_state() == 2;
+	const bool facts = s[kLinkOk] > 0.5f;
+	const bool dead = facts && (static_cast<int>(s[kLinkFlags]) & 2);
+	float health = facts && std::isfinite(s[kVitality]) ? std::clamp(s[kVitality], 0.0f, 1.0f) : -1.0f;
+	if (dead)
+		health = 0.0f;
+	static astra::health_rules::Health rules;
+	const bool hurt = health >= 0 && rules.read(now, health).hurt;
+	static astra::link_facts::Lifecycle life;
+	for (const auto &e : life.step(now, in_world, health, hurt, live))
+	{
+		if (std::strcmp(e.word, "player_revived") == 0)
+			continue; // not declared: a death here ends in a load
+		g_addon.link_event(e.word, e.data.c_str());
+		logf("Astra Link: %s %s", e.word, e.data.c_str());
+	}
+	if (!in_world)
+		return;
+	static ULONGLONG next = 0;
+	if (now < next)
+		return;
+	next = now + 500;
+	static astra::link_facts::Tally goals;
+	for (int n = facts ? goals.step(now, true, s[kGoals], live) : 0; n > 0; --n)
+	{
+		g_addon.link_event("goal_reached", "{}");
+		logf("Astra Link: goal_reached {}");
+	}
+	astra::link_facts::Object c;
+	if (std::isfinite(s[kClock]) && s[kClock] >= 0)
+		c.set("hour", static_cast<int>(s[kClock]) % 24);
+	if (health >= 0)
+		c.set("health_pct", astra::link_facts::pct(health));
+	if (facts)
+		c.set_id("combat", (static_cast<int>(s[kLinkFlags]) & 1) ? "fighting" : "calm");
+	c.set("on_horse", (flags & kHorse) != 0);
+	c.set("in_boat", (flags & kBoat) != 0);
+	if (std::isfinite(s[kClock + 1]))
+		c.set("foul_weather", s[kClock + 1] <= 0.2f);
+	if (facts)
+		c.set_id("region", astra::link_facts::witcher3_region(static_cast<int>(s[kRegion])));
+	c.set("indoors", (flags & kIndoors) != 0);
+	static std::string said;
+	static int logged = 0;
+	const std::string json = c.json();
+	if (json != said)
+	{
+		said = json;
+		g_addon.link_context(json.c_str());
+		if (logged < 200)
+			++logged, logf("Astra Link: context %s", json.c_str());
+	}
+}
+
 void show(bool on)
 {
 	if (g_rebound.exchange(false))
-		g_shown = !on;
+		g_shown = !on, g_quiet_said = -1; // a new add-on instance knows neither
 	if (on == g_shown)
 		return;
 	g_shown = on;
@@ -464,14 +562,14 @@ void frame()
 	float *b = g_block;
 	const ULONGLONG now_ms = GetTickCount64();
 	if (!b)
-		return show(false);
+		return link_quiet(true), show(false);
 	float s[kLen];
 	if (!read_block(b, s))
 	{
 		g_block = nullptr;
 		g_want_scan = true;
 		logf("the array is gone (a load?): looking again");
-		return show(false);
+		return link_quiet(true), show(false);
 	}
 	if (s[kSeq] != s[kSeqEnd]) // torn: the script is writing it right now - the last whole one
 	{
@@ -503,6 +601,7 @@ void frame()
 				s[kSpotAnswer + 2] > 0.5f ? "free" : s[kSpotAnswer + 5] > 0.5f ? "blocked, moved to a free one" : "blocked, none free near");
 		}
 	}
+	send_link(s, flags, !stalled && !(flags & kLoading), now_ms);
 	if (hidden)
 		return show(false);
 	show(true);

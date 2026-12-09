@@ -169,6 +169,23 @@ int main()
 		expect(!g.step(40000, true, 0, true, read), "untracked long before: not his goal any more");
 	}
 
+	// goal_reached from The Witcher 3 script's count
+	{
+		Tally t;
+		expect(t.step(0, true, 3, true) == 0, "the first look takes the count as it is");
+		expect(t.step(500, true, 4, true) == 1, "a rise is one goal");
+		expect(t.step(1000, true, 6, true) == 2, "two at once: two");
+		expect(t.step(1500, true, 6, true) == 0, "no rise: nothing");
+		expect(t.step(2000, true, 0, true) == 0 && t.step(2500, true, 1, true) == 1, "a fall starts it again (a load's new count), then counts");
+		expect(t.step(3000, false, 9, true) == 0 && t.step(9000, true, 9, true) == 0, "a gap (the load screen) is no progress");
+		expect(t.step(9500, true, 10, false) == 0 && t.step(10000, true, 10, true) == 0, "a goal no session hears is not said later");
+		expect(t.step(10500, true, -1, true) == 0 && t.step(11000, true, 11, true) == 1, "no read: nothing, and the count stays");
+		expect(t.step(11500, true, 500, true) == 8, "a jump is capped");
+	}
+	expect(!witcher3_region(0) && std::string(witcher3_region(2)) == "velen" && std::string(witcher3_region(9)) == "toussaint" &&
+			!witcher3_region(10) && !witcher3_region(-1),
+		"The Witcher 3's regions by the script's code");
+
 	std::printf("link_facts: %s\n", fails ? "FAILED" : "ok");
 	return fails ? 1 : 0;
 }

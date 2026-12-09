@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "hour": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 23,
+      "description": "The game's clock, the hour"
+    },
+    "health_pct": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Geralt's vitality, in steps of 5"
+    },
+    "combat": {
+      "type": "string",
+      "enum": [
+        "calm",
+        "fighting"
+      ],
+      "description": "Geralt is in a fight or not"
+    },
+    "on_horse": {
+      "type": "boolean",
+      "description": "Geralt rides (Roach or another horse)"
+    },
+    "in_boat": {
+      "type": "boolean",
+      "description": "Geralt is in a boat"
+    },
+    "foul_weather": {
+      "type": "boolean",
+      "description": "Rain, a storm, fog or snow"
+    },
+    "region": {
+      "type": "string",
+      "enum": [
+        "white_orchard",
+        "velen",
+        "novigrad",
+        "skellige",
+        "kaer_morhen",
+        "vizima",
+        "isle_of_mists",
+        "the_spiral",
+        "toussaint"
+      ],
+      "description": "The part of the world Geralt is in (novigrad: the city and No Man's Land around it)"
+    },
+    "indoors": {
+      "type": "boolean",
+      "description": "Geralt is inside a building"
+    }
+  }
+}

@@ -1,0 +1,71 @@
+# astra-gi.toml (schema 1, astra-bepinex/docs/GAME-INTEGRATION-MANIFEST.md + AstraPlugins spec/games/manifest.md;
+# read by astra-game-launcher). "Astra in The Witcher 3": she walks beside Geralt, and her AI hears what the game is like
+# (Astra Link). The pieces, all in the game's process:
+#   modAstra (ours)        a script mod, <root>/mods/modAstra: every frame it writes the camera, Geralt and the world
+#                          into an array of floats (runners/redengine/witcher3/mod/modAstra/content/scripts/local/astra.ws)
+#   ReShade (BSD-3)        ReShade64.dll as bin/x64_dx12/dxgi.dll
+#   astra.addon64 (ours)   our ReShade add-on + AstraPassthrough.fx beside it: composites her with the game's depth,
+#                          and holds the Link session with Astra's daemon (src/gamelink.cpp)
+#   AstraW3.addon64 (ours) the provider: finds the script's array and hands her, the camera and the Link's facts to the
+#                          add-on (runners/redengine/witcher3/src/astra_w3.cpp)
+#
+# NOT YET HERE - the [[game_files]] (owed by the launcher, runners/redengine/README.md "Open"): the script mod lives in
+# the game's ROOT (<root>/mods/, two folders above the exe), but ${game} is the folder holding the exe (bin/x64_dx12) and
+# a destination may not climb out of it. Until the launcher can name the game's root, all four are installed by hand
+# (runners/redengine/README.md "Install by hand"); this manifest gives the Link and the launch. The add-on reads the
+# profile's ini named by -AstraConfig (src/config.cpp), so a plain Steam Play still shows her, with no Link.
+schema = 1
+
+[integration]
+id = "astra.witcher3"
+name = "Astra in The Witcher 3"
+version = "0.1.0"
+authors = ["mihailinl"]
+license = "MIT"
+repo = "https://github.com/mihailinl/astra-reshade"
+
+# the [[config_writes]] row below hands the add-on the avatar bridge's ${bridge_token}: "presentation" allows it
+[integration.capabilities]
+companion = ["presentation"]
+
+# What her AI hears from the game (AstraPlugins spec/games/link-v1.md; the add-on keeps the session, the provider hands
+# it the facts: provider API 7). Every schema is under the AI profile (link-v1.md §6): ids, numbers and booleans only,
+# never text. No tools and no triggers yet: the game is only listened to. No player_revived: a death here is a load.
+[integration.link]
+context = "astra/context.json"
+shares_other_players = false
+skill = "astra/SKILL.md"
+
+[[integration.link.events]]
+name = "session_started"
+data = "astra/events/session_started.json"
+
+[[integration.link.events]]
+name = "player_hurt"
+data = "astra/events/player_hurt.json"
+
+[[integration.link.events]]
+name = "player_died"
+data = "astra/events/player_died.json"
+
+[[integration.link.events]]
+name = "goal_reached"
+data = "astra/events/goal_reached.json"
+
+[target]
+steam_appid = 292030
+exe = "bin/x64_dx12/witcher3.exe" # relative to the game folder; ${game} is the folder holding it (the DX12 build)
+platforms = ["windows-x64"]
+anti_cheat = "none"
+
+[launch]
+# Astra's start, as the add-on reads it (src/config.cpp): -AstraConfig, the ini below - its PATH only, never the token.
+# --launcher-skip: Steam starts the game through CD Projekt's REDprelauncher (beside the game's root), which otherwise
+# opens REDlauncher and waits for its Play button (Cyberpunk's Link stand, 2026-12-09).
+args = ["--launcher-skip", "-AstraConfig", "${profile}/astra-reshade.ini"]
+
+# written at every Play, in the profile only; the add-on reads [bridge] (src/config.h)
+[[config_writes]]
+file = "${profile}/astra-reshade.ini"
+section = "bridge"
+set = { Port = "${bridge_port}", Token = "${bridge_token}" }

@@ -13,6 +13,9 @@
 //               it lies in (132 values: a bar, a flat, a tower floor -> 26 ids; the AI profile allows 64 in an enum)
 //   wanted()    NCPD's heat stage (PreventionSystem.GetHeatStageAsInt: 0..5; Size and Invalid above) as `wanted`
 //   Goals       goal_reached: an objective V tracked (or had tracked a moment before) went from Active to Succeeded
+//   Tally       goal_reached from a count the game side keeps itself (The Witcher 3's script counts the objectives
+//               Geralt tracked that it saw done): a rise is an event per step, a fall or a gap only starts it again
+//   witcher3_region()  the script's area code (its journal area: GetCurrentJournalAreaByPosition) as `region`
 #pragma once
 
 #include <cmath>
@@ -252,4 +255,39 @@ private:
 	std::vector<Watched> m_watch;
 	uint64_t m_lookAt = 0;
 };
+
+/// goal_reached from a count the game keeps (< 0: not read): how many it rose by since the last look, said only to a
+/// live session. The first look, a fall (a load makes the script's count anew) and a gap in the looks (kGapMs: a load,
+/// a menu) take the count as it is: a loaded save is no progress.
+class Tally
+{
+public:
+	int step(uint64_t now_ms, bool shown, double count, bool live)
+	{
+		if (!shown || !(count >= 0) || !std::isfinite(count))
+			return 0;
+		const bool gap = m_lookAt != 0 && now_ms - m_lookAt > kGapMs;
+		m_lookAt = now_ms;
+		const long long c = static_cast<long long>(count);
+		const long long rose = m_known && !gap && c > m_count ? c - m_count : 0;
+		m_count = c, m_known = true;
+		return live ? static_cast<int>(rose > 8 ? 8 : rose) : 0;
+	}
+
+private:
+	static constexpr uint64_t kGapMs = 2000;
+	long long m_count = 0;
+	bool m_known = false;
+	uint64_t m_lookAt = 0;
+};
+
+/// The Witcher 3 script's area code as the context's `region` (astra.ws AstraAreaCode: the game's journal area, where
+/// Velen is told apart from Novigrad's No Man's Land by Geralt's position); nullptr: none (0, the main menu's, a test
+/// level). The ids are witcher3/astra/context.json's enum, in the same order.
+inline const char *witcher3_region(int code)
+{
+	static const char *const kRegions[] = { nullptr, "white_orchard", "velen", "novigrad", "skellige", "kaer_morhen",
+		"vizima", "isle_of_mists", "the_spiral", "toussaint" };
+	return code >= 0 && code < int(sizeof kRegions / sizeof *kRegions) ? kRegions[code] : nullptr;
+}
 } // namespace astra::link_facts
