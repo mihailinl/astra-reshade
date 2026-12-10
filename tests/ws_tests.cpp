@@ -1,19 +1,38 @@
 // The WebSocket client (extern/minecraft-in-death-stranding/ds/src/ws.cpp) against local peers that misbehave - one
-// that accepts and never answers, one that answers and then never reads. A Windows program (winsock): tools/wstest.sh
-// builds it with clang-cl and runs it under Wine (tests/run.sh). A client that waits without a bound hangs a test: a
-// watchdog fails it and ends the process.
+// that accepts and never answers, one that answers and then never reads, one that answers with another subprotocol,
+// one whose message never ends, one that breaks off in the middle of a message. A Windows program (winsock):
+// tools/wstest.sh builds it with clang-cl and runs it under Wine (tests/run.sh); cl builds it as well. A client that
+// waits without a bound hangs a test: a watchdog fails it and ends the process.
 #include "ws.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include "wine_test_util.h"
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <thread>
 #include <vector>
 
 using namespace wine_test;
+
+/// A listening socket on 127.0.0.1, on a free port (written to `port`).
+static SOCKET listen_local(int &port)
+{
+	const SOCKET l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	sockaddr_in a = {};
+	a.sin_family = AF_INET;
+	a.sin_port = 0;
+	inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+	bind(l, reinterpret_cast<sockaddr *>(&a), sizeof(a));
+	int len = sizeof(a);
+	getsockname(l, reinterpret_cast<sockaddr *>(&a), &len);
+	port = ntohs(a.sin_port);
+	listen(l, 16);
+	return l;
+}
 
 static int g_failed = 0, g_checks = 0;
 #define CHECK(x)                                                                                                                                     \
@@ -41,16 +60,7 @@ struct Peer
 
 	explicit Peer(bool answer_) : answer(answer_)
 	{
-		listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-		sockaddr_in a = {};
-		a.sin_family = AF_INET;
-		a.sin_port = 0;
-		inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
-		bind(listener, reinterpret_cast<sockaddr *>(&a), sizeof(a));
-		int len = sizeof(a);
-		getsockname(listener, reinterpret_cast<sockaddr *>(&a), &len);
-		port = ntohs(a.sin_port);
-		listen(listener, 16);
+		listener = listen_local(port);
 		thread = std::thread([this] { run(); });
 	}
 	~Peer()
@@ -114,6 +124,94 @@ struct Peer
 		}
 	}
 };
+
+/// A peer that serves each connection with `serve(socket, n)` (n from 1), one at a time, then closes it.
+struct ScriptedPeer
+{
+	SOCKET listener = INVALID_SOCKET;
+	int port = 0;
+	std::atomic<int> accepted{0};
+	std::atomic<bool> quit{false};
+	std::function<void(SOCKET, int)> serve;
+	std::thread thread;
+
+	explicit ScriptedPeer(std::function<void(SOCKET, int)> f) : serve(std::move(f))
+	{
+		listener = listen_local(port);
+		thread = std::thread([this] { run(); });
+	}
+	~ScriptedPeer()
+	{
+		quit = true;
+		closesocket(listener);
+		thread.join();
+	}
+	void run()
+	{
+		while (!quit)
+		{
+			fd_set set;
+			FD_ZERO(&set);
+			FD_SET(listener, &set);
+			timeval slice = {0, 20000};
+			if (select(0, &set, nullptr, nullptr, &slice) <= 0)
+				continue;
+			const SOCKET c = accept(listener, nullptr, nullptr);
+			if (c == INVALID_SOCKET)
+				continue;
+			const int n = ++accepted;
+			serve(c, n);
+			closesocket(c);
+		}
+	}
+};
+
+/// Reads the client's request and answers 101, with `extra` header lines (each ending in \r\n).
+static void answer_handshake(SOCKET c, const std::string &extra)
+{
+	std::string req;
+	char ch;
+	while (req.find("\r\n\r\n") == std::string::npos && recv(c, &ch, 1, 0) == 1)
+		req += ch;
+	const std::string ok = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" + extra + "\r\n";
+	send(c, ok.data(), int(ok.size()), 0);
+}
+
+/// One unmasked frame, as a server sends it; false when the client is gone.
+static bool send_frame(SOCKET c, int opcode, bool fin, const std::string &payload)
+{
+	std::string f(1, char((fin ? 0x80 : 0) | opcode));
+	const uint64_t n = payload.size();
+	if (n < 126)
+		f += char(n);
+	else if (n < 65536)
+		f += char(126), f += char(n >> 8), f += char(n & 0xFF);
+	else
+	{
+		f += char(127);
+		for (int i = 7; i >= 0; --i)
+			f += char((n >> (8 * i)) & 0xFF);
+	}
+	f += payload;
+	return send(c, f.data(), int(f.size()), 0) == int(f.size());
+}
+
+/// The client closed `c` within `ms` (it sends nothing after its handshake, so anything read is the end).
+static bool client_closed_within(SOCKET c, int ms)
+{
+	const auto t0 = Clock::now();
+	while (ms_since(t0) < ms)
+	{
+		fd_set set;
+		FD_ZERO(&set);
+		FD_SET(c, &set);
+		timeval slice = {0, 20000};
+		char buf[4096];
+		if (select(0, &set, nullptr, nullptr, &slice) > 0 && recv(c, buf, sizeof(buf), 0) <= 0)
+			return true;
+	}
+	return false;
+}
 
 int main()
 {
@@ -192,6 +290,81 @@ int main()
 		});
 		std::printf("ws: sends to a peer that never reads: the slowest took %lld ms, then the link was dropped: %s\n", worst, refused ? "yes" : "no");
 		CHECK(refused && worst < WsClient::kSendMs + 1000);
+		within(4000, "stop()", [&] { ws.stop(); });
+	}
+	// 5. a subprotocol offered: a peer that does not answer it back exactly (none, another, a list) is not connected
+	//    to, nor its message taken (RFC 6455 4.1: another program's server on Link's port - the stage B security
+	//    review); one that does, whatever the case of the header's name and the spaces around its value, is
+	for (const char *answer : {"", "Sec-WebSocket-Protocol: other.1\r\n", "Sec-WebSocket-Protocol: astra-link.1, x\r\n"})
+	{
+		ScriptedPeer peer([&](SOCKET c, int) {
+			answer_handshake(c, answer);
+			send_frame(c, 0x1, true, "hello");
+		});
+		WsClient ws;
+		ws.start("127.0.0.1", peer.port, "/link", "astra-link.1");
+		CHECK(wait_for([&] { return peer.accepted.load() >= 2; }, 4000)); // refused, and tried again
+		std::string m;
+		CHECK(ws.generation() == 0 && !ws.poll(m));
+		within(4000, "stop()", [&] { ws.stop(); });
+	}
+	{
+		ScriptedPeer peer([&](SOCKET c, int) {
+			answer_handshake(c, "sec-websocket-protocol:  astra-link.1 \r\n");
+			send_frame(c, 0x1, true, "hello");
+			client_closed_within(c, 3000);
+		});
+		WsClient ws;
+		ws.start("127.0.0.1", peer.port, "/link", "astra-link.1");
+		std::string m;
+		CHECK(wait_for([&] { return ws.poll(m); }, 3000) && m == "hello" && ws.generation() >= 1);
+		within(4000, "stop()", [&] { ws.stop(); });
+	}
+	// 6. a message that never ends (continuation frames of 16 KiB, never a final one) past the cap start() was given:
+	//    the client drops the connection, and the next connection's message arrives alone - nothing of the first
+	{
+		std::atomic<bool> dropped{false};
+		ScriptedPeer peer([&](SOCKET c, int n) {
+			answer_handshake(c, "Sec-WebSocket-Protocol: astra-link.1\r\n");
+			if (n == 1)
+			{
+				const std::string chunk(16 * 1024, 'x');
+				bool ok = send_frame(c, 0x1, false, chunk);
+				for (int i = 0; i < 63 && ok; ++i) // a MiB in all, never final
+					ok = send_frame(c, 0x0, false, chunk);
+				dropped = client_closed_within(c, 3000);
+			}
+			else
+			{
+				send_frame(c, 0x1, true, "fresh");
+				client_closed_within(c, 3000);
+			}
+		});
+		WsClient ws;
+		ws.start("127.0.0.1", peer.port, "/link", "astra-link.1", 64 * 1024);
+		std::string m;
+		CHECK(wait_for([&] { return ws.poll(m); }, 8000));
+		std::printf("ws: a message without an end past 64 KiB: dropped by the client %s; the next message %zu bytes\n", dropped ? "yes" : "no", m.size());
+		CHECK(dropped && m == "fresh");
+		within(4000, "stop()", [&] { ws.stop(); });
+	}
+	// 7. a peer that breaks off in the middle of a message (a first frame, not final, then gone): the half is not
+	//    glued to the next connection's first message (it was: the welcome came malformed, and Link was off)
+	{
+		ScriptedPeer peer([&](SOCKET c, int n) {
+			answer_handshake(c, "");
+			if (n == 1)
+				send_frame(c, 0x1, false, "{\"t\":\"wel");
+			else
+			{
+				send_frame(c, 0x1, true, "whole");
+				client_closed_within(c, 3000);
+			}
+		});
+		WsClient ws;
+		ws.start("127.0.0.1", peer.port);
+		std::string m;
+		CHECK(wait_for([&] { return ws.poll(m); }, 5000) && m == "whole");
 		within(4000, "stop()", [&] { ws.stop(); });
 	}
 	std::printf("ws: %d checks, %d failed\n", g_checks, g_failed);

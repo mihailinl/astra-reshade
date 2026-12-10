@@ -60,9 +60,11 @@ namespace config
 		// placed it - never into the game's folder, which holds nothing of ours but the loader's dwmapi.dll.
 		s.log_path = dir_of(own_module_path()) + L"astra-reshade.log";
 
-		const std::wstring ini = config_rules::option_value(GetCommandLineW(), L"-AstraConfig");
-		// a local drive's path only, never a share (its look-up alone hands the player's login out)
-		const bool ini_ok = steam_env::local_drive_path(ini) && readable(ini);
+		const std::wstring arg = config_rules::option_value(GetCommandLineW(), L"-AstraConfig");
+		// only below Astra's games root on a local drive, never a share (its look-up alone hands the player's login
+		// out): the loaders' own rule (steam_env::astra_config_path)
+		const std::wstring ini = steam_env::astra_config_path(arg);
+		const bool ini_ok = !ini.empty() && readable(ini);
 
 		// The same ini, found with no argv at all: <astra games root>/<SteamAppId>/astra-reshade.ini.
 		const std::wstring profile_ini = config_rules::file_in(steam_env::profile_dir(), L"astra-reshade.ini");
@@ -99,7 +101,10 @@ namespace config
 		s.port = b.port;
 		s.token = b.token;
 		s.source = b.source;
-		if (!ini.empty() && !ini_ok)
+		// a refused path is not repeated into the log: it came from a link anyone could have written
+		if (!arg.empty() && ini.empty())
+			s.source += L" (-AstraConfig outside Astra's games folder, refused)";
+		else if (!ini.empty() && !ini_ok)
 			s.source += L" (-AstraConfig file missing or unreadable: " + ini + L")";
 
 		// [tone]: whichever ini supplied the bridge settings above (-AstraConfig, else the SteamAppId-found

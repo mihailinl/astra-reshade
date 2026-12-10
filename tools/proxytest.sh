@@ -12,6 +12,9 @@
 #   foreign     the player's own ReShade (the real ReShade 6.8.0, as dxgi.dll) beside the exe: nothing loaded, and
 #               astra-loader-status.json says foreign-reshade
 #   noprofile   no SteamAppId and no argv: nothing loaded, nothing written
+#   outside     Astra's argv with a profile outside Astra's games root (a Workshop item's): refused, nothing loaded
+#   ue4ss-outside   --ue4ss-path alone, naming a UE4SS outside the game's folder: nothing loaded
+#               (both from the stage B security review; tools/proxytest.ps1 runs them on Windows, with the shares)
 #   chain-*     CHAIN MODE: the player's own UE4SS beside the exe, Astra's start - theirs loaded (with our AstraUE-only
 #               folder first in UE4SS_MODS_PATHS, a value they had kept after it) when it can carry AstraUE, else ours;
 #               fakes: a 2025-11-24+ RE-UE4SS (-DFAKE_CHAIN, no version resource, as every real one), the same with a
@@ -86,7 +89,7 @@ run() {
 	[ "$1" = "--" ] && shift
 	args=("$@")
 	rc=0
-	(cd "$GAME" && env XDG_DATA_HOME="$T/xdg" "${envs[@]}" timeout 60 wine "$GAME/${HOST:-host.exe}" "${args[@]}") > "$T/out.txt" 2>/dev/null || rc=$?
+	(cd "$GAME" && env XDG_DATA_HOME="${XDG:-$T/xdg}" "${envs[@]}" timeout 60 wine "$GAME/${HOST:-host.exe}" "${args[@]}") > "$T/out.txt" 2>/dev/null || rc=$?
 	tr -d '\r' < "$T/out.txt" > "$T/out.clean" && mv "$T/out.clean" "$T/out.txt"
 }
 has() { grep -qxF "$1" "$T/out.txt"; }
@@ -188,9 +191,16 @@ expect restart-capped "a restart-only arm claiming a 15-min window, past ${W_MS}
 setup; { printf '{"schema":1,"appid":%s,"started_unix_ms":%s,"pad":"' $APPID "$(now_ms)"; head -c 5000 /dev/zero | tr '\0' x; printf '"}'; } > "$PROFILE/play-arm.json"
 run SteamAppId=$APPID --
 expect oversize "a play-arm.json over 4 KB: malformed, nothing loaded" stale_ok oversize malformed
-setup; run SteamAppId=$APPID -- --ue4ss-path "$WPROFILE/ue4ss/UE4SS.dll"
-expect not-our-flag "--ue4ss-path alone (a player's own flag): not armed - no ReShade, no status; UE4SS loaded as upstream would" \
+setup; mkdir -p "$GAME/mine"; cp "$OUT/bin/UE4SS.dll" "$GAME/mine/UE4SS.dll"; run SteamAppId=$APPID -- --ue4ss-path "Z:$GAME/mine/UE4SS.dll"
+expect not-our-flag "--ue4ss-path alone, a UE4SS in the game's folder (a player's own flag): not armed - no ReShade, no status; UE4SS loaded as upstream would" \
 	eval 'has reshade=0 && has ue4ss=1 && has done && no_status && logged "not armed (no Astra argv"'
+setup; run SteamAppId=$APPID -- --ue4ss-path "$WPROFILE/ue4ss/UE4SS.dll"
+expect ue4ss-outside "--ue4ss-path alone, a UE4SS outside the game's folder (a steam:// link can name any): nothing loaded, said in the log" \
+	eval 'vanilla ue4ss-outside && no_status && logged "a --ue4ss-path outside the game"'
+setup; mkdir -p "$T/elsewhere/ue4ss" "$T/elsewhere/reshade"; cp "$OUT/bin/UE4SS.dll" "$T/elsewhere/ue4ss/"; cp "$OUT/bin/fake_reshade.dll" "$T/elsewhere/reshade/$RS_NAME"
+run SteamAppId=$APPID -- -AstraConfig "Z:$T/elsewhere/astra-reshade.ini" --ue4ss-path "Z:$T/elsewhere/ue4ss/UE4SS.dll"
+expect outside "Astra's argv with a profile outside the games root: nothing loaded, nothing written there, refused in the log" \
+	eval 'vanilla outside && [ ! -e "$T/elsewhere/astra-loader.log" ] && no_status && logged "an -AstraConfig outside Astra"'
 
 # the player's OWN UE4SS beside the exe: their proxy's lookup on a plain start, ours on Astra's
 their_path() { grep -q "^ue4ss_path=.*\\\\Win64\\\\$1\$" "$T/out.txt"; }
@@ -312,11 +322,13 @@ LOC="$OUT/locale"
 RU=(LOCPATH="$LOC" LC_ALL=ru_RU.UTF-8)
 ru_ok=1; [ -d "$LOC/ru_RU.UTF-8" ] || { ru_ok=0; echo "proxytest: skip the ACP 1251 cases (no ru_RU.UTF-8 locale and no localedef)"; }
 SAVED=("$PROFILE" "$WPROFILE"); SAVED_ARGV=("${ARGV[@]}")
-PROFILE="$T/Миша/prof"; WPROFILE="Z:$PROFILE"
+# below Astra's games root, as the launcher's is (an -AstraConfig anywhere else is refused): XDG_DATA_HOME under the
+# Cyrillic folder, as APPDATA is under C:\Users\<name> on Windows
+XDG="$T/Миша/xdg"; PROFILE="$XDG/astra/games/$APPID"; WPROFILE="Z:$PROFILE"
 ARGV=(-AstraConfig "$WPROFILE/astra-reshade.ini" --ue4ss-path "$WPROFILE/ue4ss/UE4SS.dll")
 setup_cyr() { setup; mkdir -p "$PROFILE/ue4ss/$CHAIN_DIR/AstraUE" "$PROFILE/reshade"; cp "$OUT/bin/crt.dll" "$PROFILE/ue4ss/UE4SS.dll"
 	cp "$OUT/bin/fake_reshade.dll" "$PROFILE/reshade/$RS_NAME"; [ -z "${1:-}" ] || { mkdir -p "$GAME/ue4ss"; cp "$OUT/bin/$1" "$GAME/ue4ss/UE4SS.dll"; }; }
-in_cyr_profile() { LC_ALL=C grep -aq "^ue4ss_path=Z:.*\\\\prof\\\\ue4ss\\\\UE4SS.dll$" "$T/out.txt"; }
+in_cyr_profile() { LC_ALL=C grep -aq "^ue4ss_path=Z:.*\\\\xdg\\\\astra\\\\games\\\\$APPID\\\\ue4ss\\\\UE4SS.dll$" "$T/out.txt"; }
 acp_is() { has "acp=$1"; }
 for H in host_md.exe:1251 host_md8.exe:65001; do
 	HX=${H%:*} ACP=${H#*:}
@@ -339,7 +351,7 @@ expect chain-cyr-noshort "ACP 1251, an entry of theirs with no 8.3 name (it does
 [ $ru_ok = 1 ] && { setup_cyr; HOST=host_md.exe run SteamAppId=$APPID "${RU[@]}" "UE4SS_MODS_PATHS=C:\\Моды;C:\\theirs\\Mods" -- "${ARGV[@]}"
 expect ours-undecodable "ours, ACP 1251, an inherited UE4SS_MODS_PATHS with an entry UE4SS cannot decode: dropped in both copies, the rest kept" \
 	eval 'acp_is 1251 && has ue4ss=1 && in_cyr_profile && status_is_ours && crt_saw "C:\\theirs\\Mods" && case "$(seen ue4ss)" in *"|mods=C:\\theirs\\Mods|"*"|crt_utf8=ok|"*) true;; *) false;; esac && LC_ALL=C grep -aq "could not decode" "$PROFILE/astra-loader.log"'; }
-PROFILE=${SAVED[0]}; WPROFILE=${SAVED[1]}; ARGV=("${SAVED_ARGV[@]}")
+PROFILE=${SAVED[0]}; WPROFILE=${SAVED[1]}; ARGV=("${SAVED_ARGV[@]}"); unset XDG
 
 # a long value the game already had stays whole (ours is put back, or added to, never cut)
 LONG="C:\\$(head -c 1500 /dev/zero | tr '\0' a)"

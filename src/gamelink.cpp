@@ -173,7 +173,7 @@ namespace gamelink
 			// 2. the socket: a hello at every connection, the daemon's messages in, what is due out
 			LinkFile f = s->file();
 			WsClient ws;
-			ws.start(f.host.c_str(), f.port, f.path.c_str(), gamelink_rules::kSubprotocol);
+			ws.start(f.host.c_str(), f.port, f.path.c_str(), gamelink_rules::kSubprotocol, gamelink_rules::kMaxMessageBytes);
 			int generation = 0;
 			bool open = false;
 			while (!g_stop && !s->over())
@@ -202,7 +202,7 @@ namespace gamelink
 								f = again;
 								ws.stop();
 								generation = ws.generation(); // the client's count goes on: the hello waits for a connection
-								ws.start(f.host.c_str(), f.port, f.path.c_str(), gamelink_rules::kSubprotocol);
+								ws.start(f.host.c_str(), f.port, f.path.c_str(), gamelink_rules::kSubprotocol, gamelink_rules::kMaxMessageBytes);
 								open = false;
 								continue;
 							}
@@ -229,7 +229,7 @@ namespace gamelink
 					// the client's count goes on across a restart (taken after its thread is joined, before a new
 					// connection can count): a hello at 0 went out on no socket and spent a resume try (the stage B review)
 					generation = ws.generation();
-					ws.start(f.host.c_str(), f.port, f.path.c_str(), gamelink_rules::kSubprotocol);
+					ws.start(f.host.c_str(), f.port, f.path.c_str(), gamelink_rules::kSubprotocol, gamelink_rules::kMaxMessageBytes);
 					continue;
 				}
 				if (open)
