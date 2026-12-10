@@ -2450,6 +2450,13 @@ static void test_config_rules()
 	CHECK(option_value(L"x.exe -AstraConfig=\"C:\\a b\\x.ini\" -windowed", k) == L"C:\\a b\\x.ini");
 	CHECK(option_value(L"x.exe -AstraConfig \"C:\\Users\\A B\\x.ini\" -windowed", k) == L"C:\\Users\\A B\\x.ini");
 	CHECK(option_value(L"x.exe \"-AstraConfig\" \"C:\\a b\\x.ini\"", k) == L"C:\\a b\\x.ini");
+	// only a drive's path is taken: a share would pick the folder a loader loads a DLL from, and its look-up alone sends
+	// the player's Windows login to the share's host (the stage B review)
+	using config_rules::local_path;
+	CHECK(local_path(L"C:\\Users\\A B\\x.ini") && local_path(L"Z:\\p\\a.ini") && local_path(L"e:/p/a.ini"));
+	CHECK(!local_path(L"\\\\host\\s\\x.ini") && !local_path(L"//host/s/x.ini") && !local_path(L"\\\\?\\UNC\\host\\s\\x.ini"));
+	CHECK(!local_path(L"\\\\?\\C:\\p\\x.ini") && !local_path(L"\\\\.\\pipe\\x") && !local_path(L"p\\x.ini") && !local_path(L"C:x.ini"));
+	CHECK(!local_path(L"") && !local_path(L"C:") && !local_path(L"1:\\x"));
 	// a path with blanks whose quotes a launch dropped: up to the .ini that ends a word, never into the next option
 	CHECK(option_value(L"x.exe -AstraConfig C:\\Users\\A B\\astra.ini -windowed", k) == L"C:\\Users\\A B\\astra.ini");
 	CHECK(option_value(L"x.exe -AstraConfig C:\\Users\\A B\\astra.ini", k) == L"C:\\Users\\A B\\astra.ini");

@@ -2,6 +2,14 @@
 // (core.cpp) once per frame on the game's main thread, inside a fault guard (a fault in the core is logged and that
 // frame dropped; the game goes on).
 //
+// Whether the core runs at all is decided once, at load (loader/start_rules.h, loader/start_win.h): the game folder
+// holds RED4ext and this plugin, ReShade and the add-on stay in Astra's profile (the owner's choice, 2026-12-09).
+// Astra's own start (-AstraConfig, or the launcher's play-arm.json) loads her ReShade from the profile here, early
+// in the game's start, before its renderer; a plain Steam Play registers nothing and the game runs as without her.
+// A ReShade with our add-on beside the exe (installed by hand) carries her in any start; the player's own ReShade
+// alone keeps her out (two ReShades cannot share a process). What it decided: ${profile}/astra-loader.log, and for
+// Astra's start ${profile}/astra-loader-status.json, as the Unreal loader writes them.
+//
 // ASTRA_HOT (the developer's build): the core is a separate AstraRED4Core.dll beside this plugin. It is loaded from a
 // COPY (so the file itself stays writable), and when the file changes the old copy is let go and the new one loaded -
 // a running game takes a new core without a restart. A release build links the core in and has none of this.
@@ -10,6 +18,7 @@
 #include <RED4ext/RED4ext.hpp>
 
 #include "core.h"
+#include "../../../../loader/start_win.h"
 
 #include <windows.h>
 
@@ -154,6 +163,8 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle aHandle, RED4e
 	{
 		g_dir = module_dir();
 		g_rt[0] = aSdk->runtime->major, g_rt[1] = aSdk->runtime->minor, g_rt[2] = static_cast<int>(aSdk->runtime->patch);
+		if (!start_win::astra_runs("AstraRED4"))
+			break; // nothing registered: the core never runs in this start
 		static RED4ext::v1::GameState state{ &on_enter, &on_update, &on_exit };
 		aSdk->gameStates->Add(aHandle, RED4ext::EGameStateType::Running, &state);
 		break;

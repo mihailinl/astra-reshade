@@ -61,7 +61,8 @@ namespace config
 		s.log_path = dir_of(own_module_path()) + L"astra-reshade.log";
 
 		const std::wstring ini = config_rules::option_value(GetCommandLineW(), L"-AstraConfig");
-		const bool ini_ok = !ini.empty() && readable(ini);
+		// a local drive's path only, never a share (its look-up alone hands the player's login out)
+		const bool ini_ok = steam_env::local_drive_path(ini) && readable(ini);
 
 		// The same ini, found with no argv at all: <astra games root>/<SteamAppId>/astra-reshade.ini.
 		const std::wstring profile_ini = config_rules::file_in(steam_env::profile_dir(), L"astra-reshade.ini");

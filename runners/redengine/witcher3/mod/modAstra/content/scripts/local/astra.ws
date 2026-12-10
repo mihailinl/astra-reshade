@@ -28,6 +28,10 @@
 //  [64..67] her left foot (written by the provider): x, y, z, 1 if known   [68..71] her right foot
 //  the answer, every 3rd frame: [72..78] left: the x, y it is about, the ground's height under it, its up (x, y, z), 1 if
 //           found (the static world's collision by a ray down, as her own ground)   [79..85] right
+//  Astra Link (what her AI hears), every 3rd frame: [86] Geralt's vitality 0..1   [87] 1 in combat + 2 dead
+//  [88]     his region (AstraAreaCode: the journal's area, Velen told apart from Novigrad's No Man's Land)
+//  [89]     how many objectives he tracked this script saw done since it started (AstraGoalWatch; a load starts it at 0)
+//  [90]     1: [86..89] are written (a script from before Astra Link leaves them 0: no health of 0 is a death then)
 
 @addField(CR4Player)
 var astraOut : array<float>;
@@ -50,6 +54,26 @@ var astraPlan : int;
 // what her ground is: the terrain and the static world (rocks, floors, bridges), never a bush or a body
 @addField(CR4Player)
 var astraGroundGroups : array<name>;
+
+// goal_reached (AstraGoalWatch): the objective Geralt tracks, the one he tracked before it, whether each was still
+// active at the last look, and how many of them went from active to done
+@addField(CR4Player)
+var astraGoals : int;
+
+@addField(CR4Player)
+var astraObj : CJournalQuestObjective;
+
+@addField(CR4Player)
+var astraObjActive : bool;
+
+@addField(CR4Player)
+var astraPrevObj : CJournalQuestObjective;
+
+@addField(CR4Player)
+var astraPrevActive : bool;
+
+@addField(CR4Player)
+var astraPrevLooks : int;
 
 @wrapMethod(CR4Player) function InitTargeting()
 {
@@ -309,8 +333,111 @@ var astraGroundGroups : array<name>;
 	{
 		AstraFootGround(64, 72);
 		AstraFootGround(68, 79);
+		AstraLinkFacts();
 	}
 	astraOut[95] = seq;
+}
+
+// What Astra's AI hears through Astra Link (AstraW3.addon64 hands it to the add-on): [86..89], every 3rd frame.
+@addMethod(CR4Player) function AstraLinkFacts()
+{
+	var f : float;
+
+	astraOut[86] = GetStatPercents(BCS_Vitality);
+	f = 0.0;
+	if (IsInCombat())
+	{
+		f += 1.0;
+	}
+	if (!IsAlive())
+	{
+		f += 2.0;
+	}
+	astraOut[87] = f;
+	astraOut[88] = AstraAreaCode(theGame.GetCommonMapManager().GetCurrentJournalAreaByPosition(GetWorldPosition()));
+	AstraGoalWatch();
+	astraOut[89] = (float)astraGoals;
+	astraOut[90] = 1.0;
+}
+
+// The journal's area as a number (common/link_facts.hpp witcher3_region: 1 white_orchard .. 9 toussaint; 0 none).
+@addMethod(CR4Player) function AstraAreaCode(area : name) : float
+{
+	switch (area)
+	{
+		case 'AN_Prologue_Village':
+		case 'AN_Prologue_Village_Winter':
+			return 1.0;
+		case 'AN_Velen':
+			return 2.0;
+		case 'AN_NMLandNovigrad':
+			return 3.0;
+		case 'AN_Skellige_ArdSkellig':
+			return 4.0;
+		case 'AN_Kaer_Morhen':
+			return 5.0;
+		case 'AN_Wyzima':
+			return 6.0;
+		case 'AN_Island_of_Myst':
+			return 7.0;
+		case 'AN_Spiral':
+			return 8.0;
+		case 'AN_Bob':
+		case 'AN_Dlc_Bob':
+			return 9.0;
+	}
+	return 0.0;
+}
+
+// An objective Geralt tracks (the journal's highlighted one) that goes from active to done is a goal reached. The one he
+// tracked before stays watched for 300 looks (~15 s at 60 fps): the game may mark it done after it highlights the next.
+@addMethod(CR4Player) function AstraGoalWatch()
+{
+	var jm : CWitcherJournalManager;
+	var cur : CJournalQuestObjective;
+	var st : EJournalStatus;
+
+	jm = theGame.GetJournalManager();
+	if (!jm)
+	{
+		return;
+	}
+	cur = jm.GetHighlightedObjective();
+	if (cur != astraObj)
+	{
+		astraPrevObj = astraObj;
+		astraPrevActive = astraObjActive;
+		astraPrevLooks = 0;
+		astraObj = cur;
+		astraObjActive = false;
+		if (cur)
+		{
+			astraObjActive = jm.GetEntryStatus(cur) == JS_Active;
+		}
+	}
+	else if (astraObj)
+	{
+		st = jm.GetEntryStatus(astraObj);
+		if (astraObjActive && st == JS_Success)
+		{
+			astraGoals += 1;
+		}
+		astraObjActive = st == JS_Active;
+	}
+	if (astraPrevObj && astraPrevLooks < 300)
+	{
+		astraPrevLooks += 1;
+		st = jm.GetEntryStatus(astraPrevObj);
+		if (astraPrevActive && st == JS_Success)
+		{
+			astraGoals += 1;
+			astraPrevActive = false;
+		}
+		else if (st != JS_Active)
+		{
+			astraPrevActive = false;
+		}
+	}
 }
 
 // The ground under one of her feet: the provider wrote the foot at [f..f+2], [f+3] 1 if it knows it. The answer at [a..]:

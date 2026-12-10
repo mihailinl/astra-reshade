@@ -31,6 +31,7 @@
 #include "../../common/feet_ground.hpp"
 #include "../../common/follow.hpp"
 #include "../../common/health_rules.hpp"
+#include "../../common/link_facts.hpp"
 #include "../../common/sun.hpp"
 #include "../../common/world_rate.hpp"
 
@@ -1230,22 +1231,25 @@ float v_health(IScriptable *player, bool &ok)
 // V's health for her pack: the `health` parameter and the pack's own `hurt` token (common/health_rules.hpp). Read only
 // while she is shown: the main menu's world has a V of its own at 0 health (seen 2026-12-08 13:07, `health 0.000` before
 // the save loaded). A gap in the reads (a load, a menu) starts over, so a loaded save's lower health is no hurt.
-void send_health(IScriptable *player, ULONGLONG now)
+// Returns this call's read for Astra Link (send_link): value < 0 when it did not read (between reads, or it failed).
+struct HealthRead
+{
+	float value = -1;
+	bool hurt = false;
+};
+HealthRead send_health(IScriptable *player, ULONGLONG now)
 {
 	static astra::health_rules::Health rules;
-	static ULONGLONG last_read = 0, next = 0;
+	static ULONGLONG next = 0;
 	static int said = 0;
 	if (now < next)
-		return;
+		return {};
 	next = now + 250;
 	bool ok = false;
 	const float h = v_health(player, ok);
 	if (!ok)
-		return;
-	if (now - last_read > 2000)
-		rules.reset();
-	last_read = now;
-	const auto step = rules.read(now, h);
+		return {};
+	const auto step = rules.read(now, h); // a gap in the reads (a load) makes it a first read: health_rules::kLoadMs
 	if (step.say && g_addon.param)
 		g_addon.param("health", step.value);
 	if (step.hurt && g_addon.cue)
@@ -1254,6 +1258,233 @@ void send_health(IScriptable *player, ULONGLONG now)
 	{
 		++said;
 		logf("health %.3f%s", double(step.value), step.hurt ? ": hurt" : "");
+	}
+	return { std::clamp(h, 0.0f, 1.0f), step.hurt };
+}
+
+/// The name of `value` in the enum `type` by its RTTI (no table of the game's numbers here), or nullptr.
+const char *enum_name(const rtti::IType *type, int64_t value)
+{
+	if (!type || const_cast<rtti::IType *>(type)->GetType() != rtti::ERTTIType::Enum)
+		return nullptr;
+	const CEnum *e = static_cast<const CEnum *>(type);
+	for (uint32_t i = 0; i < e->hashList.size() && i < e->valueList.size(); i++)
+		if (e->valueList[i] == value)
+			return e->hashList[i].ToString();
+	return nullptr;
+}
+
+/// A scriptable system by its class name (GameInstance.GetScriptableSystemsContainer(gi).Get(n"PreventionSystem")).
+Handle<IScriptable> scriptable_system(const char *name)
+{
+	static CBaseFunction *get_container = nullptr, *get = nullptr;
+	static bool looked = false, looked_get = false;
+	if (!looked)
+	{
+		looked = true;
+		get_container = find_class_static("ScriptGameInstance", "GetScriptableSystemsContainer");
+		logf("scriptable systems container getter %p", get_container);
+	}
+	Handle<IScriptable> container, sys;
+	ScriptGameInstance gi;
+	if (!get_container || !invoke(nullptr, get_container, &container, { &gi }) || !container)
+		return sys;
+	if (!looked_get)
+	{
+		looked_get = true;
+		CBaseFunction *fn = container->GetType()->GetFunction("Get");
+		get = fn && fn->params.size() == 1 && type_name(fn->params[0]->type) == "CName" ? fn : nullptr;
+		logf("scriptable systems Get(CName) %p (%s)", get, container->GetType()->name.ToString());
+	}
+	CName n(name);
+	if (get)
+		invoke(container.GetPtr(), get, &sys, { &n });
+	return sys;
+}
+
+// What the context and goal_reached read beyond V himself (CP 2.x; recon\recon2-s2-notes.md in the lane):
+//   PreventionSystem.GetHeatStageAsInt() -> Uint32 (NCPD's heat, 0..5) and GetCurrentDistrict() -> whandle:District;
+//   District.GetDistrictRecord() -> handle:gamedataDistrict_Record, the record's Type() -> gamedataDistrict, told by its
+//   name (link_facts::district_id);
+//   GameInstance.GetJournalManager(gi): GetTrackedEntry() -> whandle:gameJournalEntry, GetEntryHash(entry) -> Int32,
+//   GetEntry(hash: Uint32) -> whandle:gameJournalEntry, GetEntryState(entry) -> gameJournalEntryState.
+// Each function is looked up once and logged; one the game does not have leaves its fact out.
+struct WorldRead
+{
+	const char *district = nullptr;
+	int wanted = -1;
+	uint32_t tracked = 0;
+	bool journal = false;
+};
+
+struct Journal
+{
+	Handle<IScriptable> jm;
+	CBaseFunction *tracked = nullptr, *hash = nullptr, *entry = nullptr, *state = nullptr;
+
+	/// The state of the entry `h` names (gameJournalEntryState), or -1.
+	int state_of(uint32_t h) const
+	{
+		WeakHandle<IScriptable> e;
+		if (!jm || !entry || !state || !invoke(jm.GetPtr(), entry, &e, { &h }) || !e.Lock())
+			return -1;
+		int64_t s = 0;
+		return invoke(jm.GetPtr(), state, &s, { &e }) ? int(s) : -1;
+	}
+};
+
+Journal journal()
+{
+	static CBaseFunction *get_jm = nullptr, *tracked = nullptr, *hash = nullptr, *entry = nullptr, *state = nullptr;
+	static bool looked = false, looked_fns = false;
+	if (!looked)
+	{
+		looked = true;
+		get_jm = find_class_static("ScriptGameInstance", "GetJournalManager");
+		logf("journal manager getter %p", get_jm);
+	}
+	Journal j;
+	ScriptGameInstance gi;
+	if (!get_jm || !invoke(nullptr, get_jm, &j.jm, { &gi }) || !j.jm)
+		return j;
+	if (!looked_fns)
+	{
+		looked_fns = true;
+		CClass *c = j.jm->GetType();
+		auto one = [&](const char *n) {
+			CBaseFunction *fn = c->GetFunction(n);
+			return fn && fn->params.size() == 1 && fn->returnType ? fn : nullptr;
+		};
+		tracked = getter(c, "GetTrackedEntry", "whandle:");
+		hash = one("GetEntryHash");
+		entry = one("GetEntry");
+		state = one("GetEntryState");
+		logf("journal (%s): GetTrackedEntry %p GetEntryHash %p GetEntry %p GetEntryState %p", c->name.ToString(), tracked,
+			hash, entry, state);
+	}
+	j.tracked = tracked, j.hash = hash, j.entry = entry, j.state = state;
+	return j;
+}
+
+WorldRead read_world(const Journal &j)
+{
+	static CBaseFunction *heat = nullptr, *district = nullptr, *record = nullptr, *type = nullptr;
+	static bool looked = false, looked_record = false;
+	WorldRead r;
+	Handle<IScriptable> prevention = scriptable_system("PreventionSystem");
+	if (prevention && !looked)
+	{
+		looked = true;
+		CClass *c = prevention->GetType();
+		heat = getter(c, "GetHeatStageAsInt", "Uint32");
+		district = getter(c, "GetCurrentDistrict", "whandle:");
+		CClass *dc = find_class("District");
+		record = dc ? getter(dc, "GetDistrictRecord", "handle:") : nullptr;
+		logf("prevention (%s): GetHeatStageAsInt %p GetCurrentDistrict %p District.GetDistrictRecord %p", c->name.ToString(),
+			heat, district, record);
+	}
+	uint32_t stage = 0;
+	if (prevention && heat && call(prevention.GetPtr(), heat, &stage))
+		r.wanted = astra::link_facts::wanted(stage);
+	WeakHandle<IScriptable> dw;
+	if (prevention && district && record && call(prevention.GetPtr(), district, &dw))
+	{
+		Handle<IScriptable> d = dw.Lock(), rec;
+		if (d && call(d.GetPtr(), record, &rec) && rec)
+		{
+			if (!looked_record)
+			{
+				looked_record = true;
+				type = getter(rec->GetType(), "Type", "gamedataDistrict");
+				logf("district record (%s): Type %p", rec->GetType()->name.ToString(), type);
+			}
+			int64_t v = 0;
+			if (type && call(rec.GetPtr(), type, &v))
+				r.district = astra::link_facts::district_id(enum_name(type->returnType->type, v));
+		}
+	}
+	WeakHandle<IScriptable> t;
+	if (j.jm && j.tracked && j.hash && call(j.jm.GetPtr(), j.tracked, &t) && t.Lock())
+	{
+		int32_t h = 0;
+		if (invoke(j.jm.GetPtr(), j.hash, &h, { &t }))
+			r.tracked = uint32_t(h);
+	}
+	r.journal = j.jm && j.tracked && j.hash && j.entry && j.state;
+	return r;
+}
+
+// Astra Link (provider API 7, AstraPlugins spec/games/link-v1.md): what happens in Night City, for her AI - the add-on
+// keeps the session, and only when Astra started the game from its catalogue; otherwise these calls do nothing.
+//   the context (astra/context.json): hour, health_pct, combat (calm / fighting / sneaking: PlayerStateMachine.Combat
+//   1 and 3), in_vehicle, raining (the rain at 0.2 or more), zone (PlayerStateMachine.Zones 1..4: public / safe /
+//   restricted / dangerous), district (read_world: the part of the city), wanted (NCPD's heat 0..5) - the game's enums
+//   as ids, never its own text; 8 keys, the most link-v1.md section 6 allows (money is a question for a tool, stage C);
+//   quiet while a menu, a pause, a load, the photo mode or a cinematic scene (HighLevel SceneTier3..5) is up, and
+//   until V's world has held 2 s (link_facts::Steady: nothing of the main menu's world reaches her AI);
+//   the events of common/link_facts.hpp (session_started, player_hurt, player_died, player_revived, goal_reached: an
+//   objective V tracks done, link_facts::Goals over the journal).
+void send_link(bool shown, bool quiet, const HealthRead &health, IScriptable *times, bool in_vehicle)
+{
+	if (!g_addon.link_context || !g_addon.link_event || !g_addon.link_quiet)
+		return; // an add-on before provider API 7
+	static int quiet_said = -1;
+	if (int(quiet) != quiet_said)
+	{
+		quiet_said = int(quiet);
+		g_addon.link_quiet(quiet ? 1 : 0);
+	}
+	const bool live = g_addon.link_state && g_addon.link_state() == 2;
+	static astra::link_facts::Lifecycle life;
+	for (const auto &e : life.step(GetTickCount64(), shown, health.value, health.hurt, live))
+	{
+		g_addon.link_event(e.word, e.data.c_str());
+		logf("Astra Link: %s %s", e.word, e.data.c_str());
+	}
+	if (!shown)
+		return;
+	static ULONGLONG next = 0;
+	static int health_pct = -1;
+	const ULONGLONG now = GetTickCount64();
+	if (health.value >= 0)
+		health_pct = astra::link_facts::pct(health.value);
+	if (now < next)
+		return;
+	next = now + 500;
+	const Journal j = journal();
+	const WorldRead w = read_world(j);
+	static astra::link_facts::Goals goals;
+	if (w.journal && goals.step(now, shown, w.tracked, live, [&](uint32_t h) { return j.state_of(h); }))
+	{
+		g_addon.link_event("goal_reached", "{}");
+		logf("Astra Link: goal_reached {}");
+	}
+	astra::link_facts::Object c;
+	uint32_t secs = 0;
+	if (times && g_b.game_time && call(times, g_b.game_time, &secs))
+		c.set("hour", int((secs % 86400u) / 3600u));
+	if (health_pct >= 0)
+		c.set("health_pct", health_pct);
+	if (g_facts.ok[0])
+		c.set_id("combat", g_facts.value[0] == 1 ? "fighting" : g_facts.value[0] == 3 ? "sneaking" : "calm");
+	c.set("in_vehicle", in_vehicle);
+	c.set("raining", sky_clear() <= 0.8);
+	static const char *const kZones[] = { nullptr, "public", "safe", "restricted", "dangerous" };
+	if (g_facts.ok[4] && g_facts.value[4] >= 1 && g_facts.value[4] <= 4)
+		c.set_id("zone", kZones[g_facts.value[4]]);
+	if (w.district)
+		c.set_id("district", w.district);
+	if (w.wanted >= 0)
+		c.set("wanted", w.wanted);
+	static std::string said;
+	static int logged = 0;
+	const std::string json = c.json();
+	if (json != said)
+	{
+		said = json;
+		g_addon.link_context(json.c_str());
+		if (logged < 200)
+			++logged, logf("Astra Link: context %s", json.c_str());
 	}
 }
 
@@ -1432,7 +1663,18 @@ void tick()
 	{
 		g_identity_sent = true;
 		if (g_addon.identity)
-			g_addon.identity("astra.cyberpunk2077", "Cyberpunk 2077");
+		{
+			// [debug] Integration: the [integration] id this game's integration is installed under when it is not Astra's
+			// own - a test release in another repository may not carry the astra. prefix (the catalogue refuses it
+			// reserved-id) - for Astra Link's hello and its link file name the installed id
+			char id[64] = "astra.cyberpunk2077";
+			wchar_t w[64];
+			GetPrivateProfileStringW(L"debug", L"Integration", L"", w, 64, (g_dir + L"AstraRED4.ini").c_str());
+			if (w[0])
+				WideCharToMultiByte(CP_UTF8, 0, w, -1, id, sizeof id, nullptr, nullptr);
+			logf("identity %s", id);
+			g_addon.identity(id, "Cyberpunk 2077");
+		}
 		if (g_addon.engine)
 			g_addon.engine("redengine4");
 		// a core loaded again (hot reload, a new session) starts on her feet: the seat it may have left her in is undone
@@ -1680,13 +1922,24 @@ void tick()
 	const bool hidden = !have_cam || !have_player || ((paused || in_menu || world_still || settling) && !photo_shown) || (mounted && !seated);
 	// the photo mode holds the world still: her own time there (she poses)
 	say_world_rate(!hidden && !photo, sim_ticks);
+	// Astra Link: she does not speak on her own over a menu, a load, the photo mode or a cinematic scene, and her AI
+	// hears of V's world only once it has held a moment (link_facts::Steady: the main menu's world and a load's start
+	// flicker - seen in the Link run k2, 2026-12-10)
+	const bool scene = g_facts.ok[2] && g_facts.value[2] >= 3 && g_facts.value[2] <= 5;
+	static astra::link_facts::Steady steady;
+	const bool in_world =
+		steady.step(GetTickCount64(), have_cam && have_player && !(paused || in_menu || world_still || settling));
+	const bool link_quiet = !in_world || photo || scene;
 	if (hidden)
 	{
 		set_visible(0);
+		// V is still in the world on a bike or in a full car: the context goes on (his health is read only while she is
+		// shown, the main menu's world having a V of its own)
+		send_link(in_world, link_quiet, {}, times, mounted);
 		return;
 	}
 	set_visible(1);
-	send_health(player.GetPtr(), GetTickCount64());
+	send_link(in_world, link_quiet, send_health(player.GetPtr(), GetTickCount64()), times, mounted);
 
 	static bool was_seated = false;
 	if (seated != was_seated)

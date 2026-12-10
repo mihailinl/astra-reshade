@@ -1,0 +1,950 @@
+#pragma once
+// Astra Link, the game's side (AstraPlugins spec/games/link-v1.md): its rules, portable (no Windows, no ReShade, no
+// socket) - tests/gamelink_tests.cpp runs them, gamelink.cpp puts what they say on a WebSocket. NOT the link to her
+// engine (link.cpp, which draws her): this one talks to Astra's DAEMON, which tells her AI what happens in the game.
+// A port of the Unity foundation's LinkClient (astra-bepinex src/Astra.Bridge.Core/LinkClient.cs, its rules and its
+// margins under the daemon's limits), without tools: a call is answered `unknown_tool`.
+//   Json, parse()      a small JSON reader for the daemon's messages and the link file (size and depth bounded)
+//   quote()            a JSON string
+//   LinkFile           astra-link.json: where the daemon listens, a one-time token, for which integration (§2)
+//   Grants             what the person switched on for the game (`welcome`, `grants`)
+//   Bucket             a token bucket: the rates, kept a little under the daemon's (§4)
+//   flat_object()      what a provider hands over as an event's data or the context: one JSON object of plain values
+//   Session            hello, welcome, resume, end, refusals; the context, events and quiet a provider hands over
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <mutex>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace gamelink_rules
+{
+	constexpr const char *kSubprotocol = "astra-link.1";
+	constexpr int kProtocolVersion = 1;
+	constexpr size_t kMaxMessageBytes = 64 * 1024, kMaxEventBytes = 4 * 1024, kMaxContextBytes = 2 * 1024;
+	/// A link file is a few hundred bytes: anything larger is not one.
+	constexpr size_t kMaxFileBytes = 4096;
+	/// The closed list of event words in v1 (link-v1.md §5, the launcher's `link_limits::EVENT_WORDS`): an event is
+	/// sent once, at the change; a state that lasts is the context, never an event.
+	constexpr const char *kEventWords[] = {"session_started", "session_ended", "player_hurt", "player_fell", "player_died",
+		"player_revived", "goal_reached", "work_ended"};
+
+	inline bool is_event_word(const std::string &w)
+	{
+		for (const char *e : kEventWords)
+			if (w == e)
+				return true;
+		return false;
+	}
+
+	// ---- JSON ----------------------------------------------------------------------------------------------------
+
+	struct Json
+	{
+		enum Kind
+		{
+			Null,
+			Bool,
+			Number,
+			String,
+			Array,
+			Object
+		} kind = Null;
+		bool b = false;
+		double n = 0;
+		std::string s;
+		std::vector<Json> items;
+		std::vector<std::pair<std::string, Json>> members;
+
+		const Json *get(const char *key) const
+		{
+			if (kind != Object)
+				return nullptr;
+			for (const auto &m : members)
+				if (m.first == key)
+					return &m.second;
+			return nullptr;
+		}
+		/// The member `key` when it is a string; nullptr otherwise.
+		const std::string *str(const char *key) const
+		{
+			const Json *v = get(key);
+			return v != nullptr && v->kind == String ? &v->s : nullptr;
+		}
+		/// The member `key` when it is a number.
+		bool num(const char *key, double &out) const
+		{
+			const Json *v = get(key);
+			if (v == nullptr || v->kind != Number)
+				return false;
+			out = v->n;
+			return true;
+		}
+		/// The member `key` is `true` (absent, or anything else, is false).
+		bool flag(const char *key) const
+		{
+			const Json *v = get(key);
+			return v != nullptr && v->kind == Bool && v->b;
+		}
+	};
+
+	class JsonReader
+	{
+	public:
+		JsonReader(const char *p, const char *end) : m_p(p), m_end(end) {}
+
+		bool document(Json &out)
+		{
+			if (!value(out, 0))
+				return false;
+			space();
+			return m_p == m_end;
+		}
+
+	private:
+		static constexpr int kMaxDepth = 16;
+		const char *m_p, *m_end;
+
+		void space()
+		{
+			while (m_p < m_end && (*m_p == ' ' || *m_p == '\t' || *m_p == '\n' || *m_p == '\r'))
+				++m_p;
+		}
+		bool literal(const char *word)
+		{
+			for (const char *w = word; *w != 0; ++w, ++m_p)
+				if (m_p >= m_end || *m_p != *w)
+					return false;
+			return true;
+		}
+		static void utf8(std::string &s, uint32_t c)
+		{
+			if (c < 0x80)
+				s += char(c);
+			else if (c < 0x800)
+			{
+				s += char(0xC0 | (c >> 6));
+				s += char(0x80 | (c & 0x3F));
+			}
+			else if (c < 0x10000)
+			{
+				s += char(0xE0 | (c >> 12));
+				s += char(0x80 | ((c >> 6) & 0x3F));
+				s += char(0x80 | (c & 0x3F));
+			}
+			else
+			{
+				s += char(0xF0 | (c >> 18));
+				s += char(0x80 | ((c >> 12) & 0x3F));
+				s += char(0x80 | ((c >> 6) & 0x3F));
+				s += char(0x80 | (c & 0x3F));
+			}
+		}
+		bool hex4(uint32_t &out)
+		{
+			out = 0;
+			for (int i = 0; i < 4; ++i, ++m_p)
+			{
+				if (m_p >= m_end)
+					return false;
+				const char c = *m_p;
+				out <<= 4;
+				if (c >= '0' && c <= '9')
+					out |= uint32_t(c - '0');
+				else if (c >= 'a' && c <= 'f')
+					out |= uint32_t(c - 'a' + 10);
+				else if (c >= 'A' && c <= 'F')
+					out |= uint32_t(c - 'A' + 10);
+				else
+					return false;
+			}
+			return true;
+		}
+		bool string(std::string &out)
+		{
+			if (m_p >= m_end || *m_p != '"')
+				return false;
+			++m_p;
+			while (m_p < m_end)
+			{
+				const unsigned char c = static_cast<unsigned char>(*m_p++);
+				if (c == '"')
+					return true;
+				if (c < 0x20)
+					return false;
+				if (c != '\\')
+				{
+					out += char(c);
+					continue;
+				}
+				if (m_p >= m_end)
+					return false;
+				const char e = *m_p++;
+				switch (e)
+				{
+				case '"': out += '"'; break;
+				case '\\': out += '\\'; break;
+				case '/': out += '/'; break;
+				case 'b': out += '\b'; break;
+				case 'f': out += '\f'; break;
+				case 'n': out += '\n'; break;
+				case 'r': out += '\r'; break;
+				case 't': out += '\t'; break;
+				case 'u':
+				{
+					uint32_t u;
+					if (!hex4(u))
+						return false;
+					if (u >= 0xD800 && u <= 0xDBFF)
+					{
+						uint32_t lo;
+						if (m_end - m_p < 6 || m_p[0] != '\\' || m_p[1] != 'u')
+							return false;
+						m_p += 2;
+						if (!hex4(lo) || lo < 0xDC00 || lo > 0xDFFF)
+							return false;
+						u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
+					}
+					else if (u >= 0xDC00 && u <= 0xDFFF)
+						return false;
+					utf8(out, u);
+					break;
+				}
+				default: return false;
+				}
+			}
+			return false;
+		}
+		bool number(double &out)
+		{
+			const char *start = m_p;
+			if (m_p < m_end && *m_p == '-')
+				++m_p;
+			if (m_p >= m_end || *m_p < '0' || *m_p > '9')
+				return false;
+			while (m_p < m_end && ((*m_p >= '0' && *m_p <= '9') || *m_p == '.' || *m_p == 'e' || *m_p == 'E' || *m_p == '+' || *m_p == '-'))
+				++m_p;
+			// from_chars, never strtod: a game may have set a locale whose decimal mark is a comma
+			const auto r = std::from_chars(start, m_p, out);
+			return r.ec == std::errc() && r.ptr == m_p && std::isfinite(out);
+		}
+		bool value(Json &out, int depth)
+		{
+			if (depth > kMaxDepth)
+				return false;
+			space();
+			if (m_p >= m_end)
+				return false;
+			switch (*m_p)
+			{
+			case 'n': out.kind = Json::Null; return literal("null");
+			case 't': out.kind = Json::Bool; out.b = true; return literal("true");
+			case 'f': out.kind = Json::Bool; out.b = false; return literal("false");
+			case '"': out.kind = Json::String; return string(out.s);
+			case '[':
+			{
+				out.kind = Json::Array;
+				++m_p;
+				space();
+				if (m_p < m_end && *m_p == ']')
+				{
+					++m_p;
+					return true;
+				}
+				for (;;)
+				{
+					out.items.emplace_back();
+					if (!value(out.items.back(), depth + 1))
+						return false;
+					space();
+					if (m_p >= m_end)
+						return false;
+					if (*m_p == ']')
+					{
+						++m_p;
+						return true;
+					}
+					if (*m_p++ != ',')
+						return false;
+				}
+			}
+			case '{':
+			{
+				out.kind = Json::Object;
+				++m_p;
+				space();
+				if (m_p < m_end && *m_p == '}')
+				{
+					++m_p;
+					return true;
+				}
+				for (;;)
+				{
+					space();
+					std::string key;
+					if (!string(key))
+						return false;
+					space();
+					if (m_p >= m_end || *m_p++ != ':')
+						return false;
+					out.members.emplace_back(std::move(key), Json());
+					if (!value(out.members.back().second, depth + 1))
+						return false;
+					space();
+					if (m_p >= m_end)
+						return false;
+					if (*m_p == '}')
+					{
+						++m_p;
+						return true;
+					}
+					if (*m_p++ != ',')
+						return false;
+				}
+			}
+			default: out.kind = Json::Number; return number(out.n);
+			}
+		}
+	};
+
+	/// `text` as one JSON value (nothing after it but white space). False: not JSON, or nested deeper than 16.
+	inline bool parse(const std::string &text, Json &out)
+	{
+		out = Json();
+		JsonReader r(text.data(), text.data() + text.size());
+		return r.document(out);
+	}
+
+	/// `s` as a JSON string, quotes included.
+	inline std::string quote(const std::string &s)
+	{
+		std::string out = "\"";
+		for (const char ch : s)
+		{
+			const unsigned char c = static_cast<unsigned char>(ch);
+			if (c == '"' || c == '\\')
+			{
+				out += '\\';
+				out += char(c);
+			}
+			else if (c < 0x20)
+			{
+				char u[8];
+				std::snprintf(u, sizeof u, "\\u%04x", c);
+				out += u;
+			}
+			else
+				out += char(c);
+		}
+		return out + "\"";
+	}
+
+	/// What a provider hands over as the context or an event's data: one JSON object whose values are plain - a
+	/// string, a number, true or false (the restricted schema profile, link-v1.md §6, admits no nested object or
+	/// array, and no null). Its schema is the integration's; the daemon checks it against that, this only keeps what
+	/// cannot be one off the wire. "" is taken as {}.
+	inline bool flat_object(const std::string &json)
+	{
+		if (json.empty())
+			return true;
+		Json v;
+		if (!parse(json, v) || v.kind != Json::Object)
+			return false;
+		std::set<std::string> keys;
+		for (const auto &m : v.members)
+		{
+			const Json::Kind k = m.second.kind;
+			if (k != Json::String && k != Json::Number && k != Json::Bool)
+				return false;
+			if (!keys.insert(m.first).second)
+				return false; // a key twice: which one the daemon reads is its parser's choice, never ours
+		}
+		return true;
+	}
+
+	// ---- the link file -------------------------------------------------------------------------------------------
+
+	/// astra-link.json (link-v1.md §2): the launcher writes it at every Play through Astra, for a game integration
+	/// from the signed catalogue only. No file: no Link at all, the integration runs presentation-only.
+	struct LinkFile
+	{
+		std::string host = "127.0.0.1", path = "/", token, integration, game;
+		int port = 0;
+		int64_t issued_unix_ms = 0, expires_unix_ms = 0;
+	};
+
+	/// `text` read as a link file for `integration` at `now_unix_ms`. False, with `why` for the log, when it is not
+	/// one, names another host or integration, carries no usable token, or expired. The url is
+	/// `ws://127.0.0.1:<port>/<path>` and nothing else: the path goes into the request line as it is.
+	inline bool read_link_file(const std::string &text, const std::string &integration, int64_t now_unix_ms, LinkFile &out, std::string &why)
+	{
+		out = LinkFile();
+		if (text.size() > kMaxFileBytes)
+		{
+			why = "it is larger than a link file ever is";
+			return false;
+		}
+		Json m;
+		if (!parse(text, m) || m.kind != Json::Object)
+		{
+			why = "it is not a JSON object";
+			return false;
+		}
+		double schema = 0;
+		if (!m.num("schema", schema) || schema != 1)
+		{
+			why = "its schema is not 1";
+			return false;
+		}
+		const std::string *url = m.str("url");
+		const std::string prefix = "ws://127.0.0.1:";
+		if (url == nullptr || url->compare(0, prefix.size(), prefix) != 0)
+		{
+			why = "its url is not ws://127.0.0.1:<port>/<path>";
+			return false;
+		}
+		const size_t slash = url->find('/', prefix.size());
+		const std::string port = url->substr(prefix.size(), slash == std::string::npos ? std::string::npos : slash - prefix.size());
+		int p = 0;
+		const auto r = std::from_chars(port.data(), port.data() + port.size(), p);
+		if (port.empty() || port.size() > 5 || r.ec != std::errc() || r.ptr != port.data() + port.size() || p < 1 || p > 65535)
+		{
+			why = "its url has no port 1-65535";
+			return false;
+		}
+		const std::string path = slash == std::string::npos ? "/" : url->substr(slash);
+		for (const char c : path)
+			if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '-' || c == '_' || c == '.' || c == '~'))
+			{
+				why = "its url has a path this client does not send";
+				return false;
+			}
+		const std::string *token = m.str("token");
+		bool printable = token != nullptr && !token->empty() && token->size() <= 512;
+		if (printable)
+			for (const char c : *token)
+				if (c < 0x21 || c > 0x7E)
+					printable = false;
+		if (!printable)
+		{
+			why = "it holds no usable token";
+			return false;
+		}
+		const std::string *id = m.str("integration");
+		if (id == nullptr || id->empty() || (!integration.empty() && *id != integration))
+		{
+			why = "it is for the integration '" + (id != nullptr ? id->substr(0, 80) : std::string("(none)")) + "', not '" + integration + "'";
+			return false;
+		}
+		double expires = 0, issued = 0;
+		if (!m.num("expires_unix_ms", expires) || expires <= 0)
+		{
+			why = "it does not say when it expires";
+			return false;
+		}
+		if (double(now_unix_ms) >= expires)
+		{
+			why = "it expired " + std::to_string(int64_t((double(now_unix_ms) - expires) / 1000)) + " s ago (left from an earlier Play?)";
+			return false;
+		}
+		m.num("issued_unix_ms", issued);
+		out.port = p;
+		out.path = path;
+		out.token = *token;
+		out.integration = *id;
+		if (const std::string *game = m.str("game"))
+			out.game = *game;
+		out.issued_unix_ms = int64_t(issued);
+		out.expires_unix_ms = int64_t(expires);
+		why.clear();
+		return true;
+	}
+
+	// ---- grants and rates ----------------------------------------------------------------------------------------
+
+	/// What a live session is granted (`welcome.granted`, `grants`): what the person switched on for the game, within
+	/// what the signed catalogue entry declares.
+	struct Grants
+	{
+		std::vector<std::string> tools, triggers, events;
+		bool context = false, skill = false, speaks = false, talk = false, acts = false;
+
+		bool has_event(const std::string &w) const { return std::find(events.begin(), events.end(), w) != events.end(); }
+		std::string describe() const
+		{
+			auto list = [](const std::vector<std::string> &v) {
+				std::string s;
+				for (const auto &x : v)
+					s += (s.empty() ? "" : ", ") + x;
+				return "[" + s + "]";
+			};
+			return "events " + list(events) + ", context " + (context ? "yes" : "no") + ", speaks " + (speaks ? "yes" : "no") +
+				", tools " + list(tools) + ", triggers " + list(triggers);
+		}
+	};
+
+	inline Grants grants_of(const Json *g)
+	{
+		Grants out;
+		if (g == nullptr || g->kind != Json::Object)
+			return out;
+		auto strings = [g](const char *key, std::vector<std::string> &to) {
+			const Json *a = g->get(key);
+			if (a == nullptr || a->kind != Json::Array)
+				return;
+			for (const Json &i : a->items)
+				if (i.kind == Json::String && to.size() < 64)
+					to.push_back(i.s);
+		};
+		strings("tools", out.tools);
+		strings("triggers", out.triggers);
+		strings("events", out.events);
+		out.context = g->flag("context");
+		out.skill = g->flag("skill");
+		out.speaks = g->flag("speaks");
+		out.talk = g->flag("talk");
+		out.acts = g->flag("acts");
+		return out;
+	}
+
+	/// A token bucket: `capacity` messages at once, refilled at `per_second`. Seconds are the caller's clock.
+	struct Bucket
+	{
+		double capacity = 1, per_second = 1, tokens = 1, at = NAN;
+
+		Bucket(double c, double r) { reset(c, r); }
+		void reset(double c, double r)
+		{
+			capacity = c;
+			per_second = r;
+			tokens = c;
+			at = NAN;
+		}
+		void refill(double now)
+		{
+			if (!std::isnan(at) && now > at)
+				tokens = std::min(capacity, tokens + (now - at) * per_second);
+			at = now;
+		}
+		bool ready(double now)
+		{
+			refill(now);
+			return tokens >= 1;
+		}
+		void take(double now)
+		{
+			refill(now);
+			tokens -= 1;
+		}
+		/// A message that goes whatever the rate (a result): the debt it leaves, at most a second's worth, holds back
+		/// what the game itself sends.
+		void force(double now)
+		{
+			refill(now);
+			tokens = std::max(tokens - 1, -per_second);
+		}
+	};
+
+	// ---- the session ---------------------------------------------------------------------------------------------
+
+	/// One integration's Link, across its connections: the file's token is spent by the first `hello`, a dropped
+	/// connection resumes with the `resume` the last `welcome` gave (link-v1.md §3), `end` stops it for good. Every
+	/// method may be called from any thread (one lock). Times: `now_ms`, a monotonic clock in milliseconds.
+	class Session
+	{
+	public:
+		/// A connection with no `welcome` this long after its `hello` is dropped (the daemon closes it at 5 s too).
+		static constexpr int64_t kWelcomeWithinMs = 5000;
+		/// Refused resumes in a row before the link file is read again for a new token (a restarted daemon).
+		static constexpr int kResumeTries = 3;
+
+		/// `log` takes one line at a time (under the session's lock: it must not call back into the session).
+		Session(std::string integration, std::string client, std::function<void(const std::string &)> log)
+			: m_integration(std::move(integration)), m_client(std::move(client)), m_log(std::move(log))
+		{
+		}
+
+		const std::string &integration() const { return m_integration; }
+
+		/// A link file read for this integration (the first, or one read again for a new token).
+		void set_file(const LinkFile &f)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			m_file = f;
+			m_hasFile = true;
+		}
+		LinkFile file() const
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			return m_file;
+		}
+		/// The next connection cannot say hello with what is held (no resume, and the file's token is spent): read
+		/// the file again for a new one (a new Play writes it, and may name a new port).
+		bool needs_new_file() const
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			return !m_over && m_resume.empty() && (!m_hasFile || m_file.token == m_spent);
+		}
+
+		/// A connection opened: its `hello` (the resume while one is held, else the file's token), or "" when there is
+		/// nothing to say it with - the session is then over (until the next Play's game start).
+		std::string on_open(int64_t now_ms, int64_t now_unix_ms)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			m_live = false;
+			m_welcomed = false;
+			m_helloAt = now_ms;
+			m_tokenUsed.clear();
+			m_resumeUsed.clear();
+			if (m_over)
+				return std::string();
+			std::string h = "{\"t\":\"hello\",";
+			if (!m_resume.empty())
+			{
+				m_resumeUsed = m_resume;
+				h += "\"resume\":" + quote(m_resume);
+			}
+			else if (m_hasFile && m_file.token != m_spent)
+			{
+				if (now_unix_ms >= m_file.expires_unix_ms)
+				{
+					stop_locked("the link file expired before Astra answered; Link is off until the next Play");
+					return std::string();
+				}
+				m_tokenUsed = m_file.token;
+				h += "\"token\":" + quote(m_file.token);
+			}
+			else
+			{
+				stop_locked(m_spent.empty() ? "no usable link file; Link is off"
+											: "the session cannot be resumed and the link file holds no new token; Link is off until the next Play");
+				return std::string();
+			}
+			m_connected = true;
+			say_state(std::string("connected, ") + (m_tokenUsed.empty() ? "resuming" : "hello"));
+			return h + ",\"integration\":" + quote(m_integration) + ",\"v\":" + std::to_string(kProtocolVersion) + ",\"client\":" + quote(m_client) + "}";
+		}
+
+		/// One message from the daemon. Unknown kinds and fields are ignored (link-v1.md §4).
+		void on_text(const std::string &text, int64_t now_ms)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			if (text.size() > kMaxMessageBytes)
+			{
+				say_once("big", "a message larger than 64 KiB from Astra, ignored");
+				return;
+			}
+			Json m;
+			if (!parse(text, m) || m.kind != Json::Object)
+			{
+				say_once("unreadable", "an unreadable message from Astra, ignored");
+				return;
+			}
+			const std::string *t = m.str("t");
+			if (t == nullptr)
+				return;
+			if (*t == "welcome")
+			{
+				const std::string *resume = m.str("resume");
+				if (m_over || m_live || resume == nullptr || resume->empty())
+					return;
+				if (!m_tokenUsed.empty())
+					m_spent = m_tokenUsed;
+				m_resume = *resume;
+				m_grants = grants_of(m.get("granted"));
+				adopt_limits(m.get("limits"));
+				m_live = true;
+				m_welcomed = true;
+				++m_sessions;
+				say_states_again(false);
+				say_state("session live (" + m_grants.describe() + ")");
+			}
+			else if (*t == "grants")
+			{
+				if (!m_live)
+					return;
+				m_grants = grants_of(m.get("granted"));
+				say_states_again(false); // a switch turned on again knows nothing yet
+				say("granted now: " + m_grants.describe());
+			}
+			else if (*t == "end")
+			{
+				const std::string *reason = m.str("reason");
+				m_endReason = reason != nullptr ? reason->substr(0, 64) : std::string("no reason");
+				stop_locked("Astra ended the session (" + m_endReason + "); Link is off until the next Play");
+			}
+			else if (*t == "error")
+			{
+				const std::string *code = m.str("code");
+				const std::string c = code != nullptr ? code->substr(0, 64) : std::string("no code");
+				say_once("error:" + c, "Astra refused a message (" + c + ")");
+				if (c == "rate_limited")
+					say_states_again(true);
+				if (c == "not_granted" && !m_live)
+				{
+					// its hello refused: a token it will never take again, or a resume it does not know
+					if (!m_tokenUsed.empty())
+						m_spent = m_tokenUsed;
+					if (!m_resumeUsed.empty() && m_resume == m_resumeUsed)
+						m_resume.clear();
+				}
+			}
+			else if (*t == "call")
+			{
+				// no tools here yet: every call is answered at once, so the daemon never waits out its 10 s
+				const std::string *id = m.str("id");
+				if (!m_live || id == nullptr || id->empty() || id->size() > 128)
+					return;
+				m_overall.force(seconds(now_ms));
+				m_replies.push_back("{\"t\":\"result\",\"id\":" + quote(*id) + ",\"ok\":false,\"error\":\"unknown_tool\"}");
+			}
+		}
+
+		/// The connection closed (the daemon, the network, or this side dropping it).
+		void on_close()
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			if (!m_connected)
+				return;
+			m_connected = false;
+			const bool was_live = m_live;
+			m_live = false;
+			m_replies.clear();
+			m_events.clear();
+			if (m_over)
+				return;
+			if (!m_welcomed && !m_resumeUsed.empty() && m_resume == m_resumeUsed && ++m_resumeRefusals >= kResumeTries)
+			{
+				m_resume.clear(); // the daemon does not know it (restarted?): back to the file
+				m_resumeRefusals = 0;
+			}
+			if (m_welcomed)
+				m_resumeRefusals = 0;
+			say_state(was_live ? "the session dropped; resuming" : "Astra closed the connection before answering hello");
+		}
+
+		/// The connection should be dropped: no `welcome` within kWelcomeWithinMs of its `hello`.
+		bool should_drop(int64_t now_ms) const
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			return m_connected && !m_welcomed && !m_over && now_ms - m_helloAt > kWelcomeWithinMs;
+		}
+
+		/// What to send now, in order: answers to calls, the events handed over, then the context and quiet when due
+		/// and their rates allow (the newest value waits for its rate, never dropped for it).
+		std::vector<std::string> take_outgoing(int64_t now_ms)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			std::vector<std::string> out;
+			if (!m_live)
+				return out;
+			out.swap(m_replies);
+			for (auto &e : m_events)
+				out.push_back(std::move(e));
+			m_events.clear();
+			const double now = seconds(now_ms);
+			if (m_contextDue && m_grants.context && !m_context.empty() && take_both(m_contextRate, now))
+			{
+				out.push_back("{\"t\":\"context\",\"data\":" + m_context + "}");
+				m_contextDue = false;
+			}
+			if (m_quietDue && m_grants.speaks && take_both(m_quietRate, now))
+			{
+				out.push_back(std::string("{\"t\":\"quiet\",\"on\":") + (m_quietOn ? "true" : "false") + "}");
+				m_quietDue = false;
+				m_quietSaid = true;
+			}
+			return out;
+		}
+
+		// ---- what the provider hands over ----
+
+		/// What the game is like now: one JSON object under the integration's declared context schema; it replaces the
+		/// last value, and goes again at the start of every session. The same value again is nothing new. False: not a
+		/// flat object, or larger than 2 KiB as a message.
+		bool context(const std::string &json)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			const std::string data = json.empty() ? "{}" : json;
+			if (!flat_object(data))
+			{
+				say_once("context-shape", "the provider's context is not one JSON object of plain values: not sent");
+				return false;
+			}
+			if (data.size() + 24 > kMaxContextBytes)
+			{
+				say_once("context-big", "the provider's context is larger than 2 KiB: not sent");
+				return false;
+			}
+			if (data == m_context)
+				return true;
+			m_context = data;
+			m_contextDue = true;
+			return true;
+		}
+
+		/// `word` just happened (one of kEventWords, once, at the change). False - and nothing sent - when no session
+		/// is live, the person has not granted that event, the word is not a v1 word, the data is not a flat object or
+		/// larger than 4 KiB, or the rate is spent (under 2 a second, bursts of 5).
+		bool event(const std::string &word, const std::string &json, int64_t now_ms)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			if (!is_event_word(word))
+			{
+				say_once("word:" + word.substr(0, 32), "'" + word.substr(0, 32) + "' is not an Astra Link v1 event word: not sent");
+				return false;
+			}
+			if (!m_live || !m_grants.has_event(word))
+				return false;
+			const std::string data = json.empty() ? "{}" : json;
+			if (!flat_object(data))
+			{
+				say_once("event-shape:" + word, "the event '" + word + "' data is not one JSON object of plain values: not sent");
+				return false;
+			}
+			std::string msg = "{\"t\":\"event\",\"name\":" + quote(word) + ",\"data\":" + data + "}";
+			if (msg.size() > kMaxEventBytes || msg.size() > m_maxMessageBytes)
+			{
+				say_once("event-big:" + word, "the event '" + word + "' is larger than 4 KiB: not sent");
+				return false;
+			}
+			if (m_events.size() >= 16 || !take_both(m_eventRate, seconds(now_ms)))
+			{
+				say_once("event-rate", "events over the rate, dropped (said once)");
+				return false;
+			}
+			m_events.push_back(std::move(msg));
+			return true;
+		}
+
+		/// The game is in a menu, a cutscene or paused (`on`), or play resumed: Astra does not speak on her own
+		/// meanwhile. Goes when it changes (under twice a second, the newest wins) and again at every session while on.
+		void quiet(bool on)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			if (m_quietOn == on && !m_quietDue)
+				return;
+			m_quietOn = on;
+			m_quietDue = true;
+		}
+
+		// ---- what is known ----
+
+		bool live() const
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			return m_live;
+		}
+		bool over() const
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			return m_over;
+		}
+		Grants grants() const
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			return m_live ? m_grants : Grants();
+		}
+		/// How many sessions were welcomed (a resume's too).
+		int sessions() const
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			return m_sessions;
+		}
+		/// The last state line (for the overlay).
+		std::string state() const
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			return m_state;
+		}
+		/// Stop for good (the add-on unloads, or the file is unusable), with a line for the log.
+		void stop(const std::string &why)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			stop_locked(why);
+		}
+
+	private:
+		static double seconds(int64_t ms) { return double(ms) / 1000.0; }
+
+		bool take_both(Bucket &own, double now)
+		{
+			if (!m_overall.ready(now) || !own.ready(now))
+				return false;
+			m_overall.take(now);
+			own.take(now);
+			return true;
+		}
+		/// A new session, a switch turned on again, or a refusal for the rate: the context and a standing quiet are
+		/// said again (a new session takes quiet as off; after a refusal a quiet said either way may have been lost).
+		void say_states_again(bool refused)
+		{
+			if (!m_context.empty())
+				m_contextDue = true;
+			m_quietDue = m_quietDue || m_quietOn || (refused && m_quietSaid);
+		}
+		void adopt_limits(const Json *l)
+		{
+			if (l == nullptr)
+				return;
+			double bytes = 0, rate = 0;
+			if (l->num("max_message_bytes", bytes) && bytes >= 1024)
+				m_maxMessageBytes = size_t(std::min<double>(double(kMaxMessageBytes), bytes));
+			// a daemon slower than 50 a second: the same margin under its rate
+			if (l->num("max_messages_per_second", rate) && rate >= 1 && rate < 50)
+				m_overall.reset(std::max(1.0, std::floor(rate / 5)), rate * 0.76);
+		}
+		void stop_locked(const std::string &why)
+		{
+			if (m_over)
+				return;
+			m_over = true;
+			m_live = false;
+			say_state(why);
+		}
+		void say(const std::string &line)
+		{
+			if (m_log)
+				m_log("Astra Link: " + line);
+		}
+		void say_state(const std::string &s)
+		{
+			if (s == m_state)
+				return;
+			m_state = s;
+			say(s);
+		}
+		void say_once(const std::string &key, const std::string &line)
+		{
+			if (m_said.insert(key).second)
+				say(line);
+		}
+
+		mutable std::mutex m_lock;
+		const std::string m_integration, m_client;
+		std::function<void(const std::string &)> m_log;
+
+		LinkFile m_file;
+		bool m_hasFile = false;
+		std::string m_spent, m_resume, m_tokenUsed, m_resumeUsed, m_endReason, m_state;
+		bool m_connected = false, m_live = false, m_welcomed = false, m_over = false;
+		int64_t m_helloAt = 0;
+		int m_resumeRefusals = 0, m_sessions = 0;
+		Grants m_grants;
+		size_t m_maxMessageBytes = kMaxMessageBytes;
+		std::set<std::string> m_said;
+
+		// the rates: a little under the daemon's 50 a second overall, events ≤2/s, context ≤1/s (LinkClient.cs)
+		Bucket m_overall{10, 38}, m_eventRate{5, 1.8}, m_contextRate{1, 0.8}, m_quietRate{1, 1.8};
+		std::vector<std::string> m_replies, m_events;
+		std::string m_context;
+		bool m_contextDue = false;
+		bool m_quietOn = false, m_quietDue = false, m_quietSaid = false;
+	};
+}

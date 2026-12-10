@@ -50,8 +50,10 @@ extern "C" {
  * 3: + engine.
  * 4: + carried.
  * 5: + time.
- * 6: + feet, ground. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
-#define ASTRA_PROVIDER_VERSION 6
+ * 6: + feet, ground.
+ * 7: + link_context, link_event, link_quiet, link_state. Look a newer function up by name: an older add-on has none
+ *    (GetProcAddress gives NULL). */
+#define ASTRA_PROVIDER_VERSION 7
 
 #ifdef ASTRA_PROVIDER_EXPORTS
 #define ASTRA_PROVIDER_API __declspec(dllexport)
@@ -148,6 +150,33 @@ ASTRA_PROVIDER_API void astra_provider_engine(const char *engine);
 /* A line for the add-on's log (astra-reshade.log, beside Astra's settings for this game): a provider's own
  * diagnostics in the same file. Rate-limited (its first 200 lines, then every 100th). Version 2. */
 ASTRA_PROVIDER_API void astra_provider_log(const char *line);
+
+/* ASTRA LINK (AstraPlugins spec/games/link-v1.md): what happens in the game, for Astra's AI - not for her body (that is
+ * astra_provider_param and astra_provider_cue). The add-on keeps the session with Astra's daemon itself, and only when
+ * Astra's launcher wrote a link file for the integration named in astra_provider_identity (a Play through Astra of a
+ * game integration from its signed catalogue); otherwise these calls do nothing. What reaches the AI is what the
+ * person switched on for the game, checked by the daemon against the schemas in the integration's astra-gi.toml
+ * ([integration.link]). No pipe line: a pipe line is at most 1 KiB, a context up to 2. Version 7.
+ *
+ * The context: what the game is like now, as ONE flat JSON object under the integration's context schema - plain
+ * values only, no string but an enum's id (`{"district":"watson","hour":21,"combat":false}`); it replaces the last
+ * one. Call it whenever a fact changes (the same value again costs nothing); it goes at most every 1.25 s, the newest
+ * waiting value wins, and again at the start of every session. At most 2 KiB. */
+ASTRA_PROVIDER_API void astra_provider_link_context(const char *json);
+
+/* An event, ONCE at the moment it happens: `word` one of session_started, session_ended, player_hurt, player_fell,
+ * player_died, player_revived, goal_reached, work_ended (v1's closed list); `json` its data, a flat object under the
+ * event's schema (NULL or "" = {}). Dropped when no session is live, the person did not grant it, or over the rate
+ * (under 2 a second). At most 4 KiB. A state that lasts is the context, never an event. */
+ASTRA_PROVIDER_API void astra_provider_link_event(const char *word, const char *json);
+
+/* 1 while a menu, a cutscene, a pause or a loading screen is up (Astra does not speak on her own meanwhile), 0 when play
+ * resumes. Goes when it changes. */
+ASTRA_PROVIDER_API void astra_provider_link_quiet(int on);
+
+/* 0: no Link (none yet, none for this launch, or ended), 1: connecting, 2: live - e.g. to say session_started only
+ * once a session can hear it. */
+ASTRA_PROVIDER_API int astra_provider_link_state(void);
 
 /* For a provider that reads the game's camera from memory at presentation (no hook on the game's own frame):
  * `callback(context)` is called on the present thread at the start of every Present, before the add-on reads

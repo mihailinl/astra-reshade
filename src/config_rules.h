@@ -2,6 +2,7 @@
 // The add-on's settings rules, portable (no ReShade, no Windows): tests/core_tests.cpp runs them.
 //   option_value()   -AstraConfig <ini> (or -AstraConfig=<ini>) on the game's command line: how Astra's launcher points
 //                    the add-on at the ini it writes into its own profile for this game ([bridge] Port= / Token=)
+//   local_path()     a path on a drive letter, never a share: what an -AstraConfig is taken from
 //   steam_app_id()   SteamAppId / SteamGameId, as Steam gives them to the game's own process (inherited by every
 //                    child, even one started by a launcher that drops OUR argv) - picks the appid out of either
 //   steam_profile_dir()   Astra's profile for this game, found without ANY argv: <astra games root>/<appid>/
@@ -160,6 +161,16 @@ namespace config_rules
 		if (appdata.empty())
 			return std::wstring();
 		return no_trailing_slash(appdata, L'\\') + L"\\astra\\astra\\data\\games\\" + app_id + L"\\";
+	}
+
+	/// A path Astra's launcher could have written: absolute, on a drive letter (`C:\...`; `Z:\...` under Wine). Never a
+	/// share (`\\host\...`, `//host/...`), a `\\?\` or device path, nor a relative one. An -AstraConfig picks the folder
+	/// a loader loads our ReShade (and every add-on beside it) from, and a share's mere look-up hands the player's
+	/// Windows login to its host (the stage B review, 2026-12-10: a `steam://run/<appid>//-AstraConfig \\host\...`).
+	inline bool local_path(const std::wstring &p)
+	{
+		const wchar_t d = p.size() >= 3 ? p[0] : L'\0';
+		return ((d >= L'A' && d <= L'Z') || (d >= L'a' && d <= L'z')) && p[1] == L':' && (p[2] == L'\\' || p[2] == L'/');
 	}
 
 	/// `name` in `dir` (a path with its trailing separator, as steam_profile_dir() gives it); "" when `dir` is "".

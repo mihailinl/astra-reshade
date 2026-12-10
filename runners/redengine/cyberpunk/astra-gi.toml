@@ -1,0 +1,133 @@
+# astra-gi.toml (schema 1, astra-bepinex/docs/GAME-INTEGRATION-MANIFEST.md + AstraPlugins spec/games/manifest.md;
+# read by astra-game-launcher). "Astra in Cyberpunk 2077": she walks beside V, rides with him, and her AI hears what
+# the game is like (Astra Link). The pieces, all in the game's process:
+#   RED4ext (MIT)        Cyberpunk's own mod loader: bin/x64/winmm.dll + red4ext/RED4ext.dll, in the GAME folder
+#   AstraRED4 (ours)     a RED4ext plugin, red4ext/plugins/AstraRED4/AstraRED4.dll, in the GAME folder: the game's
+#                        camera, V and the world -> the add-on, every frame (runners/redengine/README.md)
+#   ReShade (BSD-3)      ReShade64.dll as d3d_ReShade64.dll (and ReShade.fxh, CC0), in the PROFILE (${profile}/reshade/)
+#   astra.addon64 (ours) our ReShade add-on + AstraPassthrough.fx beside it: composites her with the game's depth,
+#                        and holds the Link session with Astra's daemon (src/gamelink.cpp)
+#
+# The owner's choice (2026-12-09, "1a"): the game folder gets RED4ext and our plugin only; ReShade and the add-on stay
+# in the profile, and the plugin loads them ONLY on Astra's own start - the argument below (-AstraConfig), or a fresh
+# ${profile}/play-arm.json, consumed as the Unreal loader consumes it (loader/start_win.h) - early in the game's start,
+# before its renderer. A plain Steam Play: RED4ext loads (as for any modded game), our plugin stays idle, no ReShade,
+# no Astra. The player's own ReShade beside the exe keeps her out (two ReShades cannot share a process):
+# ${profile}/astra-loader-status.json says foreign-reshade, ${profile}/astra-loader.log says why.
+#
+# The game's files name its install folder, ${game_root} (launcher 0.9.0, so Astra 0.2.10 and a catalogue entry's
+# min_astra = "0.2.10"): RED4ext finds its folder from the exe's path only (<root>/red4ext/, its plugins below it;
+# WopsS/RED4ext src/dll/Paths.cpp, read 2026-12-09), two folders above ${game}. A RED4ext the player already has is
+# SHARED (launcher 0.9.0: its loader beside the exe is RED4ext's, by its version resource, and red4ext/RED4ext.dll is
+# there): only our plugin is placed, and RED4ext refuses a plugin built for another of its versions itself. Ours stays
+# at uninstall while other plugins load through it. red4ext/plugins/AstraRED4/ is claimed: one there already that is
+# not this install's (a hand install) is game-folder-taken - remove it first.
+schema = 1
+
+[integration]
+id = "astra.cyberpunk2077"
+name = "Astra in Cyberpunk 2077"
+version = "0.1.0"
+authors = ["KNICE", "mihailinl"]
+license = "MIT AND BSD-3-Clause AND CC0-1.0" # ours and RED4ext: MIT; ReShade: BSD-3-Clause; ReShade.fxh: CC0-1.0
+repo = "https://github.com/mihailinl/astra-reshade"
+
+# the [[config_writes]] row below hands the add-on the avatar bridge's ${bridge_token}: "presentation" allows it
+[integration.capabilities]
+companion = ["presentation"]
+
+# What her AI hears from the game (AstraPlugins spec/games/link-v1.md; the add-on keeps the session, the plugin hands
+# it the facts: provider API 7). Every schema is under the AI profile (link-v1.md §6): ids, numbers and booleans only,
+# never text. No tools and no triggers yet: the game is only listened to.
+[integration.link]
+context = "astra/context.json"
+shares_other_players = false
+skill = "astra/SKILL.md"
+
+[[integration.link.events]]
+name = "session_started"
+data = "astra/events/session_started.json"
+
+[[integration.link.events]]
+name = "player_hurt"
+data = "astra/events/player_hurt.json"
+
+[[integration.link.events]]
+name = "player_died"
+data = "astra/events/player_died.json"
+
+[[integration.link.events]]
+name = "player_revived"
+data = "astra/events/player_revived.json"
+
+[[integration.link.events]]
+name = "goal_reached"
+data = "astra/events/goal_reached.json"
+
+# Her glitches, her car seat and her moves by V (animpack/, packed by tools/astrapack.py as a content bundle): the
+# companion's own pack for this game, handed to it through ${astra_pack_inbox} below. Its clips are made from
+# Quaternius' Universal Animation Library (CC0, animpack/clips/*.LICENSE.txt); its rows are ours (MIT).
+[[integration.content]]
+path = "packs/glitch.astrapack"
+kind = "animations"
+title = "Cyberpunk 2077: glitches"
+credit = "KNICE, mihailinl; clips from Quaternius' Universal Animation Library"
+licence = "MIT AND CC0-1.0"
+
+[target]
+steam_appid = 1091500
+exe = "bin/x64/Cyberpunk2077.exe" # relative to the game folder; ${game} is the folder holding it
+platforms = ["windows-x64"]       # RED4ext under Proton is not tried yet
+anti_cheat = "none"
+
+# ---- the game (tools/package-cyberpunk.sh stages game/ as the game lays it out) ----
+
+# RED4ext 1.31.1, out of its own release zip, unmodified (tools/pins.sh): its loader beside the exe, and RED4ext itself
+[[game_files]]
+from = "game/bin/x64/winmm.dll"
+to = "${game}/winmm.dll"
+sha256 = "@sha256:game/bin/x64/winmm.dll@"
+
+[[game_files]]
+from = "game/red4ext/RED4ext.dll"
+to = "${game_root}/red4ext/RED4ext.dll"
+sha256 = "@sha256:game/red4ext/RED4ext.dll@"
+
+# our plugin (runners/redengine/cyberpunk/build-win.ps1), auto-filled
+[[game_files]]
+from = "game/red4ext/plugins/AstraRED4/AstraRED4.dll"
+to = "${game_root}/red4ext/plugins/AstraRED4/AstraRED4.dll"
+sha256 = "@sha256:game/red4ext/plugins/AstraRED4/AstraRED4.dll@"
+
+# ---- the profile (Astra's own folder for this game) ----
+
+# ReShade 6.8.0 with full add-on support (ReShade64.dll from ReShade_Setup_6.8.0_Addon.exe, unmodified, as
+# d3d_ReShade64.dll: loader/loader_rules.h::kOurReShadeFile), our add-on beside it, and astra-reshade/Shaders/: her
+# effect, its game hooks and ReShade's shader header (crosire/reshade-shaders, branch slim at fd00221, CC0-1.0). No
+# ReShade.ini ships: ReShade rewrites it while the game runs; the add-on sets what her effect needs, only where missing.
+[[files]]
+from = "reshade/**"
+to = "${profile}/reshade/"
+
+# ---- the companion ----
+
+# her pack for this game ([[integration.content]] above) into the companion's inbox for this integration: the companion
+# imports it and deletes the file; a higher `version` in its animpack.toml replaces the pack in place, and an uninstall
+# writes the tombstone that trashes it
+[[files]]
+from = "packs/glitch.astrapack"
+to = "${astra_pack_inbox}/"
+
+[launch]
+# Astra's start, as our plugin reads it (loader/start_win.h): -AstraConfig, the ini below - its PATH only, never the
+# token. A start that drops it (the game's own launcher) is armed by ${profile}/play-arm.json instead.
+# --launcher-skip: Steam starts Cyberpunk through CD Projekt's REDprelauncher, which otherwise opens REDlauncher and waits
+# for its Play button (the Link stand, 2026-12-09: Astra's Play left REDlauncher on the screen, -AstraConfig in its
+# command line); with it the game starts at once and gets the rest of the arguments.
+args = ["--launcher-skip", "-AstraConfig", "${profile}/astra-reshade.ini"]
+
+# written at every Play, in the profile only; the add-on reads [bridge] (src/config.h)
+[[config_writes]]
+file = "${profile}/astra-reshade.ini"
+section = "bridge"
+set = { Port = "${bridge_port}", Token = "${bridge_token}" }
