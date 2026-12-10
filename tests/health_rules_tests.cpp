@@ -49,6 +49,19 @@ int main()
 	h.reset();
 	auto loaded = h.read(10000, 0.5f);
 	expect(!loaded.hurt && loaded.say, "after a reset no hurt against the old value");
+	// a load between two reads, no reset called (no read for over kLoadMs): the save's health is no hurt (the stage B
+	// review: The Witcher 3 said player_hurt after loading a save at 40 %); a fall within kLoadMs still is one
+	{
+		Health g;
+		g.read(0, 1.0f);
+		g.read(250, 1.0f);
+		const auto after = g.read(250 + Health::kLoadMs + 1, 0.4f);
+		expect(!after.hurt && after.say, "the first read after a gap in the reads is no hurt");
+		expect(g.read(250 + Health::kLoadMs + 251, 0.3f).hurt, "and a fall after it is one again");
+		Health k;
+		k.read(0, 1.0f);
+		expect(k.read(Health::kLoadMs, 0.4f).hurt, "a fall within kLoadMs is a hurt");
+	}
 	std::printf("health_rules: %s\n", fails ? "FAILED" : "ok");
 	return fails ? 1 : 0;
 }

@@ -447,8 +447,10 @@ void send_link(const float s[kLen], int flags, bool in_world, ULONGLONG now)
 	float health = facts && std::isfinite(s[kVitality]) ? std::clamp(s[kVitality], 0.0f, 1.0f) : -1.0f;
 	if (dead)
 		health = 0.0f;
+	// read only in the world: a loading screen holds the script's old vitality, so a save loaded lower would be a hurt
+	// (the stage B review); the reads' gap over the load makes the first one after it a first read (health_rules)
 	static astra::health_rules::Health rules;
-	const bool hurt = health >= 0 && rules.read(now, health).hurt;
+	const bool hurt = in_world && health >= 0 && rules.read(now, health).hurt;
 	static astra::link_facts::Lifecycle life;
 	for (const auto &e : life.step(now, in_world, health, hurt, live))
 	{

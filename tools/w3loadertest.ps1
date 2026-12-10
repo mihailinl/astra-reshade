@@ -2,7 +2,7 @@
 # dsound.dll as the game does (tests/proxy/dsound_host.cpp), with a fake ReShade in a fake profile
 # (tests/proxy/fake_module.cpp -DFAKE_RESHADE: it records what it saw as it loaded). No game, no window, no real
 # profile: SteamAppId and SteamGameId are taken out of the runs' environment, so the loader finds a profile only
-# through -AstraConfig, below build\w3loadertest\. Five starts:
+# through -AstraConfig, below build\w3loadertest\. Six starts:
 #   plain      no -AstraConfig: every dsound export reaches System32's (ordinal 11, the game's import, too), nothing loaded
 #   armed      -AstraConfig: the profile's ReShade loaded with its base path and loading check set, both put back
 #              after; astra-loader.log and astra-loader-status.json say "loaded"
@@ -10,6 +10,7 @@
 #              "foreign-reshade"
 #   by-hand    armed, that ReShade with astra.addon64 beside it (the hand install): nothing from the profile, no status
 #   no-reshade armed, the profile without ReShade: "load-failed", and the game still runs
+#   share      -AstraConfig through this PC's admin share: refused, nothing loaded (skipped without the share)
 #   .\tools\w3loadertest.ps1 [-Loader <dsound.dll>] [-ReShade <ReShade64.dll>]
 param(
 	[string]$Loader = (Join-Path $PSScriptRoot '..\build\redengine\dsound.dll'),
@@ -42,7 +43,7 @@ function Check([string]$case, [bool]$ok, [string]$what)
 	if ($ok) { "  ok    $what" } else { "  FAIL  $what"; $script:failed++ }
 }
 
-function Start-Case([string]$case, [switch]$Armed, [switch]$Foreign, [switch]$ByHand, [switch]$NoReShade)
+function Start-Case([string]$case, [switch]$Armed, [switch]$Foreign, [switch]$ByHand, [switch]$NoReShade, [switch]$Share)
 {
 	$game = Join-Path $out "$case\game"
 	$profile = Join-Path $out "$case\profile"
@@ -55,6 +56,9 @@ function Start-Case([string]$case, [switch]$Armed, [switch]$Foreign, [switch]$By
 	$ini = Join-Path $profile 'astra-reshade.ini'
 	Set-Content -LiteralPath $ini -Value "[bridge]`r`nPort=0"
 	$psi = New-Object Diagnostics.ProcessStartInfo (Join-Path $game 'host.exe')
+	# -Share: the same ini through this PC's admin share (\\localhost\E$\...), as a share's path would come on a
+	# crafted steam://run/<appid>//-AstraConfig link
+	if ($Share) { $ini = '\\localhost\' + $ini.Substring(0, 1) + '$' + $ini.Substring(2) }
 	if ($Armed) { $psi.Arguments = "-AstraConfig `"$ini`"" }
 	$psi.UseShellExecute = $false
 	$psi.RedirectStandardOutput = $true
@@ -106,6 +110,15 @@ Check 'by-hand' ($r['log'] -match 'installed by hand' -and $r['status'] -eq '') 
 $r = Start-Case 'no-reshade' -Armed -NoReShade
 Check 'no-reshade' ($r['done'] -and $r['reshade'] -eq '0') 'the game ran'
 Check 'no-reshade' ($r['status'] -match '"reason":"load-failed"' -and $r['log'] -match 'ReShade did not load') 'status load-failed, said in the log'
+
+"share"
+$probe = Join-Path $out 'share-probe.txt'; Set-Content -LiteralPath $probe -Value 'x'
+if (Test-Path -LiteralPath ('\\localhost\' + $probe.Substring(0, 1) + '$' + $probe.Substring(2))) {
+	$r = Start-Case 'share' -Armed -Share
+	Check 'share' ($r['done'] -and $r['reshade'] -eq '0') "an -AstraConfig on a share: the game ran, nothing loaded from there"
+	Check 'share' ($r['log'] -eq '' -and $r['status'] -eq '') 'not armed, nothing written into that folder'
+}
+else { '  skipped: no admin share \\localhost\<drive>$ on this PC' }
 
 if ($failed) { "w3loadertest: $failed FAILED"; exit 1 }
 'w3loadertest: ok'

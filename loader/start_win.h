@@ -256,7 +256,8 @@ namespace start_win
 		std::wstring exe, exe_dir;
 		std::wstring steam_profile; // <astra games root>/<SteamAppId>/ ("" with no appid)
 		std::wstring profile;       // -AstraConfig's folder when it exists, else steam_profile
-		std::wstring ini_arg;       // -AstraConfig's value ("" none)
+		std::wstring ini_arg;       // -AstraConfig's value ("" none, or refused)
+		bool ini_refused = false;   // an -AstraConfig not on a local drive: as if none was given
 		Log log;                    // ${profile}/astra-loader.log
 	};
 
@@ -265,7 +266,11 @@ namespace start_win
 		Launch l;
 		l.exe = module_path(nullptr);
 		l.exe_dir = dir_of(l.exe);
-		l.ini_arg = config_rules::option_value(GetCommandLineW(), L"-AstraConfig");
+		// only a local drive's path, checked before any look-up: it picks the folder our ReShade is loaded from
+		const std::wstring arg = config_rules::option_value(GetCommandLineW(), L"-AstraConfig");
+		const bool local = steam_env::local_drive_path(arg);
+		l.ini_arg = local ? arg : std::wstring();
+		l.ini_refused = !arg.empty() && !local;
 		l.steam_profile = steam_env::profile_dir();
 		const std::wstring ini_dir = dir_of(l.ini_arg);
 		l.profile = !ini_dir.empty() && is_dir(ini_dir) ? ini_dir : l.steam_profile;
@@ -299,7 +304,8 @@ namespace start_win
 		const loader_rules::ArmVerdict v = loader_rules::judge_arm(arm_present, arm, steam_env::app_id(), now);
 		if (!by_argv && v != loader_rules::ArmVerdict::Armed)
 		{
-			s.why = std::string("no Astra argv; play-arm.json: ") + loader_rules::verdict_name(v);
+			s.why = std::string(l.ini_refused ? "an -AstraConfig not on a local drive, refused" : "no Astra argv") +
+				"; play-arm.json: " + loader_rules::verdict_name(v);
 			if (v == loader_rules::ArmVerdict::Stale || v == loader_rules::ArmVerdict::Future)
 				s.why += ", written " + std::to_string(int64_t(now - arm.started_unix_ms)) + " ms ago";
 			return s;

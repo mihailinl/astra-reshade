@@ -199,3 +199,12 @@ stack and buffer.
 - `loader/start_win.h` holds copies of `loader/dwmapi_proxy.cpp`'s helpers (file reads and writes, the log, the
   version resource, the environment) and of its arm and ReShade steps: the proxy moves onto it at its next change
   that is built and run under Wine (`tools/proxytest.sh`): it cannot be built or run on a Windows desk.
+  Until then the proxy still takes `-AstraConfig`'s folder from any path, a share included: Cyberpunk's plugin, The
+  Witcher 3's loader and the add-on take a local drive's path only (`steam_env::local_drive_path`, the stage B review:
+  a `steam://run/<appid>//-AstraConfig \\host\...` would load a DLL from that share; `tools/w3loadertest.ps1`'s
+  `share` case).
+- The add-on's WebSocket client (the submodule's `ds/src/ws.cpp`) caps each frame but not a message made of
+  continuation frames, and keeps a half message across a reconnect: a local process that takes Link's port after the
+  daemon is gone could grow it until the game runs out of memory (the stage B review). The fix belongs to the
+  submodule (mihailinl/minecraft-in-death-stranding): a cap near the daemon's message size, the half dropped with
+  the connection.

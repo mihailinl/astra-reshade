@@ -5,6 +5,7 @@
 //   running_under_wine()   Proton/Wine, not native Windows
 //   app_id()               the Steam appid of this launch (SteamAppId, else SteamGameId)
 //   profile_dir()          Astra's profile for this game, <astra games root>/<appid>/ (config_rules::steam_profile_dir)
+//   local_drive_path()     an -AstraConfig path on a local drive: never a share, nor a mapped network drive
 // Kernel32 only: the loader calls these from its DllMain, under the loader lock.
 #include "config_rules.h"
 #include <windows.h>
@@ -54,6 +55,13 @@ namespace steam_env
 	/// What it DOES do (built into ntdll, so present on any Wine carrying this ntdll - confirmed the same way) is
 	/// re-expose the ones it had under WINE_HOST_<NAME>: WINE_HOST_HOME, WINE_HOST_XDG_DATA_HOME (present only when
 	/// XDG_DATA_HOME was set upstream, same as the Unix side).
+	/// An -AstraConfig path to take: config_rules::local_path and not on a mapped network drive (a share as well).
+	/// Checked before any look-up of the path itself.
+	inline bool local_drive_path(const std::wstring &p)
+	{
+		return config_rules::local_path(p) && GetDriveTypeW(p.substr(0, 3).c_str()) != DRIVE_REMOTE;
+	}
+
 	inline std::wstring profile_dir()
 	{
 		return config_rules::steam_profile_dir(running_under_wine(), app_id(), env_value(L"WINE_HOST_HOME"),

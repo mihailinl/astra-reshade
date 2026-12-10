@@ -1240,7 +1240,7 @@ struct HealthRead
 HealthRead send_health(IScriptable *player, ULONGLONG now)
 {
 	static astra::health_rules::Health rules;
-	static ULONGLONG last_read = 0, next = 0;
+	static ULONGLONG next = 0;
 	static int said = 0;
 	if (now < next)
 		return {};
@@ -1249,10 +1249,7 @@ HealthRead send_health(IScriptable *player, ULONGLONG now)
 	const float h = v_health(player, ok);
 	if (!ok)
 		return {};
-	if (now - last_read > 2000)
-		rules.reset();
-	last_read = now;
-	const auto step = rules.read(now, h);
+	const auto step = rules.read(now, h); // a gap in the reads (a load) makes it a first read: health_rules::kLoadMs
 	if (step.say && g_addon.param)
 		g_addon.param("health", step.value);
 	if (step.hurt && g_addon.cue)

@@ -201,8 +201,8 @@ namespace gamelink
 								// a new Play named another socket: connect there
 								f = again;
 								ws.stop();
+								generation = ws.generation(); // the client's count goes on: the hello waits for a connection
 								ws.start(f.host.c_str(), f.port, f.path.c_str(), gamelink_rules::kSubprotocol);
-								generation = 0;
 								open = false;
 								continue;
 							}
@@ -226,8 +226,10 @@ namespace gamelink
 					ws.stop();
 					s->on_close();
 					open = false;
+					// the client's count goes on across a restart (taken after its thread is joined, before a new
+					// connection can count): a hello at 0 went out on no socket and spent a resume try (the stage B review)
+					generation = ws.generation();
 					ws.start(f.host.c_str(), f.port, f.path.c_str(), gamelink_rules::kSubprotocol);
-					generation = 0;
 					continue;
 				}
 				if (open)
