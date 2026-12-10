@@ -209,9 +209,24 @@ stack and buffer.
   `DEPTH` keys to plain values (`config_rules::kReShadeSections`): never a `GENERAL`/`ADDON`/`SCREENSHOT` key, which
   names a folder ReShade loads from or writes into. Checked on Windows: `tools/proxytest.ps1` (the proxy built with
   this PC's LLVM; main's proxy before #3 fails the share and outside cases, the one after it `dir-dotdot`, `dot-end`
-  and `slashes`) and `tools/w3loadertest.ps1` (`share`, `outside`, `dotdot`). Not yet run: `tools/proxytest.sh` under
-  Wine with the moved Cyrillic profile and `dir-dotdot`, and any loader with Astra itself launching the game (the live
-  profile must now be Astra's own).
+  and `slashes`) and `tools/w3loadertest.ps1` (`share`, `outside`, `dotdot`). Under Wine (2026-12-10, WineHQ's 11.0,
+  clang 20, a plain user, C.UTF-8): `tools/proxytest.sh` passes on main 81983d8 with the DLL overrides below,
+  `dir-dotdot` and the Cyrillic cases included; the proxy before #4 fails `dir-dotdot`. Not yet run: any loader with Astra itself launching the game (the
+  live profile must now be Astra's own).
+- Under Wine 10 and older - Proton 9 and 10, the Steam Deck's - no loader found Astra's games root: they read only
+  `WINE_HOST_HOME` / `WINE_HOST_XDG_DATA_HOME`, the names ntdll gives the Unix `$HOME` / `$XDG_DATA_HOME` since
+  wine-11.0; older ones pass `XDG_DATA_HOME` as it is and drop `HOME`, leaving `WINEHOMEDIR` (`\??\Z:\home\<user>`).
+  Every Astra start ran the game without mods (seen: `tools/proxytest.sh` under Ubuntu's wine 9.0, every Astra case
+  vanilla). Now `steam_env::wine_dirs`: the `WINE_HOST_` names, else `XDG_DATA_HOME`, else `WINEHOMEDIR` (on `Z:`
+  only); still from the environment alone, the root's check unchanged. `tools/proxytest.sh`'s `home-*` cases find the
+  root with no `XDG_DATA_HOME` (by `WINE_HOST_HOME` on Wine 11, `WINEHOMEDIR` on Wine 10), and its overrides make a
+  ReShade's names native first, as Proton's are for DXVK: in a fresh prefix version.dll read Wine's own `dxgi.dll`
+  for `<game>\dxgi.dll`, and `foreign`/`stale-astra` saw no ReShade. Run 2026-12-10 under WineHQ's 10.0 (the root by
+  `XDG_DATA_HOME`, `home-*` by `WINEHOMEDIR`) and 11.0 (`WINE_HOST_XDG_DATA_HOME`, `WINE_HOST_HOME`): every case passes
+  on both; main's proxy under 10.0 fails 49 of them. 2026-12-11, with their own Wines: GE-Proton11-17 (wine-11.0
+  Staging) and Proton Experimental (wine-11.0) pass every case, by the `WINE_HOST_` names. Not run: Valve's Proton 9.0
+  and 10.0 themselves (steamcmd gives them to no anonymous login: "No subscription"); their Wine 9/10 base is what
+  WineHQ's 10.0 stands for.
 - The WebSocket client (the submodule's `ds/src/ws.cpp`) caps a whole message, not just a frame (Link: 64 KiB),
   drops a half message with its connection, and refuses a peer that does not answer the offered subprotocol
   (`tests/ws_tests.cpp`, built with cl: the old client fails the three new cases).

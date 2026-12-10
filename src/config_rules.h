@@ -4,6 +4,7 @@
 //                    the add-on at the ini it writes into its own profile for this game ([bridge] Port= / Token=)
 //   local_path()     a path on a drive letter, never a share: what an -AstraConfig is taken from
 //   astra_games_root() / inside()   ...and only below Astra's games root, the folder every game's profile lies in
+//   wine_dirs() / wine_home_dir()   under Wine, the Unix $HOME / $XDG_DATA_HOME that root comes from, by any Wine's names
 //   profile_file()   ...exactly one folder below it: <root>/<profile>/<file>, the launcher's ${profile}/astra-reshade.ini
 //   profile_dir_of() the profile such a file names: the root as spelled, and that one folder
 //   names_a_file()   a path's last part is a name, not empty, `.` or `..`
@@ -136,6 +137,42 @@ namespace config_rules
 		return s;
 	}
 
+	/// The Unix home Wine names in WINEHOMEDIR (`\??\Z:\home\<user>`: ntdll's NT name for $HOME, which every Wine
+	/// sets): `/home/<user>`, or "" unless it is a path on Z:, the drive Wine maps to `/` (a prefix with no such
+	/// drive gives `\??\unix\...`, which no Windows API opens).
+	inline std::wstring wine_home_dir(const std::wstring &winehomedir)
+	{
+		const std::wstring s = winehomedir.compare(0, 4, L"\\??\\") == 0 ? winehomedir.substr(4) : winehomedir;
+		if (s.size() < 3 || lower(s[0]) != L'z' || s[1] != L':' || (s[2] != L'\\' && s[2] != L'/'))
+			return std::wstring();
+		std::wstring unix_path = s.substr(2);
+		for (wchar_t &c : unix_path)
+			if (c == L'\\')
+				c = L'/';
+		return unix_path;
+	}
+
+	/// The Unix $HOME and $XDG_DATA_HOME as Wine passes them on to this process: the `home` and `xdg_data_home`
+	/// astra_games_root() and steam_profile_dir() take.
+	struct WineDirs
+	{
+		std::wstring home, xdg_data_home;
+	};
+
+	/// Wine 11 and newer rename both (`WINE_HOST_HOME`, `WINE_HOST_XDG_DATA_HOME`: ntdll's env.c renames HOME and every
+	/// XDG_* since wine-11.0), and are then taken at their word. Wine 10 and older - Proton 9 and 10, the Steam Deck's -
+	/// pass XDG_DATA_HOME as it is and drop HOME, whose one trace is WINEHOMEDIR (wine_home_dir; env.c of wine-9.0,
+	/// 9.22 and 10.0, and `wine cmd /c set` under wine 9.0). So: the WINE_HOST_ names, else XDG_DATA_HOME, else
+	/// WINEHOMEDIR - XDG_DATA_HOME before a home either way, as astra_games_root() and the daemon order them. All four
+	/// come from the environment, never from the game's argv: a steam:// link cannot set them.
+	inline WineDirs wine_dirs(const std::wstring &host_home, const std::wstring &host_xdg_data_home,
+		const std::wstring &xdg_data_home, const std::wstring &winehomedir)
+	{
+		if (!host_home.empty() || !host_xdg_data_home.empty())
+			return {host_home, host_xdg_data_home};
+		return {wine_home_dir(winehomedir), xdg_data_home};
+	}
+
 	/// Astra's games root, `<root>/` with its trailing separator: the folder every game's profile lies in, from the same
 	/// pieces as steam_profile_dir below, no appid needed. "" when the piece its branch needs is missing.
 	inline std::wstring astra_games_root(bool is_wine, const std::wstring &home, const std::wstring &xdg_data_home,
@@ -154,11 +191,9 @@ namespace config_rules
 	/// Astra's launcher profile for this game, found with NO argv at all: `<astra games root>/<app_id>/`, with its
 	/// trailing separator. `app_id` is `steam_app_id()`'s result; "" (no SteamAppId) means no path. `is_wine` says
 	/// this process is Proton/Wine (steam_env.h: ntdll's `wine_get_version` export, or `STEAM_COMPAT_DATA_PATH`
-	/// set) - then the root is the LINUX one Astra's own daemon writes to: `home` and `xdg_data_home` are NOT
-	/// `$HOME`/`$XDG_DATA_HOME` (Wine clears those from the Windows env this process gets - confirmed live, `wine
-	/// cmd /c set` shows neither even when both are exported right before exec'ing wine) but `WINE_HOST_HOME` /
-	/// `WINE_HOST_XDG_DATA_HOME`, which ntdll re-exposes instead (present the same way its Unix twin would be:
-	/// `WINE_HOST_XDG_DATA_HOME` only when `$XDG_DATA_HOME` was set upstream). The root is
+	/// set) - then the root is the LINUX one Astra's own daemon writes to: `home` and `xdg_data_home` are the Unix
+	/// $HOME and $XDG_DATA_HOME as Wine passed them on (wine_dirs: the WINE_HOST_ names on Wine 11+, XDG_DATA_HOME
+	/// and WINEHOMEDIR on Wine 10 and older; `xdg_data_home` only when $XDG_DATA_HOME was set upstream). The root is
 	/// `xdg_data_home/astra/games`, or else `home/.local/share/astra/games`, opened through `Z:`. Native Windows:
 	/// `%APPDATA%\astra\astra\data\games` (ROAMING AppData - `directories`' `ProjectDirs::from("com","astra",
 	/// "astra")`; NEVER %LOCALAPPDATA%). "" when `app_id` is empty, or the one env piece the matching branch needs

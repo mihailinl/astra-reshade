@@ -5,6 +5,7 @@
 //   running_under_wine()   Proton/Wine, not native Windows
 //   app_id()               the Steam appid of this launch (SteamAppId, else SteamGameId)
 //   profile_dir()          Astra's profile for this game, <astra games root>/<appid>/ (config_rules::steam_profile_dir)
+//   wine_dirs()            under Wine, the Unix $HOME / $XDG_DATA_HOME by any Wine's names (config_rules::wine_dirs)
 //   local_drive_path()     an -AstraConfig path on a local drive: never a share, nor a mapped network drive
 //   games_root()           Astra's games root, <astra games root>/ (config_rules::astra_games_root)
 //   astra_config_path()    the -AstraConfig to take: local, a file in one profile once made full ("" refused)
@@ -58,11 +59,20 @@ namespace steam_env
 		return config_rules::local_path(p) && GetDriveTypeW(p.substr(0, 3).c_str()) != DRIVE_REMOTE;
 	}
 
+	/// What Wine passed on of the Unix $HOME and $XDG_DATA_HOME (config_rules::wine_dirs): their WINE_HOST_ names on
+	/// Wine 11+, XDG_DATA_HOME and WINEHOMEDIR on Wine 10 and older (Proton 9 and 10). Asked only under Wine.
+	inline config_rules::WineDirs wine_dirs()
+	{
+		return config_rules::wine_dirs(env_value(L"WINE_HOST_HOME"), env_value(L"WINE_HOST_XDG_DATA_HOME"),
+			env_value(L"XDG_DATA_HOME"), env_value(L"WINEHOMEDIR"));
+	}
+
 	/// Astra's games root for this process (config_rules::astra_games_root, the same pieces as profile_dir below).
 	inline std::wstring games_root()
 	{
-		return config_rules::astra_games_root(running_under_wine(), env_value(L"WINE_HOST_HOME"),
-			env_value(L"WINE_HOST_XDG_DATA_HOME"), env_value(L"APPDATA"));
+		const bool wine = running_under_wine();
+		const config_rules::WineDirs w = wine ? wine_dirs() : config_rules::WineDirs{};
+		return config_rules::astra_games_root(wine, w.home, w.xdg_data_home, env_value(L"APPDATA"));
 	}
 
 	/// The -AstraConfig to take: its full path, or "" refused. Taken only on a local drive (local_drive_path, checked
@@ -91,16 +101,14 @@ namespace steam_env
 		return path.empty() ? std::wstring() : config_rules::profile_dir_of(path, games_root());
 	}
 
-	/// <astra games root>/<appid>/ with its trailing separator, "" when this launch has no appid. Wine does NOT
-	/// import HOME/XDG_DATA_HOME into the Windows env it gives this process (confirmed empirically, `wine cmd /c set`
-	/// under proton-cachyos-slr: neither appears, even set explicitly right before exec'ing wine) - it deliberately
-	/// clears a list of Unix-looking names so Windows programs never see a Unix-style value under a familiar name.
-	/// What it DOES do (built into ntdll, so present on any Wine carrying this ntdll - confirmed the same way) is
-	/// re-expose the ones it had under WINE_HOST_<NAME>: WINE_HOST_HOME, WINE_HOST_XDG_DATA_HOME (present only when
-	/// XDG_DATA_HOME was set upstream, same as the Unix side).
+	/// <astra games root>/<appid>/ with its trailing separator, "" when this launch has no appid. Under Wine the root
+	/// comes from the Unix $HOME/$XDG_DATA_HOME, which no Wine gives this process under those names (wine_dirs): Wine
+	/// 11+ renames them WINE_HOST_HOME / WINE_HOST_XDG_DATA_HOME (seen live under proton-cachyos-slr and WineHQ's
+	/// wine 11.0); Wine 10 and older keep XDG_DATA_HOME and drop HOME, leaving WINEHOMEDIR (Ubuntu's wine 9.0).
 	inline std::wstring profile_dir()
 	{
-		return config_rules::steam_profile_dir(running_under_wine(), app_id(), env_value(L"WINE_HOST_HOME"),
-			env_value(L"WINE_HOST_XDG_DATA_HOME"), env_value(L"APPDATA"));
+		const bool wine = running_under_wine();
+		const config_rules::WineDirs w = wine ? wine_dirs() : config_rules::WineDirs{};
+		return config_rules::steam_profile_dir(wine, app_id(), w.home, w.xdg_data_home, env_value(L"APPDATA"));
 	}
 }
