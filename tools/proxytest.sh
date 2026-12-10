@@ -16,6 +16,10 @@
 #   ue4ss-outside   --ue4ss-path alone, naming a UE4SS outside the game's folder: nothing loaded
 #   dir-dotdot  Astra's argv as <profile>/x/y/.. (a file in the profile once full, its string's folder deeper): refused
 #               (both from the stage B security review; tools/proxytest.ps1 runs them on Windows, with the shares)
+#   home-*      no XDG_DATA_HOME: the games root under $HOME/.local/share, found by this Wine's own name for it -
+#               WINE_HOST_HOME on Wine 11+, WINEHOMEDIR on Wine 10 and older (Proton 9 and 10); XDG_DATA_HOME, when
+#               set, wins. Every other case sets XDG_DATA_HOME: WINE_HOST_XDG_DATA_HOME on Wine 11+, itself on Wine 10.
+#               Run the script under both a Wine 11+ and a Wine 10 to cover all four names (steam_env::wine_dirs)
 #   chain-*     CHAIN MODE: the player's own UE4SS beside the exe, Astra's start - theirs loaded (with our AstraUE-only
 #               folder first in UE4SS_MODS_PATHS, a value they had kept after it) when it can carry AstraUE, else ours;
 #               fakes: a 2025-11-24+ RE-UE4SS (-DFAKE_CHAIN, no version resource, as every real one), the same with a
@@ -60,8 +64,12 @@ LINK=(/link /libpath:"$X/crt/lib/x86_64" /libpath:"$X/sdk/lib/um/x86_64" /libpat
 	"${CL_MD[@]}" /LD /DFAKE_CHAIN /DFAKE_CRT_GETENV "$HERE/tests/proxy/fake_module.cpp" /Fe"chain_crt.dll" "${LINK[@]}" >/dev/null &&
 	rm -f ./*.obj ./*.lib ./*.exp ./*.res)
 
-# never a dialog on the desktop: no display at all; no menu entries written (winemenubuilder off)
-export WINEPREFIX="$OUT/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d;dwmapi=n,b"
+# never a dialog on the desktop: no display at all; no menu entries written (winemenubuilder off). A ReShade's names
+# native first, as a ReShade beside the exe needs to load at all under Wine (Proton's own overrides already make dxgi,
+# d3d9/10/11 and d3d12 native for DXVK / vkd3d-proton): in a fresh prefix they are builtin, and version.dll then reads
+# WINE's own dxgi.dll resource for <game>\dxgi.dll, so "foreign" would see no ReShade where none could load
+export WINEPREFIX="$OUT/prefix" WINEDEBUG=-all \
+	WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d;dwmapi=n,b;dxgi,d3d9,d3d10,d3d11,d3d12,opengl32,ddraw,dinput,dinput8=n,b"
 unset DISPLAY WAYLAND_DISPLAY
 [ -d "$WINEPREFIX" ] || wineboot -i >/dev/null 2>&1
 
@@ -83,14 +91,16 @@ setup() {
 }
 now_ms() { date +%s%3N; }
 arm() { printf '{"schema":1,"appid":%s,"started_unix_ms":%s}' "$1" "$2" > "$PROFILE/play-arm.json"; }
-# run <name> [env...] -- [args...]: the exe's stdout in $T/out.txt, its exit code in $rc
+# run <name> [env...] -- [args...]: the exe's stdout in $T/out.txt, its exit code in $rc. XDG_DATA_HOME is $XDG,
+# else $T/xdg; XDG=none leaves it unset
 run() {
-	local envs=() args=()
+	local envs=() args=() xdg=(XDG_DATA_HOME="${XDG:-$T/xdg}")
+	[ "${XDG:-}" = none ] && xdg=(-u XDG_DATA_HOME)
 	while [ $# -gt 0 ] && [ "$1" != "--" ]; do envs+=("$1"); shift; done
 	[ "$1" = "--" ] && shift
 	args=("$@")
 	rc=0
-	(cd "$GAME" && env XDG_DATA_HOME="${XDG:-$T/xdg}" "${envs[@]}" timeout 60 wine "$GAME/${HOST:-host.exe}" "${args[@]}") > "$T/out.txt" 2>/dev/null || rc=$?
+	(cd "$GAME" && env "${xdg[@]}" "${envs[@]}" timeout 60 wine "$GAME/${HOST:-host.exe}" "${args[@]}") > "$T/out.txt" 2>/dev/null || rc=$?
 	tr -d '\r' < "$T/out.txt" > "$T/out.clean" && mv "$T/out.clean" "$T/out.txt"
 }
 has() { grep -qxF "$1" "$T/out.txt"; }
@@ -359,6 +369,28 @@ expect chain-cyr-noshort "ACP 1251, an entry of theirs with no 8.3 name (it does
 expect ours-undecodable "ours, ACP 1251, an inherited UE4SS_MODS_PATHS with an entry UE4SS cannot decode: dropped in both copies, the rest kept" \
 	eval 'acp_is 1251 && has ue4ss=1 && in_cyr_profile && status_is_ours && crt_saw "C:\\theirs\\Mods" && case "$(seen ue4ss)" in *"|mods=C:\\theirs\\Mods|"*"|crt_utf8=ok|"*) true;; *) false;; esac && LC_ALL=C grep -aq "could not decode" "$PROFILE/astra-loader.log"'; }
 PROFILE=${SAVED[0]}; WPROFILE=${SAVED[1]}; ARGV=("${SAVED_ARGV[@]}"); unset XDG
+
+# NO XDG_DATA_HOME: the games root is $HOME/.local/share/astra/games, from this Wine's own name for $HOME -
+# WINE_HOST_HOME on Wine 11+, WINEHOMEDIR (`\??\Z:<home>`, HOME itself dropped) on Wine 10 and older, Proton 9 and 10
+# (steam_env::wine_dirs). With only the WINE_HOST_ names read, Wine 10 found no root: every Astra start ran vanilla
+# which names this Wine gives them, asked of the Wine itself (a Proton may carry Wine 11's renaming on an older base)
+case "$(cd "$OUT" && env XDG_DATA_HOME="$T/xdg" timeout 60 wine cmd /c set 2>/dev/null | tr -d '\r')" in
+*WINE_HOST_HOME=*) HOME_NAME=WINE_HOST_HOME XDG_NAME=WINE_HOST_XDG_DATA_HOME ;;
+*) HOME_NAME=WINEHOMEDIR XDG_NAME=XDG_DATA_HOME ;;
+esac
+echo "proxytest: $(wine --version 2>/dev/null): the cases above found the root by $XDG_NAME, home-* by $HOME_NAME"
+HOMEDIR="$T/home"; PROFILE="$HOMEDIR/.local/share/astra/games/$APPID"; WPROFILE="Z:$PROFILE"
+ARGV=(-AstraConfig "$WPROFILE/astra-reshade.ini" --ue4ss-path "$WPROFILE/ue4ss/UE4SS.dll")
+setup; XDG=none run SteamAppId=$APPID HOME="$HOMEDIR" -- "${ARGV[@]}"
+expect home-argv "no XDG_DATA_HOME, Astra's argv into the profile under HOME ($HOME_NAME): both loaded" loaded home-argv argv
+setup; arm $APPID "$(now_ms)"; XDG=none run SteamAppId=$APPID HOME="$HOMEDIR" --
+expect home-arm "no XDG_DATA_HOME, no argv, a fresh play-arm.json in the profile under HOME ($HOME_NAME): both loaded" \
+	loaded home-arm play-arm
+# XDG_DATA_HOME set (elsewhere): the root is there, as the daemon's is - the profile under HOME is outside it
+setup; run SteamAppId=$APPID HOME="$HOMEDIR" -- "${ARGV[@]}"
+expect home-xdg-first "XDG_DATA_HOME set elsewhere, Astra's argv into the profile under HOME: refused, nothing loaded" \
+	eval 'vanilla home-xdg-first && [ ! -e "$PROFILE/astra-loader.log" ] && no_status'
+PROFILE=${SAVED[0]}; WPROFILE=${SAVED[1]}; ARGV=("${SAVED_ARGV[@]}")
 
 # a long value the game already had stays whole (ours is put back, or added to, never cut)
 LONG="C:\\$(head -c 1500 /dev/zero | tr '\0' a)"
