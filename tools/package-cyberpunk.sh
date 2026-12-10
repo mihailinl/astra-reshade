@@ -7,6 +7,8 @@
 #              (loader/loader_rules.h::kOurReShadeFile), our add-on beside it, astra-reshade/Shaders/ (her effect, the
 #              foundation's empty game hooks, ReShade.fxh) - what our RED4ext plugin loads on Astra's own start
 #   astra/     Astra Link: the context's and the events' schemas, her skill for the game
+#   packs/     into the companion's inbox: her pack for the game (runners/redengine/cyberpunk/animpack/), a content bundle
+#              by tools/astrapack.py
 #   LICENSES/
 # Inputs, each checked: PLUGIN (default build/redengine/AstraRED4.dll, runners/redengine/cyberpunk/build-win.ps1);
 # RED4EXT_ZIP (default build/cache/red4ext-<version>.zip, fetched from WopsS/RED4ext's release when absent), against
@@ -51,6 +53,9 @@ cp -r "$CP/astra" "$OUT/astra"
 reshade_licenses "$OUT/LICENSES"
 
 gi_overrides "$CP/astra-gi.toml" "$HERE/build/astra-gi-cyberpunk.toml"
+# her pack for the companion's inbox, claimed for the release's own integration id (a test release's GI_ID too)
+"$PYTHON" -I "$HERE/tools/astrapack.py" "$CP/animpack" "$OUT/packs/glitch.astrapack" \
+	--integration "$(sed -n 's/^id = "\(.*\)"/\1/p' "$MANIFEST" | head -1)"
 staged_check "$CP/astra-gi.toml" "$MANIFEST" "$OUT"
 
 rm -f "$ZIP"

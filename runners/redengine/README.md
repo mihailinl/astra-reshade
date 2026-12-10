@@ -86,6 +86,14 @@ beside the exe and `red4ext/RED4ext.dll`, out of RED4ext's own release zip (pinn
 RED4ext stays at uninstall while other plugins load through it. The plugin's folder is claimed: a hand-installed
 `red4ext\plugins\AstraRED4\` is refused `game-folder-taken` until it is removed.
 
+Her pack for the game (`cyberpunk/animpack/`: her glitches, her car seat, her moves by V) goes to the companion through
+`${astra_pack_inbox}`: `tools/astrapack.py` packs it as a CONTENT BUNDLE, the only `.astrapack` the launcher and the
+catalogue take (the pack's files, then `astrachar.json` last with every file's digest: the shape the companion's own
+export writes), declared as the release's `[[integration.content]]` (MIT AND CC0-1.0: our rows, Quaternius' clips). It
+carries `animpack.toml` and the files its rows name, and claims the pack for the release's own integration id (a test
+release's `GI_ID` too: the companion holds an inbox archive to the integration whose folder it is in). The companion
+imports it and deletes the file; a higher `version` replaces it in place, and an uninstall's tombstone trashes it.
+
 ## Through Astra's launcher (The Witcher 3, in progress)
 
 `witcher3/astra-gi.toml`, packed by `tools/package-witcher3.sh`. The owner's choice (2026-12-09), as Cyberpunk's: the
@@ -128,8 +136,8 @@ from its zip: a test release's game files stay the hand install below.
 
 - **Cyberpunk 2077**: RED4ext, then `AstraRED4.dll` into `red4ext\plugins\AstraRED4\`; ReShade + `astra.addon64` +
   `astra-reshade\` into `bin\x64\`. Her glitches (a game pack: she vanishes, arrives and changes in a glitch, and
-  glitches now and then): zip `cyberpunk\animpack\`'s contents (`animpack.toml` at the archive's root, `clips\`) into
-  `astra.cyberpunk2077-glitch.astrapack` and drop it into `<Astra user root>\inbox\packs\astra.cyberpunk2077\`; the
+  glitches now and then): `py -I tools/astrapack.py runners/redengine/cyberpunk/animpack glitch.astrapack
+  --integration astra.cyberpunk2077`, and drop the file into `<Astra user root>\inbox\packs\astra.cyberpunk2077\`; the
   engine installs it at its next start, or at once while it runs. An edited pack needs a higher `version`.
 - **The Witcher 3**: ReShade (as `dxgi.dll`) + `astra.addon64` + `astra-reshade\` + `AstraW3.addon64` into
   `bin\x64_dx12\`; `mod\modAstra` into `<game>\mods\`. The script compiles at the game's start ("Mods enabled." in
@@ -173,10 +181,15 @@ stack and buffer.
   ran with RED4ext and our plugin idle (no ReShade, the core never ran, nothing written); Astra's start loaded ReShade
   and the add-on from the profile before the game created its D3D12 device and swap chain, the effect compiled there and
   the core registered as the provider, and after CONTINUE she sat beside V in V's car, her engine publishing to the game.
-- Cyberpunk 2077, her glitches through the launcher (`[[files]]` into `${astra_pack_inbox}`): owed. The launcher and
-  the catalogue take an `.astrapack` only as a content bundle (`astrachar.json` its last entry, listing every file
-  with its digest), which the companion's own export writes (astra-companion `config/animpack/ops/archive.rs::export`);
-  the pack is still dropped into the inbox by hand.
+- Cyberpunk 2077, her pack through the launcher (`[[files]]` into `${astra_pack_inbox}`, 2026-12-10): `gi-probe check`
+  of launcher 0.9.1 passes the release with it (first-party, and a `GI_ID` test release as community) and judges the
+  pack as content (a pack with one file's digest changed is refused `bundle-file-digest`); the engine took the release's
+  file from its inbox (`INSTALLED 'astra.cyberpunk2077/glitch' 0.7.0`, the file gone, the install marker written), the
+  test release's in its own id's inbox, and refused that one in `astra.cyberpunk2077`'s (`not astra.cyberpunk2077's
+  pack`, set aside in `.refused/`). The launcher's CLI put it into a fake companion root's inbox at install (with its
+  hold) and, at uninstall, removed it unread and wrote `glitch.remove`; without a companion root the plan is
+  `pack-inbox-unavailable` (Astra always names it: the daemon's `plan_as`). Not yet seen: an install by Astra itself
+  (it needs Astra 0.2.10's launcher and a first-party release).
 - `loader/start_win.h` holds copies of `loader/dwmapi_proxy.cpp`'s helpers (file reads and writes, the log, the
   version resource, the environment) and of its arm and ReShade steps: the proxy moves onto it at its next change
   that is built and run under Wine (`tools/proxytest.sh`): it cannot be built or run on a Windows desk.

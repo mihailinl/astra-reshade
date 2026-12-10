@@ -64,6 +64,16 @@ data = "astra/events/player_revived.json"
 name = "goal_reached"
 data = "astra/events/goal_reached.json"
 
+# Her glitches, her car seat and her moves by V (animpack/, packed by tools/astrapack.py as a content bundle): the
+# companion's own pack for this game, handed to it through ${astra_pack_inbox} below. Its clips are made from
+# Quaternius' Universal Animation Library (CC0, animpack/clips/*.LICENSE.txt); its rows are ours (MIT).
+[[integration.content]]
+path = "packs/glitch.astrapack"
+kind = "animations"
+title = "Cyberpunk 2077: glitches"
+credit = "KNICE, mihailinl; clips from Quaternius' Universal Animation Library"
+licence = "MIT AND CC0-1.0"
+
 [target]
 steam_appid = 1091500
 exe = "bin/x64/Cyberpunk2077.exe" # relative to the game folder; ${game} is the folder holding it
@@ -98,6 +108,15 @@ sha256 = "@sha256:game/red4ext/plugins/AstraRED4/AstraRED4.dll@"
 [[files]]
 from = "reshade/**"
 to = "${profile}/reshade/"
+
+# ---- the companion ----
+
+# her pack for this game ([[integration.content]] above) into the companion's inbox for this integration: the companion
+# imports it and deletes the file; a higher `version` in its animpack.toml replaces the pack in place, and an uninstall
+# writes the tombstone that trashes it
+[[files]]
+from = "packs/glitch.astrapack"
+to = "${astra_pack_inbox}/"
 
 [launch]
 # Astra's start, as our plugin reads it (loader/start_win.h): -AstraConfig, the ini below - its PATH only, never the

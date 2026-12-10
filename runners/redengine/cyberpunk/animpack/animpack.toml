@@ -28,8 +28,8 @@
 # world, poses in the photo mode (`clips/ual2.glb`, CC0, `clips/ual2.LICENSE.txt`), and V down: she
 # glitches hard and crouches by him.
 #
-# Install: zip this folder's CONTENTS (animpack.toml at the archive's root) into
-# `astra.cyberpunk2077-glitch.astrapack` and drop it into
+# Install: the release carries it (`tools/astrapack.py` packs this folder as a content bundle, Astra's launcher puts
+# it into the companion's inbox, `${astra_pack_inbox}`); by hand, the same file dropped into
 # `<Astra user root>/inbox/packs/astra.cyberpunk2077/` (README, "Install by hand").
 
 [animpack]
