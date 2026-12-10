@@ -389,22 +389,13 @@ namespace
 		const wchar_t sep = profile.back();
 		const std::wstring sep_s(1, sep);
 
-		// ReShade, from the profile, under a name of its own
-		const std::wstring reshade_dir = profile + L"reshade";
-		const std::wstring reshade_dll = reshade_dir + sep_s + loader_rules::kOurReShadeFile;
-		std::wstring old_base, old_check;
-		bool had_base = false, had_check = false;
-		set_env(L"RESHADE_BASE_PATH_OVERRIDE", reshade_dir, old_base, had_base);
-		set_env(L"RESHADE_DISABLE_LOADING_CHECK", L"1", old_check, had_check);
-		const HMODULE reshade = LoadLibraryW(reshade_dll.c_str());
-		const DWORD reshade_error = reshade == nullptr ? GetLastError() : 0;
-		// ReShade read both in its DllMain: put them back, so no child process and no later ReShade sees ours
-		restore_env(L"RESHADE_BASE_PATH_OVERRIDE", old_base, had_base);
-		restore_env(L"RESHADE_DISABLE_LOADING_CHECK", old_check, had_check);
+		// ReShade, from the profile, under a name of its own (start_win.h: as every loader loads it)
+		DWORD reshade_error = 0;
+		const HMODULE reshade = load_our_reshade(profile, reshade_error);
 		if (reshade == nullptr)
 		{
 			st.error = error_text("ReShade did not load", reshade_error);
-			log.line("armed by " + st.armed_by + ": " + st.error + " from " + loader_rules::utf8(reshade_dll) +
+			log.line("armed by " + st.armed_by + ": " + st.error + " from " + loader_rules::utf8(our_reshade_dll(profile)) +
 				"; UE4SS not loaded either, the game runs without mods");
 			finish("load-failed");
 			return;
@@ -475,7 +466,7 @@ namespace
 					st.ue4ss = true;
 					st.ue4ss_source = "theirs";
 					st.their_ue4ss_chain = loader_rules::chain_name(chain);
-					log.line("armed by " + st.armed_by + ": ReShade " + loader_rules::utf8(reshade_dll) + " and the player's own UE4SS " +
+					log.line("armed by " + st.armed_by + ": ReShade " + loader_rules::utf8(our_reshade_dll(profile)) + " and the player's own UE4SS " +
 						loader_rules::utf8(their_dll) + (st.their_ue4ss_version.empty() ? "" : " " + st.their_ue4ss_version) +
 						" loaded, their mods and AstraUE (UE4SS_MODS_PATHS " + loader_rules::utf8(paths) + ")");
 					finish("loaded");
@@ -528,7 +519,7 @@ namespace
 		}
 		st.ue4ss = true;
 		st.ue4ss_source = "ours";
-		log.line("armed by " + st.armed_by + ": ReShade " + loader_rules::utf8(reshade_dll) + " and UE4SS " + loader_rules::utf8(ue4ss_dll) +
+		log.line("armed by " + st.armed_by + ": ReShade " + loader_rules::utf8(our_reshade_dll(profile)) + " and UE4SS " + loader_rules::utf8(ue4ss_dll) +
 			" loaded" + chain_note);
 		finish("loaded");
 	}

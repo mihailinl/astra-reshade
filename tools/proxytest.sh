@@ -14,6 +14,7 @@
 #   noprofile   no SteamAppId and no argv: nothing loaded, nothing written
 #   outside     Astra's argv with a profile outside Astra's games root (a Workshop item's): refused, nothing loaded
 #   ue4ss-outside   --ue4ss-path alone, naming a UE4SS outside the game's folder: nothing loaded
+#   dir-dotdot  Astra's argv as <profile>/x/y/.. (a file in the profile once full, its string's folder deeper): refused
 #               (both from the stage B security review; tools/proxytest.ps1 runs them on Windows, with the shares)
 #   chain-*     CHAIN MODE: the player's own UE4SS beside the exe, Astra's start - theirs loaded (with our AstraUE-only
 #               folder first in UE4SS_MODS_PATHS, a value they had kept after it) when it can carry AstraUE, else ours;
@@ -201,6 +202,12 @@ setup; mkdir -p "$T/elsewhere/ue4ss" "$T/elsewhere/reshade"; cp "$OUT/bin/UE4SS.
 run SteamAppId=$APPID -- -AstraConfig "Z:$T/elsewhere/astra-reshade.ini" --ue4ss-path "Z:$T/elsewhere/ue4ss/UE4SS.dll"
 expect outside "Astra's argv with a profile outside the games root: nothing loaded, nothing written there, refused in the log" \
 	eval 'vanilla outside && [ ! -e "$T/elsewhere/astra-loader.log" ] && no_status && logged "an -AstraConfig outside Astra"'
+# the profile is the games root and the one folder checked, never the string's folder: <profile>/x/y/.. is a file in
+# the profile once full, but its string's folder is <profile>/x/y/ (a ReShade of its own here); refused before
+setup; mkdir -p "$PROFILE/x/y/reshade"; cp "$OUT/bin/fake_reshade.dll" "$PROFILE/x/y/reshade/$RS_NAME"
+run SteamAppId=$APPID -- -AstraConfig "$WPROFILE/x/y/.." --ue4ss-path "$WPROFILE/ue4ss/UE4SS.dll"
+expect dir-dotdot "-AstraConfig ending in .. (its string's folder deeper): nothing loaded, refused in the log" \
+	eval 'vanilla dir-dotdot && [ ! -e "$PROFILE/x/y/astra-loader.log" ] && logged "an -AstraConfig outside Astra"'
 
 # the player's OWN UE4SS beside the exe: their proxy's lookup on a plain start, ours on Astra's
 their_path() { grep -q "^ue4ss_path=.*\\\\Win64\\\\$1\$" "$T/out.txt"; }

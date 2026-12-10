@@ -18,6 +18,8 @@
 #   root-file         -AstraConfig of a file in the games root itself: refused (only <root>\<profile>\<file>)
 #   ue4ss-dotdot      --ue4ss-path relative to the game's folder that climbs out of it: nothing loaded
 #   ue4ss-not-ue4ss   --ue4ss-path naming another DLL in the game's folder: nothing loaded
+#   dir-dotdot / dot-end   -AstraConfig ending in `..` (its string's folder a deeper profile) or `\.`: refused
+#   slashes           -AstraConfig in forward slashes: loaded, the profile spelled as the games root (never the string)
 # The chain cases with version resources, the /MD CRT cases and the non-ASCII code pages stay proxytest.sh's.
 #   .\tools\proxytest.ps1 [-Proxy <dwmapi.dll>] [-ReShade <ReShade64.dll>]
 param(
@@ -271,6 +273,21 @@ Start-Host @{ SteamAppId = $appid } "--ue4ss-path `"$GAME\mine\other.dll`""
 Expect ue4ss-not-ue4ss "--ue4ss-path naming another DLL in the game's folder: nothing loaded" {
 	$r['done'] -and $r['reshade'] -eq '0' -and -not (Get-Log).Contains('other.dll') -and (Test-Logged 'or not a UE4SS.dll, not taken')
 }
+
+# the profile is the games root and the one folder checked, never the folder of the string given (#3's review, S3):
+# <profile>\x\y\.. is <profile>\x once full, a file in the profile, but its string's folder is <profile>\x\y\, with a
+# ReShade of its own here; a string that ends in `..` or `.` is refused before it is made full
+Reset-Case; $deep = Join-Path $PROFILE 'x\y'; New-Profile $deep
+Start-Host @{ SteamAppId = $appid } "-AstraConfig `"$PROFILE\x\y\..`" --ue4ss-path `"$PROFILE\ue4ss\UE4SS.dll`""
+Expect dir-dotdot "-AstraConfig ending in .. (its string's folder a profile of its own, deeper): nothing loaded, refused" {
+	(Test-Vanilla) -and -not (Test-Path (Join-Path $deep 'astra-loader.log')) -and (Test-Logged "an -AstraConfig outside Astra's games folder, refused")
+}
+Reset-Case; Start-Host @{ SteamAppId = $appid } "-AstraConfig `"$PROFILE\astra-reshade.ini\.`""
+Expect dot-end "-AstraConfig ending in \.: nothing loaded, refused" {
+	(Test-Vanilla) -and (Test-Logged "an -AstraConfig outside Astra's games folder, refused")
+}
+Reset-Case; Start-Host @{ SteamAppId = $appid } "-AstraConfig `"$($PROFILE.Replace('\', '/'))/astra-reshade.ini`" --ue4ss-path `"$PROFILE\ue4ss\UE4SS.dll`""
+Expect slashes "-AstraConfig in forward slashes: loaded, and the profile ReShade sees spelled as the games root" { Test-Loaded argv }
 
 if ($failed) { "proxytest: $failed FAILED ($Proxy)"; exit 1 }
 "proxytest: all cases passed ($Proxy)"

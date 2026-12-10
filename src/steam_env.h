@@ -7,7 +7,8 @@
 //   profile_dir()          Astra's profile for this game, <astra games root>/<appid>/ (config_rules::steam_profile_dir)
 //   local_drive_path()     an -AstraConfig path on a local drive: never a share, nor a mapped network drive
 //   games_root()           Astra's games root, <astra games root>/ (config_rules::astra_games_root)
-//   astra_config_path()    the -AstraConfig to take: local, and below the games root once made full ("" refused)
+//   astra_config_path()    the -AstraConfig to take: local, a file in one profile once made full ("" refused)
+//   astra_config_profile() ...and its profile, spelled as profile_dir() spells it
 // Kernel32 only: the loader calls these from its DllMain, under the loader lock.
 #include "config_rules.h"
 #include <windows.h>
@@ -64,21 +65,30 @@ namespace steam_env
 			env_value(L"WINE_HOST_XDG_DATA_HOME"), env_value(L"APPDATA"));
 	}
 
-	/// The -AstraConfig to take: `arg` itself, or "" refused. Taken only on a local drive (local_drive_path, checked
-	/// before any look-up; GetFullPathNameW only works on the string) and when its full path - `..` resolved, as
-	/// Windows resolves it again when the file is opened - names a file in one of Astra's profiles, exactly
+	/// The -AstraConfig to take: its full path, or "" refused. Taken only on a local drive (local_drive_path, checked
+	/// before any look-up; GetFullPathNameW only works on the string), when its last part names a file
+	/// (config_rules::names_a_file: not `.`, `..`, nor empty) and when its full path - `..` resolved, as Windows
+	/// resolves it again when the file is opened - names a file in one of Astra's profiles, exactly
 	/// <games root>/<profile>/<file> (config_rules::profile_file): the one place Astra's launcher writes it (the stage
-	/// B security review, S2/S3). It stays as given, so an
-	/// accepted start sees the very path it saw before the check existed.
+	/// B security review, S2/S3). What is checked is what is used: the full path, never the string given; its profile
+	/// is astra_config_profile().
 	inline std::wstring astra_config_path(const std::wstring &arg)
 	{
-		if (!local_drive_path(arg))
+		if (!local_drive_path(arg) || !config_rules::names_a_file(arg))
 			return std::wstring();
 		wchar_t full[1024];
 		const DWORD n = GetFullPathNameW(arg.c_str(), 1024, full, nullptr);
 		if (n == 0 || n >= 1024)
 			return std::wstring();
-		return config_rules::profile_file(std::wstring(full, n), games_root()) ? arg : std::wstring();
+		const std::wstring path(full, n);
+		return config_rules::profile_file(path, games_root()) ? path : std::wstring();
+	}
+
+	/// The profile of an -AstraConfig astra_config_path() took: <games root>/<its folder>/, spelled as profile_dir()
+	/// spells it (config_rules::profile_dir_of); "" for "".
+	inline std::wstring astra_config_profile(const std::wstring &path)
+	{
+		return path.empty() ? std::wstring() : config_rules::profile_dir_of(path, games_root());
 	}
 
 	/// <astra games root>/<appid>/ with its trailing separator, "" when this launch has no appid. Wine does NOT

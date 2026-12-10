@@ -202,10 +202,16 @@ stack and buffer.
   Unreal proxy takes `--ue4ss-path` only as a `UE4SS.dll` inside the game's folder: a
   `steam://run/<appid>//-AstraConfig \\host\...` link loaded a DLL from that share (and handed the share the
   player's Windows login), one naming a Workshop item's folder loaded that folder's `reshade\`. The proxy now takes
-  the helpers, `launch()` and `judge_start()` from `loader/start_win.h` (its own copy had lacked the check). Checked on
-  Windows: `tools/proxytest.ps1` (the proxy built with this PC's LLVM; main's proxy fails the share and outside
-  cases) and `tools/w3loadertest.ps1` (`share`, `outside`, `dotdot`). Not yet run: `tools/proxytest.sh` under Wine with the moved
-  Cyrillic profile, and any loader with Astra itself launching the game (the live profile must now be Astra's own).
+  the helpers, `launch()`, `judge_start()` and `load_our_reshade()` from `loader/start_win.h` (its own copy had lacked
+  the check). After #3's review: what is checked is what is used - the full path - and the profile is the games root
+  and that one folder (`config_rules::profile_dir_of`), never the folder of the string given (`<profile>\x\y\..` had
+  made `<profile>\x\y\` the profile); a string ending in `.` or `..` is refused. A profile's `[reshade]` sets only
+  `DEPTH` keys to plain values (`config_rules::kReShadeSections`): never a `GENERAL`/`ADDON`/`SCREENSHOT` key, which
+  names a folder ReShade loads from or writes into. Checked on Windows: `tools/proxytest.ps1` (the proxy built with
+  this PC's LLVM; main's proxy before #3 fails the share and outside cases, the one after it `dir-dotdot`, `dot-end`
+  and `slashes`) and `tools/w3loadertest.ps1` (`share`, `outside`, `dotdot`). Not yet run: `tools/proxytest.sh` under
+  Wine with the moved Cyrillic profile and `dir-dotdot`, and any loader with Astra itself launching the game (the live
+  profile must now be Astra's own).
 - The WebSocket client (the submodule's `ds/src/ws.cpp`) caps a whole message, not just a frame (Link: 64 KiB),
   drops a half message with its connection, and refuses a peer that does not answer the offered subprotocol
   (`tests/ws_tests.cpp`, built with cl: the old client fails the three new cases).
