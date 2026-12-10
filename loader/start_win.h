@@ -1,9 +1,12 @@
 #pragma once
 // Astra's own start, as a loader inside the game's process judges it, and our ReShade loaded from the profile - the
-// Windows half shared by an in-process loader that is not the game folder's dwmapi.dll: the Cyberpunk RED4ext plugin
-// (runners/redengine/cyberpunk/src/plugin.cpp) and The Witcher 3's dsound.dll (runners/redengine/witcher3/src/
-// loader.cpp), whose game folders hold that loader only, while ReShade and the add-on stay in Astra's profile (the
-// owner's choice for Cyberpunk, 2026-12-09, and for The Witcher 3 the same morning).
+// Windows half of every in-process loader: the Cyberpunk RED4ext plugin (runners/redengine/cyberpunk/src/plugin.cpp)
+// and The Witcher 3's dsound.dll (runners/redengine/witcher3/src/loader.cpp), whose game folders hold that loader only,
+// while ReShade and the add-on stay in Astra's profile (the owner's choice for Cyberpunk, 2026-12-09, and for The
+// Witcher 3 the same morning); and the Unreal games' dwmapi.dll (loader/dwmapi_proxy.cpp), which takes the helpers,
+// launch() and judge_start() from here and keeps its own UE4SS and chain-mode steps.
+//   launch()            this start: the exe, the -AstraConfig taken (steam_env::astra_config_path: only below Astra's
+//                       games root on a local drive) and the profile it names, else the SteamAppId one
 //   astra_runs(who)     the whole decision, start_rules::decide over the three below, logged and written to the
 //                       status file as the Unreal loader writes it
 //   judge_start()       -AstraConfig on the command line, or a fresh ${profile}/play-arm.json for this appid, which
@@ -14,9 +17,9 @@
 //   load_our_reshade()  ${profile}/reshade/d3d_ReShade64.dll with its base path set to that folder (ReShade.ini,
 //                       ReShade.log and the add-on stay there) and its loading check off, both read in ReShade's
 //                       DllMain and put back right after
-// The small helpers below are COPIES of loader/dwmapi_proxy.cpp's (that DLL is built with clang and checked under
-// Wine by tools/proxytest.sh only, and its digest is pinned by the Unreal manifest): it moves onto this header at its
-// next built-and-tested change (runners/redengine/README.md, Open). Kernel32 only; no dialog, never ends the process.
+// One copy for all three, so a check one of them gains is never missing from another (the stage B security review
+// found the Unreal loader's own copy without the -AstraConfig check). Kernel32 only (the two proxies call these from
+// DllMain, under the loader lock); no dialog, never ends the process.
 #include "loader_rules.h"
 #include "start_rules.h"
 #include "../src/steam_env.h"
@@ -257,7 +260,7 @@ namespace start_win
 		std::wstring steam_profile; // <astra games root>/<SteamAppId>/ ("" with no appid)
 		std::wstring profile;       // -AstraConfig's folder when it exists, else steam_profile
 		std::wstring ini_arg;       // -AstraConfig's value ("" none, or refused)
-		bool ini_refused = false;   // an -AstraConfig not on a local drive: as if none was given
+		bool ini_refused = false;   // an -AstraConfig outside Astra's games root, or not local: as if none was given
 		Log log;                    // ${profile}/astra-loader.log
 	};
 
@@ -266,11 +269,11 @@ namespace start_win
 		Launch l;
 		l.exe = module_path(nullptr);
 		l.exe_dir = dir_of(l.exe);
-		// only a local drive's path, checked before any look-up: it picks the folder our ReShade is loaded from
+		// it picks the folder our ReShade is loaded from: only below Astra's games root, on a local drive, checked
+		// before any look-up (steam_env::astra_config_path)
 		const std::wstring arg = config_rules::option_value(GetCommandLineW(), L"-AstraConfig");
-		const bool local = steam_env::local_drive_path(arg);
-		l.ini_arg = local ? arg : std::wstring();
-		l.ini_refused = !arg.empty() && !local;
+		l.ini_arg = steam_env::astra_config_path(arg);
+		l.ini_refused = !arg.empty() && l.ini_arg.empty();
 		l.steam_profile = steam_env::profile_dir();
 		const std::wstring ini_dir = dir_of(l.ini_arg);
 		l.profile = !ini_dir.empty() && is_dir(ini_dir) ? ini_dir : l.steam_profile;
@@ -304,7 +307,7 @@ namespace start_win
 		const loader_rules::ArmVerdict v = loader_rules::judge_arm(arm_present, arm, steam_env::app_id(), now);
 		if (!by_argv && v != loader_rules::ArmVerdict::Armed)
 		{
-			s.why = std::string(l.ini_refused ? "an -AstraConfig not on a local drive, refused" : "no Astra argv") +
+			s.why = std::string(l.ini_refused ? "an -AstraConfig outside Astra's games folder, refused" : "no Astra argv") +
 				"; play-arm.json: " + loader_rules::verdict_name(v);
 			if (v == loader_rules::ArmVerdict::Stale || v == loader_rules::ArmVerdict::Future)
 				s.why += ", written " + std::to_string(int64_t(now - arm.started_unix_ms)) + " ms ago";

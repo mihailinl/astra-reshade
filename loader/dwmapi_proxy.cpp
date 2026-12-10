@@ -6,6 +6,10 @@
 //       deletes (a start armed by argv rewrites it as a restart-only arm, for the game's own restart without argv).
 //       Any other launch - a plain Steam Play - only forwards, and loads a UE4SS of the player's OWN beside the exe
 //       if there is one, found as upstream's proxy finds it: the game runs exactly as it does without Astra.
+//       Both flags come on a command line a steam:// link can write too, so `-AstraConfig` is taken only below
+//       Astra's games root on a local drive (steam_env::astra_config_path) and `--ue4ss-path` only as a UE4SS.dll
+//       inside this DLL's folder (below()): never a share, whose mere look-up hands the player's Windows login out,
+//       nor another folder with a DLL in it (the stage B security review, 2026-12-10).
 //   (b) it never shows a dialog and never ends the process (upstream: a MessageBox + ExitProcess(0) when
 //       UE4SS.dll is not found - "Failed to load UE4SS.dll" on every plain Steam launch after an Astra install).
 //       What went wrong goes to ${profile}/astra-loader.log, or nowhere when there is no profile.
@@ -24,8 +28,9 @@
 // Load order and place are upstream's: from DllMain, on DLL_PROCESS_ATTACH. No hooking, no code patching.
 // It imports kernel32 only (no user32: no dialog can be shown); version.dll is loaded from System32 only to read a
 // candidate file's version resource. The player's UE4SS.dll is read through (never written) for chain mode's two names.
-#include "loader_rules.h"
-#include "../src/steam_env.h"
+// The helpers (module_path, Log, read_version...), launch() and judge_start() are the REDengine loaders' own
+// (start_win.h): one copy, so a check one of them gains is never missing from another (the stage B security review).
+#include "start_win.h"
 #include <windows.h>
 #include <cstdint>
 #include <cstdio>
@@ -43,6 +48,8 @@ extern "C"
 
 namespace
 {
+	using namespace start_win;
+
 	HMODULE g_original = nullptr;
 
 	/// What a call answers when System32's dwmapi.dll (or one of its exports) is not there: the HRESULT every
@@ -50,13 +57,6 @@ namespace
 	HRESULT WINAPI dwm_unavailable()
 	{
 		return E_NOTIMPL;
-	}
-
-	std::wstring system_dir()
-	{
-		wchar_t path[MAX_PATH] = L"";
-		const UINT n = GetSystemDirectoryW(path, MAX_PATH);
-		return n == 0 || n >= MAX_PATH ? std::wstring(L"C:\\Windows\\System32") : std::wstring(path, n);
 	}
 
 	void load_original_dll()
@@ -74,193 +74,6 @@ namespace
 		for (uintptr_t &p : mProcs)
 			if (p == 0)
 				p = reinterpret_cast<uintptr_t>(&dwm_unavailable);
-	}
-
-	uint64_t now_unix_ms()
-	{
-		FILETIME ft;
-		GetSystemTimeAsFileTime(&ft);
-		const uint64_t t = (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime; // 100 ns since 1601
-		return t < 116444736000000000ull ? 0 : (t - 116444736000000000ull) / 10000;
-	}
-
-	std::wstring module_path(HMODULE m)
-	{
-		wchar_t buf[2048];
-		const DWORD n = GetModuleFileNameW(m, buf, 2048);
-		return n == 0 || n >= 2048 ? std::wstring() : std::wstring(buf, n);
-	}
-
-	/// The folder of `path`, with its trailing separator ("" when it has none).
-	std::wstring dir_of(const std::wstring &path)
-	{
-		const size_t slash = path.find_last_of(L"\\/");
-		return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash + 1);
-	}
-
-	std::wstring name_of(const std::wstring &path)
-	{
-		const size_t slash = path.find_last_of(L"\\/");
-		return slash == std::wstring::npos ? path : path.substr(slash + 1);
-	}
-
-	bool is_file(const std::wstring &path)
-	{
-		const DWORD a = GetFileAttributesW(path.c_str());
-		return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) == 0;
-	}
-
-	bool is_dir(const std::wstring &path)
-	{
-		const DWORD a = GetFileAttributesW(path.c_str());
-		return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
-	}
-
-	/// The whole file when it is at most `limit` bytes; false when it is absent, unreadable or bigger.
-	bool read_small_file(const std::wstring &path, size_t limit, std::string &out)
-	{
-		const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-			OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-		if (h == INVALID_HANDLE_VALUE)
-			return false;
-		LARGE_INTEGER size{};
-		bool ok = GetFileSizeEx(h, &size) && size.QuadPart >= 0 && uint64_t(size.QuadPart) <= limit;
-		if (ok)
-		{
-			out.resize(size_t(size.QuadPart));
-			DWORD got = 0;
-			ok = out.empty() || (ReadFile(h, &out[0], DWORD(out.size()), &got, nullptr) && got == out.size());
-		}
-		CloseHandle(h);
-		return ok;
-	}
-
-	/// Replaces `path` whole (a temporary file beside it, then a rename): a reader never sees half of it.
-	bool write_atomic(const std::wstring &path, const std::string &data)
-	{
-		const std::wstring tmp = path + L".tmp-" + std::to_wstring(GetCurrentProcessId());
-		const HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-		if (h == INVALID_HANDLE_VALUE)
-			return false;
-		DWORD put = 0;
-		const bool ok = WriteFile(h, data.data(), DWORD(data.size()), &put, nullptr) && put == data.size();
-		CloseHandle(h);
-		if (ok && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
-			return true;
-		DeleteFileW(tmp.c_str());
-		return false;
-	}
-
-	/// ${profile}/astra-loader.log: one line per launch decision and per failure. Appended, started over past
-	/// kMaxBytes. Written only into a profile folder that exists (the launcher made it); never creates a folder.
-	struct Log
-	{
-		static constexpr LONGLONG kMaxBytes = 256 * 1024;
-		std::wstring path;
-		std::string exe;
-
-		void line(const std::string &text) const
-		{
-			if (path.empty())
-				return;
-			HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
-				FILE_ATTRIBUTE_NORMAL, nullptr);
-			if (h == INVALID_HANDLE_VALUE)
-				return;
-			LARGE_INTEGER size{};
-			if (GetFileSizeEx(h, &size) && size.QuadPart > kMaxBytes)
-			{
-				CloseHandle(h);
-				h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-					nullptr);
-				if (h == INVALID_HANDLE_VALUE)
-					return;
-			}
-			SYSTEMTIME t;
-			GetSystemTime(&t);
-			char stamp[64];
-			std::snprintf(stamp, sizeof(stamp), "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ pid=%lu ", unsigned(t.wYear), unsigned(t.wMonth),
-				unsigned(t.wDay), unsigned(t.wHour), unsigned(t.wMinute), unsigned(t.wSecond), unsigned(t.wMilliseconds),
-				static_cast<unsigned long>(GetCurrentProcessId()));
-			const std::string all = stamp + exe + ": " + text + "\r\n";
-			DWORD put = 0;
-			WriteFile(h, all.data(), DWORD(all.size()), &put, nullptr);
-			CloseHandle(h);
-		}
-	};
-
-	std::string error_text(const char *what, DWORD err)
-	{
-		return std::string(what) + " (error " + std::to_string(err) + ")";
-	}
-
-	struct VersionInfo
-	{
-		bool ok = false;
-		std::wstring product_name, file_description, original_filename, product_version, file_version;
-	};
-
-	/// A file's version resource, read with System32's version.dll (loaded by full path: never a version.dll
-	/// proxy beside the game's exe), which is let go again.
-	VersionInfo read_version(const std::wstring &file)
-	{
-		VersionInfo vi;
-		const HMODULE version = LoadLibraryW((system_dir() + L"\\version.dll").c_str());
-		if (version == nullptr)
-			return vi;
-		using SizeFn = DWORD(WINAPI *)(LPCWSTR, LPDWORD);
-		using InfoFn = BOOL(WINAPI *)(LPCWSTR, DWORD, DWORD, LPVOID);
-		using QueryFn = BOOL(WINAPI *)(LPCVOID, LPCWSTR, LPVOID *, PUINT);
-		const auto size_fn = reinterpret_cast<SizeFn>(reinterpret_cast<void *>(GetProcAddress(version, "GetFileVersionInfoSizeW")));
-		const auto info_fn = reinterpret_cast<InfoFn>(reinterpret_cast<void *>(GetProcAddress(version, "GetFileVersionInfoW")));
-		const auto query_fn = reinterpret_cast<QueryFn>(reinterpret_cast<void *>(GetProcAddress(version, "VerQueryValueW")));
-		DWORD handle = 0;
-		const DWORD size = size_fn && info_fn && query_fn ? size_fn(file.c_str(), &handle) : 0;
-		if (size > 0 && size <= 1024 * 1024)
-		{
-			std::string block(size, '\0');
-			if (info_fn(file.c_str(), 0, size, &block[0]))
-			{
-				vi.ok = true;
-				std::wstring tables[5];
-				int n = 0;
-				struct Lang
-				{
-					WORD language, codepage;
-				};
-				Lang *langs = nullptr;
-				UINT bytes = 0;
-				if (query_fn(block.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void **>(&langs), &bytes) && langs != nullptr)
-				{
-					for (UINT i = 0; i < bytes / sizeof(Lang) && n < 4; ++i)
-					{
-						wchar_t key[32];
-						std::swprintf(key, 32, L"%04x%04x", unsigned(langs[i].language), unsigned(langs[i].codepage));
-						tables[n++] = key;
-					}
-				}
-				tables[n++] = L"040904b0";
-				const auto get = [&](const wchar_t *name) -> std::wstring
-				{
-					for (int i = 0; i < n; ++i)
-					{
-						wchar_t *value = nullptr;
-						UINT chars = 0;
-						const std::wstring key = L"\\StringFileInfo\\" + tables[i] + L"\\" + name;
-						if (query_fn(block.data(), key.c_str(), reinterpret_cast<void **>(&value), &chars) && value != nullptr && chars > 0)
-							return std::wstring(value, wcsnlen(value, chars));
-					}
-					return std::wstring();
-				};
-				vi.product_name = get(L"ProductName");
-				vi.file_description = get(L"FileDescription");
-				vi.original_filename = get(L"OriginalFilename");
-				vi.product_version = get(L"ProductVersion");
-				vi.file_version = get(L"FileVersion");
-			}
-		}
-		FreeLibrary(version);
-		return vi;
 	}
 
 	/// Feeds the whole of `path` to `scan` and `sha` in 1 MB reads; false when it cannot be opened or read through, or is over
@@ -291,34 +104,6 @@ namespace
 		}
 		CloseHandle(h);
 		return ok;
-	}
-
-	/// A variable's whole value, however long (`had` false: it is not set).
-	std::wstring env_full(const wchar_t *name, bool &had)
-	{
-		had = false;
-		const DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
-		if (n == 0)
-			return std::wstring(); // unset (an empty value reads as unset too: Windows has no empty variables)
-		std::wstring v(n, L'\0');
-		const DWORD got = GetEnvironmentVariableW(name, &v[0], n);
-		if (got == 0 || got >= n)
-			return std::wstring();
-		v.resize(got);
-		had = true;
-		return v;
-	}
-
-	/// Sets a variable for this process, giving back what to put back (`had` false: it was not set).
-	void set_env(const wchar_t *name, const std::wstring &value, std::wstring &old, bool &had)
-	{
-		old = env_full(name, had);
-		SetEnvironmentVariableW(name, value.c_str());
-	}
-
-	void restore_env(const wchar_t *name, const std::wstring &old, bool had)
-	{
-		SetEnvironmentVariableW(name, had ? old.c_str() : nullptr);
 	}
 
 	/// `w` in the ANSI code page, as getenv hands it out; false when it cannot be held there (a character with no
@@ -428,8 +213,25 @@ namespace
 		return (p.size() > 1 && p[1] == L':') || (!p.empty() && (p[0] == L'\\' || p[0] == L'/'));
 	}
 
+	/// `arg` (absolute, or relative to `dir`) made full, when it lies below `dir`; "" otherwise. A --ue4ss-path comes
+	/// on the command line, where a steam:// link can put it too: only a file in the game's own folder is the player's
+	/// UE4SS - never a share's (whose look-up alone hands their Windows login out), nor another folder's (a Workshop
+	/// item's). GetFullPathNameW works on the string only.
+	std::wstring below(const std::wstring &arg, const std::wstring &dir)
+	{
+		if (arg.empty() || dir.empty())
+			return std::wstring();
+		const std::wstring joined = is_absolute(arg) ? arg : dir + arg;
+		wchar_t full[2048];
+		const DWORD n = GetFullPathNameW(joined.c_str(), 2048, full, nullptr);
+		if (n == 0 || n >= 2048)
+			return std::wstring();
+		const std::wstring path(full, n);
+		return config_rules::inside(path, dir) ? path : std::wstring();
+	}
+
 	/// The player's OWN UE4SS, found the way UE4SS's own proxy finds it (proxy_generator's load_ue4ss_dll): their
-	/// --ue4ss-path (relative to this DLL's folder), the first line of override.txt beside this DLL (a folder, relative
+	/// --ue4ss-path (relative to this DLL's folder; below(): only one inside it), the first line of override.txt beside this DLL (a folder, relative
 	/// to it, + UE4SS.dll), <this DLL's folder>/ue4ss/UE4SS.dll, <this DLL's folder>/UE4SS.dll. Upstream's last rung, a
 	/// bare LoadLibrary("UE4SS.dll") through the DLL search path, is left out: it is not a UE4SS the player put here.
 	/// Every rung that is a file, in that order (upstream tries the next when one does not load). `with_arg` false:
@@ -439,9 +241,8 @@ namespace
 		std::vector<std::wstring> found;
 		if (with_arg && !ue4ss_arg.empty())
 		{
-			const std::wstring p = is_absolute(ue4ss_arg) ? ue4ss_arg : dll_dir + ue4ss_arg;
-			if (is_file(p))
-				found.push_back(p);
+			if (is_file(ue4ss_arg)) // made full and checked by below()
+				found.push_back(ue4ss_arg);
 		}
 		std::string line;
 		if (read_small_file(dll_dir + L"override.txt", 64 * 1024, line))
@@ -477,19 +278,17 @@ namespace
 		setup_functions();
 
 		const std::wstring cmd = GetCommandLineW();
-		const std::wstring exe = module_path(nullptr);
-		const std::wstring exe_dir = dir_of(exe);
+		// this launch as the REDengine loaders see it (start_win::launch): the exe, and the profile - -AstraConfig's
+		// folder, taken only below Astra's games root on a local drive (the launcher's own ini lives there), else the
+		// one SteamAppId names - with its log
+		const Launch l = launch();
+		const std::wstring &exe_dir = l.exe_dir, &profile = l.profile;
+		const Log &log = l.log;
 		const std::wstring dll_dir = dir_of(module_path(self));
-		const std::wstring ini_arg = config_rules::option_value(cmd, L"-AstraConfig");
-		const std::wstring ue4ss_arg = config_rules::option_value(cmd, L"--ue4ss-path");
-		const std::wstring steam_profile = steam_env::profile_dir();
-		// the profile: -AstraConfig's folder (the launcher's own ini lives there), else the one SteamAppId names
-		const std::wstring ini_dir = dir_of(ini_arg);
-		const std::wstring profile = !ini_dir.empty() && is_dir(ini_dir) ? ini_dir : steam_profile;
-
-		Log log;
-		log.path = config_rules::file_in(profile, L"astra-loader.log");
-		log.exe = loader_rules::utf8(name_of(exe));
+		const std::wstring ue4ss_given = config_rules::option_value(cmd, L"--ue4ss-path");
+		// ...and only a UE4SS.dll: never any other DLL of the game's own, loaded from here on a plain start
+		const std::wstring ue4ss_below = below(ue4ss_given, dll_dir);
+		const std::wstring ue4ss_arg = _wcsicmp(name_of(ue4ss_below).c_str(), L"UE4SS.dll") == 0 ? ue4ss_below : std::wstring();
 		if (g_original == nullptr)
 			log.line(error_text("System32's dwmapi.dll did not load: every call answers E_NOTIMPL", original_error));
 
@@ -505,20 +304,12 @@ namespace
 		// consumes it too, rewriting it as a restart-only arm (kRestartWindowMs): a game may end that start and
 		// start itself again WITHOUT our argv - GTA III DE's LibertyCity.exe, given our argv by Steam, exits and the
 		// Rockstar launcher starts it again with none ~20 s later (2026-10-30) - and that restart must be armed too.
-		const bool by_argv = !ini_arg.empty();
-		const std::wstring arm_path = config_rules::file_in(steam_profile, L"play-arm.json");
-		const bool arm_present = !arm_path.empty() && is_file(arm_path);
-		std::string text;
-		// a file over kArmMaxBytes (or unreadable) parses as nothing: malformed, never "no file"
-		const loader_rules::Arm arm =
-			arm_present && read_small_file(arm_path, loader_rules::kArmMaxBytes, text) ? loader_rules::parse_arm(text) : loader_rules::Arm();
-		const uint64_t now = now_unix_ms();
-		const loader_rules::ArmVerdict v = loader_rules::judge_arm(arm_present, arm, steam_env::app_id(), now);
-		if (!by_argv && v != loader_rules::ArmVerdict::Armed)
+		const Start start = judge_start(l);
+		if (!start.armed)
 		{
-			std::string why = std::string("not armed (no Astra argv; play-arm.json: ") + loader_rules::verdict_name(v);
-			if (v == loader_rules::ArmVerdict::Stale || v == loader_rules::ArmVerdict::Future)
-				why += ", written " + std::to_string(int64_t(now - arm.started_unix_ms)) + " ms ago";
+			std::string why = "not armed (" + start.why;
+			if (!ue4ss_given.empty() && ue4ss_arg.empty())
+				why += "; a --ue4ss-path outside the game's folder, or not a UE4SS.dll, not taken";
 			// the player's own UE4SS beside the exe, if any, loads as their own proxy would load it: silently
 			const std::vector<std::wstring> theirs = their_ue4ss(dll_dir, ue4ss_arg, true);
 			if (theirs.empty())
@@ -555,24 +346,8 @@ namespace
 			log.line(why + "): " + tried + "no UE4SS of the player's own loaded, only forwarding");
 			return;
 		}
-		if (v == loader_rules::ArmVerdict::Armed)
-		{
-			if (!by_argv)
-			{
-				if (!DeleteFileW(arm_path.c_str()))
-					log.line(error_text("play-arm.json could not be deleted (this start is armed all the same)", GetLastError()));
-			}
-			else if (!write_atomic(arm_path, loader_rules::restart_arm_json(arm.appid, now)))
-			{
-				const DWORD e = GetLastError();
-				const bool gone = DeleteFileW(arm_path.c_str()) != FALSE;
-				log.line(error_text("play-arm.json could not be rewritten as a restart-only arm", e) +
-					(gone ? "; deleted instead" : "; nor deleted"));
-			}
-		}
-
 		loader_rules::Status st;
-		st.armed_by = by_argv ? "argv" : "play-arm";
+		st.armed_by = start.by;
 		st.pid = GetCurrentProcessId();
 		st.exe = log.exe;
 		// the player's own UE4SS: the game folder's rungs (this start's --ue4ss-path is ours)

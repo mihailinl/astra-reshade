@@ -63,7 +63,7 @@ data = "astra/events/goal_reached.json"
 [target]
 steam_appid = 292030
 exe = "bin/x64_dx12/witcher3.exe" # relative to the game folder; ${game} is the folder holding it (the DX12 build)
-platforms = ["windows-x64"]
+platforms = ["windows-x64"]          # not Proton: the loader's dsound.dll forwards to \\.\GLOBALROOT\SystemRoot\System32\dsound.dll, a path Wine does not resolve (the stage B security review)
 anti_cheat = "none"
 
 # ---- the game (tools/package-witcher3.sh stages game/ as the game lays it out; both auto-filled) ----

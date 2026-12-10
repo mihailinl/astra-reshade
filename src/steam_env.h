@@ -6,6 +6,8 @@
 //   app_id()               the Steam appid of this launch (SteamAppId, else SteamGameId)
 //   profile_dir()          Astra's profile for this game, <astra games root>/<appid>/ (config_rules::steam_profile_dir)
 //   local_drive_path()     an -AstraConfig path on a local drive: never a share, nor a mapped network drive
+//   games_root()           Astra's games root, <astra games root>/ (config_rules::astra_games_root)
+//   astra_config_path()    the -AstraConfig to take: local, and below the games root once made full ("" refused)
 // Kernel32 only: the loader calls these from its DllMain, under the loader lock.
 #include "config_rules.h"
 #include <windows.h>
@@ -48,13 +50,6 @@ namespace steam_env
 		return config_rules::steam_app_id(env_value(L"SteamAppId"), env_value(L"SteamGameId"));
 	}
 
-	/// <astra games root>/<appid>/ with its trailing separator, "" when this launch has no appid. Wine does NOT
-	/// import HOME/XDG_DATA_HOME into the Windows env it gives this process (confirmed empirically, `wine cmd /c set`
-	/// under proton-cachyos-slr: neither appears, even set explicitly right before exec'ing wine) - it deliberately
-	/// clears a list of Unix-looking names so Windows programs never see a Unix-style value under a familiar name.
-	/// What it DOES do (built into ntdll, so present on any Wine carrying this ntdll - confirmed the same way) is
-	/// re-expose the ones it had under WINE_HOST_<NAME>: WINE_HOST_HOME, WINE_HOST_XDG_DATA_HOME (present only when
-	/// XDG_DATA_HOME was set upstream, same as the Unix side).
 	/// An -AstraConfig path to take: config_rules::local_path and not on a mapped network drive (a share as well).
 	/// Checked before any look-up of the path itself.
 	inline bool local_drive_path(const std::wstring &p)
@@ -62,6 +57,37 @@ namespace steam_env
 		return config_rules::local_path(p) && GetDriveTypeW(p.substr(0, 3).c_str()) != DRIVE_REMOTE;
 	}
 
+	/// Astra's games root for this process (config_rules::astra_games_root, the same pieces as profile_dir below).
+	inline std::wstring games_root()
+	{
+		return config_rules::astra_games_root(running_under_wine(), env_value(L"WINE_HOST_HOME"),
+			env_value(L"WINE_HOST_XDG_DATA_HOME"), env_value(L"APPDATA"));
+	}
+
+	/// The -AstraConfig to take: `arg` itself, or "" refused. Taken only on a local drive (local_drive_path, checked
+	/// before any look-up; GetFullPathNameW only works on the string) and when its full path - `..` resolved, as
+	/// Windows resolves it again when the file is opened - names a file in one of Astra's profiles, exactly
+	/// <games root>/<profile>/<file> (config_rules::profile_file): the one place Astra's launcher writes it (the stage
+	/// B security review, S2/S3). It stays as given, so an
+	/// accepted start sees the very path it saw before the check existed.
+	inline std::wstring astra_config_path(const std::wstring &arg)
+	{
+		if (!local_drive_path(arg))
+			return std::wstring();
+		wchar_t full[1024];
+		const DWORD n = GetFullPathNameW(arg.c_str(), 1024, full, nullptr);
+		if (n == 0 || n >= 1024)
+			return std::wstring();
+		return config_rules::profile_file(std::wstring(full, n), games_root()) ? arg : std::wstring();
+	}
+
+	/// <astra games root>/<appid>/ with its trailing separator, "" when this launch has no appid. Wine does NOT
+	/// import HOME/XDG_DATA_HOME into the Windows env it gives this process (confirmed empirically, `wine cmd /c set`
+	/// under proton-cachyos-slr: neither appears, even set explicitly right before exec'ing wine) - it deliberately
+	/// clears a list of Unix-looking names so Windows programs never see a Unix-style value under a familiar name.
+	/// What it DOES do (built into ntdll, so present on any Wine carrying this ntdll - confirmed the same way) is
+	/// re-expose the ones it had under WINE_HOST_<NAME>: WINE_HOST_HOME, WINE_HOST_XDG_DATA_HOME (present only when
+	/// XDG_DATA_HOME was set upstream, same as the Unix side).
 	inline std::wstring profile_dir()
 	{
 		return config_rules::steam_profile_dir(running_under_wine(), app_id(), env_value(L"WINE_HOST_HOME"),

@@ -43,6 +43,23 @@ namespace gamelink_rules
 		return false;
 	}
 
+	/// The closed lists of an `end`'s reason and an `error`'s code (link-v1.md §4's table).
+	constexpr const char *kEndReasons[] = {"withdrawn", "stopped", "replaced", "game_exited", "catalogue_stale"};
+	constexpr const char *kErrorCodes[] = {"not_granted", "rate_limited", "too_large", "bad_schema", "unknown_event", "withdrawn"};
+
+	/// `w` when it is one of `list`, else "unknown": a word from the other end reaches the log (and say_once's keys)
+	/// only from a closed list - never a line break into the log, nor a new key for every word a stranger on the
+	/// port could make up (the stage B security review).
+	template <size_t N>
+	std::string known_word(const std::string *w, const char *const (&list)[N])
+	{
+		if (w != nullptr)
+			for (const char *e : list)
+				if (*w == e)
+					return *w;
+		return "unknown";
+	}
+
 	// ---- JSON ----------------------------------------------------------------------------------------------------
 
 	struct Json
@@ -635,6 +652,8 @@ namespace gamelink_rules
 		void on_text(const std::string &text, int64_t now_ms)
 		{
 			std::lock_guard<std::mutex> lock(m_lock);
+			// the socket drops a connection whose message is over this before it gets here (gamelink.cpp gives
+			// WsClient the same cap): a second line, for a client started without it
 			if (text.size() > kMaxMessageBytes)
 			{
 				say_once("big", "a message larger than 64 KiB from Astra, ignored");
@@ -675,14 +694,12 @@ namespace gamelink_rules
 			}
 			else if (*t == "end")
 			{
-				const std::string *reason = m.str("reason");
-				m_endReason = reason != nullptr ? reason->substr(0, 64) : std::string("no reason");
+				m_endReason = known_word(m.str("reason"), kEndReasons);
 				stop_locked("Astra ended the session (" + m_endReason + "); Link is off until the next Play");
 			}
 			else if (*t == "error")
 			{
-				const std::string *code = m.str("code");
-				const std::string c = code != nullptr ? code->substr(0, 64) : std::string("no code");
+				const std::string c = known_word(m.str("code"), kErrorCodes);
 				say_once("error:" + c, "Astra refused a message (" + c + ")");
 				if (c == "rate_limited")
 					say_states_again(true);
@@ -797,7 +814,12 @@ namespace gamelink_rules
 			std::lock_guard<std::mutex> lock(m_lock);
 			if (!is_event_word(word))
 			{
-				say_once("word:" + word.substr(0, 32), "'" + word.substr(0, 32) + "' is not an Astra Link v1 event word: not sent");
+				// one key for them all; the word shown only in its [a-z0-9_] letters
+				std::string shown;
+				for (const char ch : word.substr(0, 32))
+					if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_')
+						shown += ch;
+				say_once("word", "'" + shown + "' is not an Astra Link v1 event word: not sent (said once for any such word)");
 				return false;
 			}
 			if (!m_live || !m_grants.has_event(word))

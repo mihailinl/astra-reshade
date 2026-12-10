@@ -196,15 +196,16 @@ stack and buffer.
   hold) and, at uninstall, removed it unread and wrote `glitch.remove`; without a companion root the plan is
   `pack-inbox-unavailable` (Astra always names it: the daemon's `plan_as`). Not yet seen: an install by Astra itself
   (it needs Astra 0.2.10's launcher and a first-party release).
-- `loader/start_win.h` holds copies of `loader/dwmapi_proxy.cpp`'s helpers (file reads and writes, the log, the
-  version resource, the environment) and of its arm and ReShade steps: the proxy moves onto it at its next change
-  that is built and run under Wine (`tools/proxytest.sh`): it cannot be built or run on a Windows desk.
-  Until then the proxy still takes `-AstraConfig`'s folder from any path, a share included: Cyberpunk's plugin, The
-  Witcher 3's loader and the add-on take a local drive's path only (`steam_env::local_drive_path`, the stage B review:
-  a `steam://run/<appid>//-AstraConfig \\host\...` would load a DLL from that share; `tools/w3loadertest.ps1`'s
-  `share` case).
-- The add-on's WebSocket client (the submodule's `ds/src/ws.cpp`) caps each frame but not a message made of
-  continuation frames, and keeps a half message across a reconnect: a local process that takes Link's port after the
-  daemon is gone could grow it until the game runs out of memory (the stage B review). The fix belongs to the
-  submodule (mihailinl/minecraft-in-death-stranding): a cap near the daemon's message size, the half dropped with
-  the connection.
+- After the stage B security review (2026-12-10), every loader - Cyberpunk's plugin, The Witcher 3's dsound.dll, the
+  Unreal games' dwmapi.dll - and the add-on take `-AstraConfig` only as a file in one of Astra's profiles,
+  `<games root>\<profile>\<file>` on a local drive, judged by its full path (`steam_env::astra_config_path`), and the
+  Unreal proxy takes `--ue4ss-path` only as a `UE4SS.dll` inside the game's folder: a
+  `steam://run/<appid>//-AstraConfig \\host\...` link loaded a DLL from that share (and handed the share the
+  player's Windows login), one naming a Workshop item's folder loaded that folder's `reshade\`. The proxy now takes
+  the helpers, `launch()` and `judge_start()` from `loader/start_win.h` (its own copy had lacked the check). Checked on
+  Windows: `tools/proxytest.ps1` (the proxy built with this PC's LLVM; main's proxy fails the share and outside
+  cases) and `tools/w3loadertest.ps1` (`share`, `outside`, `dotdot`). Not yet run: `tools/proxytest.sh` under Wine with the moved
+  Cyrillic profile, and any loader with Astra itself launching the game (the live profile must now be Astra's own).
+- The WebSocket client (the submodule's `ds/src/ws.cpp`) caps a whole message, not just a frame (Link: 64 KiB),
+  drops a half message with its connection, and refuses a peer that does not answer the offered subprotocol
+  (`tests/ws_tests.cpp`, built with cl: the old client fails the three new cases).

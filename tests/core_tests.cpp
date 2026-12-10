@@ -2511,6 +2511,36 @@ static void test_config_rules()
 	CHECK(steam_profile_dir(true, L"", L"/home/a", L"", L"").empty());
 	CHECK(config_rules::file_in(L"Z:/p/", L"play-arm.json") == L"Z:/p/play-arm.json");
 	CHECK(config_rules::file_in(L"", L"play-arm.json").empty()); // no profile: no path, never a bare name in the CWD
+	// astra_games_root() + inside(): an -AstraConfig is taken only below Astra's games root (the stage B security
+	// review: any other folder - a Workshop item's - could hold a reshade\ folder a loader would load)
+	using config_rules::astra_games_root;
+	using config_rules::inside;
+	const std::wstring win_root = astra_games_root(false, L"", L"", L"C:\\Users\\A\\AppData\\Roaming\\");
+	CHECK(win_root == L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games\\");
+	CHECK(astra_games_root(true, L"/home/a", L"", L"") == L"Z:/home/a/.local/share/astra/games/");
+	CHECK(astra_games_root(true, L"/home/a", L"/x/data", L"") == L"Z:/x/data/astra/games/");
+	CHECK(astra_games_root(true, L"/home/a", L"x/data", L"") == L"Z:/home/a/.local/share/astra/games/"); // relative: ignored
+	CHECK(astra_games_root(false, L"/home/a", L"", L"").empty() && astra_games_root(true, L"", L"", L"C:\\R").empty());
+	CHECK(steam_profile_dir(false, id, L"", L"", L"C:\\R") == astra_games_root(false, L"", L"", L"C:\\R") + id + L"\\");
+	CHECK(inside(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games\\1091500\\astra-reshade.ini", win_root));
+	CHECK(inside(L"c:\\users\\a\\appdata\\roaming\\ASTRA\\astra\\data\\games\\1091500\\x.ini", win_root)); // any case
+	CHECK(inside(L"Z:\\home\\a\\.local\\share\\astra\\games\\1091500\\a.ini", L"Z:/home/a/.local/share/astra/games/"));
+	CHECK(!inside(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games\\", win_root)); // the root itself
+	CHECK(!inside(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games", win_root));
+	CHECK(!inside(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games2\\x\\a.ini", win_root)); // a sibling's name
+	CHECK(!inside(L"C:\\Program Files (x86)\\Steam\\steamapps\\workshop\\content\\1\\2\\a.ini", win_root));
+	CHECK(!inside(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games\\1\\a.ini", L"")); // no root: nothing
+	// profile_file(): exactly <root>\<profile>\<file>, the launcher's ${profile}/astra-reshade.ini - never a file in
+	// the root itself (the whole games root as a profile), nor deeper down
+	using config_rules::profile_file;
+	CHECK(profile_file(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games\\1091500\\astra-reshade.ini", win_root));
+	CHECK(profile_file(L"Z:\\home\\a\\.local\\share\\astra\\games\\1091500\\a.ini", L"Z:/home/a/.local/share/astra/games/"));
+	CHECK(profile_file(L"C:\\R\\astra\\astra\\data\\games\\4242\\a.ini", L"C:\\R\\astra\\astra\\data\\games")); // a root without its slash
+	CHECK(!profile_file(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games\\x.ini", win_root));
+	CHECK(!profile_file(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games\\1091500\\ue4ss\\a.ini", win_root));
+	CHECK(!profile_file(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games\\1091500\\", win_root)); // no file
+	CHECK(!profile_file(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games\\\\a.ini", win_root)); // no folder
+	CHECK(!profile_file(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games2\\1\\a.ini", win_root));
 
 	// the port and token: the first source present decides BOTH, never a mix
 	using config_rules::BridgeSource;

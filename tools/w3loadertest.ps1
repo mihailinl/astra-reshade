@@ -2,7 +2,8 @@
 # dsound.dll as the game does (tests/proxy/dsound_host.cpp), with a fake ReShade in a fake profile
 # (tests/proxy/fake_module.cpp -DFAKE_RESHADE: it records what it saw as it loaded). No game, no window, no real
 # profile: SteamAppId and SteamGameId are taken out of the runs' environment, so the loader finds a profile only
-# through -AstraConfig, below build\w3loadertest\. Six starts:
+# through -AstraConfig; APPDATA is the case's own, so Astra's games root (the only place an -AstraConfig is taken from)
+# is build\w3loadertest\<case>\appdata\astra\astra\data\games\. Eight starts:
 #   plain      no -AstraConfig: every dsound export reaches System32's (ordinal 11, the game's import, too), nothing loaded
 #   armed      -AstraConfig: the profile's ReShade loaded with its base path and loading check set, both put back
 #              after; astra-loader.log and astra-loader-status.json say "loaded"
@@ -11,6 +12,9 @@
 #   by-hand    armed, that ReShade with astra.addon64 beside it (the hand install): nothing from the profile, no status
 #   no-reshade armed, the profile without ReShade: "load-failed", and the game still runs
 #   share      -AstraConfig through this PC's admin share: refused, nothing loaded (skipped without the share)
+#   outside    -AstraConfig of a profile outside Astra's games root (a Workshop item's folder could hold a reshade\
+#              of its own): refused, nothing loaded
+#   dotdot     the same profile named as <games root>\292030\..\..\..\..\..\..\elsewhere\...: refused
 #   .\tools\w3loadertest.ps1 [-Loader <dsound.dll>] [-ReShade <ReShade64.dll>]
 param(
 	[string]$Loader = (Join-Path $PSScriptRoot '..\build\redengine\dsound.dll'),
@@ -43,10 +47,11 @@ function Check([string]$case, [bool]$ok, [string]$what)
 	if ($ok) { "  ok    $what" } else { "  FAIL  $what"; $script:failed++ }
 }
 
-function Start-Case([string]$case, [switch]$Armed, [switch]$Foreign, [switch]$ByHand, [switch]$NoReShade, [switch]$Share)
+function Start-Case([string]$case, [switch]$Armed, [switch]$Foreign, [switch]$ByHand, [switch]$NoReShade, [switch]$Share, [switch]$Outside, [switch]$DotDot)
 {
 	$game = Join-Path $out "$case\game"
-	$profile = Join-Path $out "$case\profile"
+	$appdata = Join-Path $out "$case\appdata"
+	$profile = if ($Outside -or $DotDot) { Join-Path $out "$case\elsewhere" } else { Join-Path $appdata 'astra\astra\data\games\292030' }
 	New-Item -ItemType Directory -Force $game, (Join-Path $profile 'reshade') | Out-Null
 	Copy-Item (Join-Path $bin 'host.exe') $game
 	Copy-Item $Loader (Join-Path $game 'dsound.dll')
@@ -59,12 +64,15 @@ function Start-Case([string]$case, [switch]$Armed, [switch]$Foreign, [switch]$By
 	# -Share: the same ini through this PC's admin share (\\localhost\E$\...), as a share's path would come on a
 	# crafted steam://run/<appid>//-AstraConfig link
 	if ($Share) { $ini = '\\localhost\' + $ini.Substring(0, 1) + '$' + $ini.Substring(2) }
+	# -DotDot: that outside profile named through the games root, climbing out with `..` (the check is on the full path)
+	if ($DotDot) { $ini = (Join-Path $appdata 'astra\astra\data\games\292030') + '\..\..\..\..\..\..\elsewhere\astra-reshade.ini' }
 	if ($Armed) { $psi.Arguments = "-AstraConfig `"$ini`"" }
 	$psi.UseShellExecute = $false
 	$psi.RedirectStandardOutput = $true
 	$psi.CreateNoWindow = $true
 	$psi.WorkingDirectory = $game
 	foreach ($v in 'SteamAppId', 'SteamGameId', 'RESHADE_BASE_PATH_OVERRIDE', 'RESHADE_DISABLE_LOADING_CHECK') { [void]$psi.EnvironmentVariables.Remove($v) }
+	$psi.EnvironmentVariables['APPDATA'] = $appdata
 	$p = [Diagnostics.Process]::Start($psi)
 	$text = $p.StandardOutput.ReadToEnd()
 	if (-not $p.WaitForExit(20000)) { $p.Kill(); throw "$case`: the host hung" }
@@ -119,6 +127,16 @@ if (Test-Path -LiteralPath ('\\localhost\' + $probe.Substring(0, 1) + '$' + $pro
 	Check 'share' ($r['log'] -eq '' -and $r['status'] -eq '') 'not armed, nothing written into that folder'
 }
 else { '  skipped: no admin share \\localhost\<drive>$ on this PC' }
+
+"outside"
+$r = Start-Case 'outside' -Armed -Outside
+Check 'outside' ($r['done'] -and $r['reshade'] -eq '0') "an -AstraConfig outside Astra's games root: the game ran, nothing loaded from there"
+Check 'outside' ($r['log'] -eq '' -and $r['status'] -eq '') 'not armed, nothing written into that folder'
+
+"dotdot"
+$r = Start-Case 'dotdot' -Armed -DotDot
+Check 'dotdot' ($r['done'] -and $r['reshade'] -eq '0') "an -AstraConfig that climbs out of the games root with ..: nothing loaded"
+Check 'dotdot' ($r['log'] -eq '' -and $r['status'] -eq '') 'not armed, nothing written into that folder'
 
 if ($failed) { "w3loadertest: $failed FAILED"; exit 1 }
 'w3loadertest: ok'

@@ -3,6 +3,8 @@
 //   option_value()   -AstraConfig <ini> (or -AstraConfig=<ini>) on the game's command line: how Astra's launcher points
 //                    the add-on at the ini it writes into its own profile for this game ([bridge] Port= / Token=)
 //   local_path()     a path on a drive letter, never a share: what an -AstraConfig is taken from
+//   astra_games_root() / inside()   ...and only below Astra's games root, the folder every game's profile lies in
+//   profile_file()   ...exactly one folder below it: <root>/<profile>/<file>, the launcher's ${profile}/astra-reshade.ini
 //   steam_app_id()   SteamAppId / SteamGameId, as Steam gives them to the game's own process (inherited by every
 //                    child, even one started by a launcher that drops OUR argv) - picks the appid out of either
 //   steam_profile_dir()   Astra's profile for this game, found without ANY argv: <astra games root>/<appid>/
@@ -132,6 +134,21 @@ namespace config_rules
 		return s;
 	}
 
+	/// Astra's games root, `<root>/` with its trailing separator: the folder every game's profile lies in, from the same
+	/// pieces as steam_profile_dir below, no appid needed. "" when the piece its branch needs is missing.
+	inline std::wstring astra_games_root(bool is_wine, const std::wstring &home, const std::wstring &xdg_data_home,
+		const std::wstring &appdata)
+	{
+		if (is_wine)
+		{
+			// a relative XDG_DATA_HOME is no value at all (the XDG spec; the daemon's `directories` ignores it too)
+			const std::wstring base = !xdg_data_home.empty() && xdg_data_home[0] == L'/' ? xdg_data_home
+				: (!home.empty() ? no_trailing_slash(home, L'/') + L"/.local/share" : std::wstring());
+			return base.empty() ? base : L"Z:" + no_trailing_slash(base, L'/') + L"/astra/games/";
+		}
+		return appdata.empty() ? appdata : no_trailing_slash(appdata, L'\\') + L"\\astra\\astra\\data\\games\\";
+	}
+
 	/// Astra's launcher profile for this game, found with NO argv at all: `<astra games root>/<app_id>/`, with its
 	/// trailing separator. `app_id` is `steam_app_id()`'s result; "" (no SteamAppId) means no path. `is_wine` says
 	/// this process is Proton/Wine (steam_env.h: ntdll's `wine_get_version` export, or `STEAM_COMPAT_DATA_PATH`
@@ -150,17 +167,44 @@ namespace config_rules
 	{
 		if (app_id.empty())
 			return std::wstring();
-		if (is_wine)
-		{
-			const std::wstring base = !xdg_data_home.empty() ? xdg_data_home
-				: (!home.empty() ? no_trailing_slash(home, L'/') + L"/.local/share" : std::wstring());
-			if (base.empty())
-				return std::wstring();
-			return L"Z:" + no_trailing_slash(base, L'/') + L"/astra/games/" + app_id + L"/";
-		}
-		if (appdata.empty())
-			return std::wstring();
-		return no_trailing_slash(appdata, L'\\') + L"\\astra\\astra\\data\\games\\" + app_id + L"\\";
+		const std::wstring root = astra_games_root(is_wine, home, xdg_data_home, appdata);
+		return root.empty() ? root : root + app_id + (is_wine ? L"/" : L"\\");
+	}
+
+	/// `path` lies below `root` (astra_games_root), never the root itself: either slash as one, ASCII letters in any
+	/// case, as Windows compares them. `path` must be full (GetFullPathNameW's: no `.` or `..` segment left). Only an
+	/// -AstraConfig inside Astra's own games folder is taken: any other folder - a Workshop item's, a download's -
+	/// could hold a reshade\ folder of its own that a loader would load (the stage B security review, S3).
+	inline bool inside(const std::wstring &path, const std::wstring &root)
+	{
+		auto norm = [](std::wstring s) {
+			for (wchar_t &c : s)
+				c = c == L'/' ? L'\\' : (c >= L'A' && c <= L'Z' ? wchar_t(c - L'A' + L'a') : c);
+			return s;
+		};
+		if (root.empty())
+			return false;
+		std::wstring r = norm(root);
+		if (r.back() != L'\\')
+			r += L'\\';
+		const std::wstring p = norm(path);
+		return p.size() > r.size() && p.compare(0, r.size(), r) == 0;
+	}
+
+	/// `path` names a file in a profile: exactly `<root>/<one folder>/<file>` (full, as inside()), the only shape
+	/// Astra's launcher writes (`${profile}/astra-reshade.ini`). Never a file in the root itself, whose folder would
+	/// make the whole games root a profile, nor one deeper down (the stage B security review's re-check).
+	inline bool profile_file(const std::wstring &path, const std::wstring &root)
+	{
+		if (!inside(path, root))
+			return false;
+		size_t skip = root.size();
+		if (root.back() != L'\\' && root.back() != L'/')
+			++skip;
+		const std::wstring rest = path.substr(skip);
+		const size_t slash = rest.find_first_of(L"\\/");
+		return slash != std::wstring::npos && slash > 0 && slash + 1 < rest.size() &&
+			rest.find_first_of(L"\\/", slash + 1) == std::wstring::npos;
 	}
 
 	/// A path Astra's launcher could have written: absolute, on a drive letter (`C:\...`; `Z:\...` under Wine). Never a

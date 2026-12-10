@@ -281,6 +281,28 @@ static void test_quiet_and_calls()
 	expect(s.take_outgoing(7100).empty() && s.live(), "a call without id, an unknown kind and garbage are ignored");
 }
 
+// What the other end says reaches the log only as a word of the spec's lists (the stage B security review): a stranger
+// on the port cannot write a line break into the log, nor a new say_once key per message.
+static void test_words_from_outside()
+{
+	std::vector<std::string> log;
+	Session s("astra.cyberpunk2077", "c", [&](const std::string &l) { log.push_back(l); });
+	s.set_file(file_of("tok"));
+	s.on_open(0, kNowUnix);
+	s.on_text(welcome("r", kAll), 10);
+	for (int i = 0; i < 50; ++i)
+		s.on_text("{\"t\":\"error\",\"code\":\"made_up_" + std::to_string(i) + "\\r\\nforged line\"}", 20 + i);
+	expect(count(log, "Astra refused a message (unknown)") == 1, "fifty made-up codes: one line, as 'unknown'");
+	s.on_text("{\"t\":\"error\",\"code\":\"too_large\"}", 80);
+	expect(has(log, "Astra refused a message (too_large)"), "a code of the list is named");
+	s.on_text("{\"t\":\"end\",\"reason\":\"x\\r\\nforged line\"}", 90);
+	expect(has(log, "Astra ended the session (unknown)"), "a made-up end reason is logged as 'unknown'");
+	bool clean = true;
+	for (const std::string &l : log)
+		clean = clean && l.find('\r') == std::string::npos && l.find('\n') == std::string::npos && l.find("forged") == std::string::npos;
+	expect(clean, "no line break and none of their text in the log");
+}
+
 int main()
 {
 	test_json();
@@ -290,6 +312,7 @@ int main()
 	test_context();
 	test_events();
 	test_quiet_and_calls();
+	test_words_from_outside();
 	std::printf("gamelink: %d checks, %s\n", checks, fails ? "FAILED" : "ok");
 	return fails ? 1 : 0;
 }
