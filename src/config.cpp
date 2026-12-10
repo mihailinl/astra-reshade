@@ -113,7 +113,8 @@ namespace config
 		const std::wstring &effective_ini = ini_ok ? ini : profile_ini;
 		if (have_ini)
 		{
-			s.log_path = dir_of(effective_ini) + L"astra-reshade.log";
+			// the log in the ini's profile: from the games root and the one folder checked, never the string given
+			s.log_path = (ini_ok ? steam_env::astra_config_profile(ini) : dir_of(profile_ini)) + L"astra-reshade.log";
 			read_exposure(ini_value(effective_ini, L"tone", L"Exposure"), s.tone_exposure);
 			s.tone_path = tone_path_of(ini_value(effective_ini, L"tone", L"Path").c_str());
 			s.tone_engine = config_rules::clean_token(ini_value(effective_ini, L"tone", L"Engine"));

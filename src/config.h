@@ -25,7 +25,7 @@
 // (1); Path=auto (before the tonemapper where the engine allows, the default) | present (always at Present) |
 // upscaler (into the game's upscaler's input colour: a prototype, pretone.h). Without either ini, ASTRA_TONE_ENGINE /
 // ASTRA_TONE_EXPOSURE / ASTRA_TONE_PATH. [reshade] (game data too, the same ini): ReShade.ini keys set over its own
-// values at load, SECTION.Key=value (config_rules::ReShadeKey).
+// values at load, DEPTH.Key=value only (config_rules::ReShadeKey).
 #include "config_rules.h"
 #include <cwctype>
 #include <string>
@@ -42,8 +42,8 @@ namespace config
 		float tone_exposure = 1.0f;
 		int tone_path = 0; // [tone] Path: 0 auto, 1 present, 2 upscaler (pretone::path)
 		std::string tone_engine; // [tone] Engine= ("" none)
-		std::vector<config_rules::ReShadeKey> reshade; // [reshade] SECTION.Key=value: set over ReShade.ini at load
-		int reshade_refused = 0;                      // [reshade] lines not of that form
+		std::vector<config_rules::ReShadeKey> reshade; // [reshade] DEPTH.Key=value: set over ReShade.ini at load
+		int reshade_refused = 0;                      // [reshade] lines not of that form, or of another section
 	};
 
 	/// [tone] Path's word -> pretone::path (anything else: auto).
