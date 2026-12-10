@@ -1423,7 +1423,8 @@ WorldRead read_world(const Journal &j)
 //   1 and 3), in_vehicle, raining (the rain at 0.2 or more), zone (PlayerStateMachine.Zones 1..4: public / safe /
 //   restricted / dangerous), district (read_world: the part of the city), wanted (NCPD's heat 0..5) - the game's enums
 //   as ids, never its own text; 8 keys, the most link-v1.md section 6 allows (money is a question for a tool, stage C);
-//   quiet while a menu, a pause, a load, the photo mode or a cinematic scene (HighLevel SceneTier3..5) is up;
+//   quiet while a menu, a pause, a load, the photo mode or a cinematic scene (HighLevel SceneTier3..5) is up, and
+//   until V's world has held 2 s (link_facts::Steady: nothing of the main menu's world reaches her AI);
 //   the events of common/link_facts.hpp (session_started, player_hurt, player_died, player_revived, goal_reached: an
 //   objective V tracks done, link_facts::Goals over the journal).
 void send_link(bool shown, bool quiet, const HealthRead &health, IScriptable *times, bool in_vehicle)
@@ -1924,20 +1925,24 @@ void tick()
 	const bool hidden = !have_cam || !have_player || ((paused || in_menu || world_still || settling) && !photo_shown) || (mounted && !seated);
 	// the photo mode holds the world still: her own time there (she poses)
 	say_world_rate(!hidden && !photo, sim_ticks);
-	// Astra Link: she does not speak on her own over a menu, a load, the photo mode or a cinematic scene
+	// Astra Link: she does not speak on her own over a menu, a load, the photo mode or a cinematic scene, and her AI
+	// hears of V's world only once it has held a moment (link_facts::Steady: the main menu's world and a load's start
+	// flicker - seen in the Link run k2, 2026-12-10)
 	const bool scene = g_facts.ok[2] && g_facts.value[2] >= 3 && g_facts.value[2] <= 5;
-	const bool link_quiet = paused || in_menu || world_still || settling || photo || scene;
+	static astra::link_facts::Steady steady;
+	const bool in_world =
+		steady.step(GetTickCount64(), have_cam && have_player && !(paused || in_menu || world_still || settling));
+	const bool link_quiet = !in_world || photo || scene;
 	if (hidden)
 	{
 		set_visible(0);
 		// V is still in the world on a bike or in a full car: the context goes on (his health is read only while she is
 		// shown, the main menu's world having a V of its own)
-		const bool in_world = have_cam && have_player && !(paused || in_menu || world_still || settling);
 		send_link(in_world, link_quiet, {}, times, mounted);
 		return;
 	}
 	set_visible(1);
-	send_link(true, link_quiet, send_health(player.GetPtr(), GetTickCount64()), times, mounted);
+	send_link(in_world, link_quiet, send_health(player.GetPtr(), GetTickCount64()), times, mounted);
 
 	static bool was_seated = false;
 	if (seated != was_seated)

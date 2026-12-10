@@ -9,6 +9,7 @@
 //               player_revived (up again without a load: a Second Heart). A gap in the reads (a load, a menu) clears a
 //               death silently: a loaded save is no revival. No session_ended: the daemon ends the session itself when
 //               the game exits (`end{game_exited}`), and a quit to the main menu is not told apart from a load yet.
+//   Steady      "in the world" only after it has held 2 s (a world's start and end flicker: the main menu's world)
 //   district_id()  Cyberpunk's gamedataDistrict value (by its name) as the context's `district`: the part of the city
 //               it lies in (132 values: a bar, a flat, a tower floor -> 26 ids; the AI profile allows 64 in an enum)
 //   wanted()    NCPD's heat stage (PreventionSystem.GetHeatStageAsInt: 0..5; Size and Invalid above) as `wanted`
@@ -143,6 +144,30 @@ private:
 	static constexpr float kDeadAt = 0.001f, kUpAt = 0.05f;
 	bool m_started = false, m_down = false, m_downSaid = false;
 	uint64_t m_readAt = 0;
+};
+
+/// "V is in the world" for her AI only once it has held a moment: a world's start and end flicker. Seen 2026-12-10 in
+/// Cyberpunk (the Link run k2 with tools/link-mock.py): the main menu's world ran 0.5 s before the game called it a
+/// menu, so the AI heard session_started and that world's context in the main menu; a load's first 0.6 s had no
+/// menu, no pause and no still clock yet, so the quiet lifted for it. The world is said after kHoldMs of it; its end
+/// at once.
+class Steady
+{
+public:
+	static constexpr uint64_t kHoldMs = 2000;
+
+	bool step(uint64_t now_ms, bool in_world)
+	{
+		if (!in_world)
+			return m_seen = false;
+		if (!m_seen)
+			m_seen = true, m_since = now_ms;
+		return now_ms - m_since >= kHoldMs;
+	}
+
+private:
+	bool m_seen = false;
+	uint64_t m_since = 0;
 };
 
 /// Cyberpunk's gamedataDistrict by its enum name (CP 2.x: the RTTI dump recon2-s2, 132 values) as the id of the part

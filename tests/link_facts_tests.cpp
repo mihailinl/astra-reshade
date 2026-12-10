@@ -169,6 +169,17 @@ int main()
 		expect(!g.step(40000, true, 0, true, read), "untracked long before: not his goal any more");
 	}
 
+	// "in the world" for the AI only once it has held (the Link run k2: the main menu's world for 478 ms, a load's
+	// start for 0.6 s)
+	{
+		Steady s;
+		expect(!s.step(0, true) && !s.step(478, true), "a world just come is not said yet");
+		expect(!s.step(600, false) && !s.step(700, true) && !s.step(2699, true), "a flicker starts the wait again");
+		expect(s.step(2700, true) && s.step(9000, true), "held kHoldMs: said, and it stays");
+		expect(!s.step(9001, false), "its end is said at once");
+		expect(!s.step(9500, true) && s.step(11500, true), "a world come again waits again");
+	}
+
 	// goal_reached from The Witcher 3 script's count
 	{
 		Tally t;
