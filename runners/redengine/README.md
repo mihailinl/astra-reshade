@@ -107,7 +107,8 @@ player's own ReShade alone (their `dxgi.dll`) keeps her out, and the install goe
 `dsound.dll` as the game does: a plain start (the import bound in System32's `dsound.dll`, ordinal 11 the same
 function, nothing loaded, nothing written), an armed one (a fake ReShade from a scratch profile, its base path and
 loading check set and put back, status `loaded`), the player's ReShade beside it (`foreign-reshade`), the hand install
-(no status), no ReShade in the profile (`load-failed`, the game runs). All five passed on 2026-12-09.
+(no status), no ReShade in the profile (`load-failed`, the game runs). All five passed on 2026-12-09, and the loader
+was then seen in the game itself (*Open*).
 
 Both packers share `tools/redengine-pack.sh` (ReShade with our add-on and her shaders, the licences, the staged-file
 checks) and take a release's own `[integration]` repo, version and id (`tools/gi-overrides.sh`). Both releases pass
@@ -164,9 +165,14 @@ stack and buffer.
   quest's or a place's name cannot reach her AI at all (Link v1 takes enums of ids only, no free text).
 - Both games through the launcher: the `[[game_files]]` need launcher 0.9.0 (`${game_root}`, a shared RED4ext), so
   Astra 0.2.10, and each catalogue entry `min_astra = "0.2.10"`. Not yet installed by Astra itself: the test stand's
-  releases are community ones (`knlce.*`), and 0.9.1 refuses their game files (the section above). ReShade loaded
-  from the profile is not yet seen live in either game: RED4ext loads plugins, and the game loads `dsound.dll`, before
-  the renderer starts, but that her picture appears is to be checked in the game.
+  releases are community ones (`knlce.*`), and 0.9.1 refuses their game files (the section above). The Witcher 3's
+  loader is seen live (2026-12-09, the game folder laid out as the launcher lays it, a scratch profile, Steam's
+  `-applaunch` with and without `-AstraConfig`): a plain start ran with our `dsound.dll` and no ReShade; Astra's start
+  loaded ReShade, both add-ons and her effect from the profile, and she stood by Geralt in Velen, the Link's context
+  sent. Cyberpunk's plugin is seen live too (2026-12-10, the release build, the same layout and starts): a plain start
+  ran with RED4ext and our plugin idle (no ReShade, the core never ran, nothing written); Astra's start loaded ReShade
+  and the add-on from the profile before the game created its D3D12 device and swap chain, the effect compiled there and
+  the core registered as the provider, and after CONTINUE she sat beside V in V's car, her engine publishing to the game.
 - Cyberpunk 2077, her glitches through the launcher (`[[files]]` into `${astra_pack_inbox}`): owed. The launcher and
   the catalogue take an `.astrapack` only as a content bundle (`astrachar.json` its last entry, listing every file
   with its digest), which the companion's own export writes (astra-companion `config/animpack/ops/archive.rs::export`);
