@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "tracked"
+  ],
+  "properties": {
+    "tracked": {
+      "type": "boolean",
+      "description": "V tracks a quest objective"
+    },
+    "distance_m": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Metres to the objective's nearest map pin; absent when it has none"
+    }
+  }
+}

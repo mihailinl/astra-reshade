@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "done",
+        "not_in_vehicle"
+      ]
+    },
+    "playing": {
+      "type": "boolean"
+    },
+    "station": {
+      "type": "string",
+      "enum": [
+        "aggro_industrial",
+        "electro_industrial",
+        "hip_hop",
+        "aggro_techno",
+        "downtempo",
+        "attitude_rock",
+        "pop",
+        "latino",
+        "metal",
+        "minimal_techno",
+        "jazz",
+        "growl",
+        "dark_star",
+        "impulse_fm",
+        "edge_runners"
+      ],
+      "description": "The station playing now, by the game's own station list (ERadioStationList); absent when off"
+    }
+  }
+}

@@ -36,13 +36,59 @@ repo = "https://github.com/mihailinl/astra-reshade"
 [integration.capabilities]
 companion = ["presentation"]
 
-# What her AI hears from the game (AstraPlugins spec/games/link-v1.md; the add-on keeps the session, the plugin hands
-# it the facts: provider API 7). Every schema is under the AI profile (link-v1.md §6): ids, numbers and booleans only,
-# never text. No tools and no triggers yet: the game is only listened to.
+# What her AI hears from the game and what it may ask of it (AstraPlugins spec/games/link-v1.md; the add-on keeps the
+# session, the plugin hands it the facts and answers the calls: provider API 8). Every context, event and result schema
+# is under the AI profile (link-v1.md §6): ids, numbers and booleans only, never text. No triggers yet.
 [integration.link]
 context = "astra/context.json"
 shares_other_players = false
 skill = "astra/SKILL.md"
+
+# Her tools in the game. `low` reads the game or changes nothing in it; `game` acts in V's own world, only when the
+# player asks and only while V is alone in it (single player: the add-on says world{alone:true}); `stop` ends all of
+# that work (link-v1.md §5 "Actions in the game"). Each call is answered on the game's thread within the call's 10 s.
+[[integration.link.tools]]
+name = "money"
+description = "How many eddies (Night City's money) V has right now."
+params = "astra/tools/no_params.json"
+result = "astra/tools/money.result.json"
+danger = "low"
+
+[[integration.link.tools]]
+name = "time"
+description = "The game's clock: hour, minute, whether the sun is up, game minutes to sunset and sunrise (a game hour is about 7.5 real minutes)."
+params = "astra/tools/no_params.json"
+result = "astra/tools/time.result.json"
+danger = "low"
+
+[[integration.link.tools]]
+name = "objective"
+description = "How far V is from the objective of the quest V tracks, in metres, when it has a place on the map."
+params = "astra/tools/no_params.json"
+result = "astra/tools/objective.result.json"
+danger = "low"
+
+[[integration.link.tools]]
+name = "call_car"
+description = "Call V's car to V, as the game's own call does. Only when the player asks."
+params = "astra/tools/no_params.json"
+result = "astra/tools/call_car.result.json"
+danger = "game"
+
+[[integration.link.tools]]
+name = "radio"
+description = "The radio of the car V is in: switch it on, to the next station, or off. Only when the player asks."
+params = "astra/tools/radio.json"
+result = "astra/tools/radio.result.json"
+danger = "game"
+
+[[integration.link.tools]]
+name = "stop"
+description = "Stop everything Astra is doing in the game."
+params = "astra/tools/no_params.json"
+result = "astra/tools/stop.result.json"
+danger = "low"
+stops = true
 
 [[integration.link.events]]
 name = "session_started"

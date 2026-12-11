@@ -2,9 +2,10 @@
 // API's four calls - driven by a script, against tools/link-mock.py: tests/gamelink_mock_test.py starts the mock, runs
 // this with ASTRA_LINK_FILE naming the mock's link file, and reads both sides. A Windows program (winsock).
 //   gamelink_driver.exe <seconds>
-// It names its integration, hands over a context before any session, waits for the session, then says
-// session_started, a quiet on and off, a burst of player_hurt (more than the rate) and a new context; it prints every
-// change of the link's state as "state <0|1|2> at <ms>" and stops after <seconds>.
+// It names its integration, hands over a context, its one tool (money) and "alone" before any session, waits for the
+// session, then says session_started, a quiet on and off, a burst of player_hurt (more than the rate) and a new
+// context; every frame it takes the calls waiting and answers them (money: {"eddies":1234}, printed as "call <tool>
+// <args>"); it prints every change of the link's state as "state <0|1|2> at <ms>" and stops after <seconds>.
 #include "astra_provider.h"
 #include "gamelink.h"
 #include <windows.h>
@@ -12,6 +13,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <thread>
 
@@ -48,6 +50,8 @@ int main(int argc, char **argv)
 
 	astra_provider_identity("astra.cyberpunk2077", "Cyberpunk 2077");
 	astra_provider_link_context("{\"district\":\"watson\",\"hour\":21,\"combat\":false}");
+	astra_provider_link_tools("money");
+	astra_provider_link_world(1);
 	gamelink::start(L"", L"");
 
 	int last = -1;
@@ -92,6 +96,16 @@ int main(int argc, char **argv)
 				astra_provider_link_context("{\"district\":\"kabuki\",\"hour\":22,\"combat\":true}");
 				moved = true;
 			}
+		}
+		// the game's thread, once a frame: the calls waiting
+		char id[129], tool[33], args[4096];
+		while (astra_provider_link_take_call(id, sizeof id, tool, sizeof tool, args, sizeof args))
+		{
+			say("call %s %s", tool, args);
+			if (std::strcmp(tool, "money") == 0)
+				astra_provider_link_result(id, 1, "{\"eddies\":1234}");
+			else
+				astra_provider_link_result(id, 0, "unknown_target");
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	}

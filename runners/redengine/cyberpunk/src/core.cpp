@@ -32,6 +32,7 @@
 #include "../../common/follow.hpp"
 #include "../../common/health_rules.hpp"
 #include "../../common/link_facts.hpp"
+#include "../../common/link_tools.hpp"
 #include "../../common/sun.hpp"
 #include "../../common/world_rate.hpp"
 
@@ -1488,6 +1489,305 @@ void send_link(bool shown, bool quiet, const HealthRead &health, IScriptable *ti
 	}
 }
 
+// Astra Link's tools (provider API 8; common/link_tools.hpp, the [[integration.link.tools]] of astra-gi.toml): a call
+// is taken on the game's thread, at most 4 a frame. Each tool acts once or only reads: nothing goes on after its
+// answer. Each one's game functions are looked up once and logged; a tool whose functions the game lacks is not named
+// to the add-on, which then answers its calls `unknown_tool`. What each reads or calls (CP 2.x, the stage C recon
+// recon\recon3-c.txt in the lane, 2026-12-11):
+//   money      TransactionSystem.GetItemQuantity(V, ItemID.CreateQuery(t"Items.money")) -> Int32
+//   time       the game's clock (TimeSystem.GetGameTime, as the context's hour) and the sun's path (common/sun.hpp, as
+//              her light)
+//   objective  JournalManager.GetTrackedEntry (as goal_reached) and GetDistanceToNearestMappin(objective, a filter of
+//              its pins not finished: inactive + active) -> Float metres; a tracked entry that is no
+//              gameJournalQuestObjective has no distance
+//   call_car   V's own call: PlayerPuppet.IsCallingVehicleRestricted() -> `not_allowed_here`, else
+//              SendSummonVehicleQuickSlotsManagerRequest() (what the call button sends); `in_vehicle` when V rides
+//   radio      the radio of the car V is in (vehicleBaseObject): ToggleRadioReceiver(on), NextRadioReceiverStation(),
+//              then - 0.6 s later, once the car has switched - IsRadioReceiverActive() and GetCurrentRadioIndex(), an
+//              ERadioStationList value whose name is the station's id
+//   stop       `stopped`, always
+using astra::link_tools::Tool;
+
+struct ToolGame
+{
+	CBaseFunction *quantity = nullptr, *query = nullptr;                            // money
+	CBaseFunction *distance = nullptr;                                             // objective
+	CClass *objective = nullptr, *filter = nullptr;
+	CBaseFunction *restricted = nullptr, *summon = nullptr;                         // call_car
+	CBaseFunction *radio_active = nullptr, *radio_toggle = nullptr, *radio_next = nullptr, *radio_index = nullptr;
+	rtti::IType *stations = nullptr;
+	bool looked = false;
+};
+
+CBaseFunction *fn_of(CClass *cls, const char *name, std::initializer_list<const char *> params, const char *ret)
+{
+	CBaseFunction *fn = cls ? cls->GetFunction(name) : nullptr;
+	if (!fn || fn->params.size() != params.size())
+		return nullptr;
+	uint32_t i = 0;
+	for (const char *p : params)
+		if (type_name(fn->params[i++]->type) != p)
+			return nullptr;
+	if (ret ? !fn->returnType || type_name(fn->returnType->type) != ret : fn->returnType != nullptr)
+		return nullptr;
+	return fn;
+}
+
+IScriptable *transactions()
+{
+	static const char *const kTx[] = { "gameTransactionSystem", "gameITransactionSystem", nullptr };
+	return game_system(kTx);
+}
+
+ToolGame g_tools;
+
+// Looked up once, the first time V is in his world (his class names the call's functions; the journal manager is there).
+void look_up_tools(IScriptable *player, const Journal &j)
+{
+	ToolGame &g = g_tools;
+	if (g.looked || !player)
+		return;
+	g.looked = true;
+	auto rtti = CRTTISystem::Get();
+	IScriptable *tx = transactions();
+	g.quantity = tx ? fn_of(tx->GetType(), "GetItemQuantity", { "handle:gameObject", "gameItemID" }, "Int32") : nullptr;
+	g.query = find_class_static("gameItemID", "CreateQuery");
+	if (g.query && (g.query->params.size() != 1 || type_name(g.query->params[0]->type) != "TweakDBID" || !g.query->returnType ||
+					   type_name(g.query->returnType->type) != "gameItemID"))
+		g.query = nullptr;
+	g.objective = rtti->GetClass("gameJournalQuestObjective");
+	g.filter = rtti->GetClass("gameJournalRequestStateFilter");
+	if (g.filter && g.filter->size > 64)
+		g.filter = nullptr;
+	g.distance = j.jm ? fn_of(j.jm->GetType(), "GetDistanceToNearestMappin",
+							  { "whandle:gameJournalQuestObjective", "gameJournalRequestStateFilter" }, "Float")
+					  : nullptr;
+	CClass *pc = player->GetType();
+	g.restricted = getter(pc, "IsCallingVehicleRestricted", "Bool");
+	g.summon = fn_of(pc, "SendSummonVehicleQuickSlotsManagerRequest", {}, nullptr);
+	CClass *vc = rtti->GetClass("vehicleBaseObject");
+	g.radio_active = getter(vc, "IsRadioReceiverActive", "Bool");
+	g.radio_toggle = fn_of(vc, "ToggleRadioReceiver", { "Bool" }, nullptr);
+	g.radio_next = fn_of(vc, "NextRadioReceiverStation", {}, nullptr);
+	g.radio_index = getter(vc, "GetCurrentRadioIndex", "Uint32");
+	g.stations = rtti->GetType("ERadioStationList");
+	logf("tools: money %p %p (%s) | objective %p %p %p | call_car %p %p | radio %p %p %p %p %p", g.quantity, g.query,
+		tx ? tx->GetType()->name.ToString() : "no transaction system", g.distance, g.objective, g.filter, g.restricted,
+		g.summon, g.radio_active, g.radio_toggle, g.radio_next, g.radio_index, g.stations);
+}
+
+bool tool_found(Tool t, const ToolGame &g, const Journal &j, IScriptable *times)
+{
+	switch (t)
+	{
+	case Tool::money: return g.quantity && g.query;
+	case Tool::time: return times && g_b.game_time;
+	case Tool::objective: return g.distance && g.objective && g.filter && j.jm && j.tracked;
+	case Tool::call_car: return g.restricted && g.summon;
+	case Tool::radio: return g.radio_active && g.radio_toggle && g.radio_next && g.radio_index && g.stations;
+	case Tool::stop: return true;
+	case Tool::none: break;
+	}
+	return false;
+}
+
+std::string tool_money(const ToolGame &g, const Handle<IScriptable> &player, const char *&refused)
+{
+	IScriptable *tx = transactions();
+	TweakDBID money("Items.money");
+	alignas(16) uint8_t item[32] = {};
+	int32_t eddies = 0;
+	Handle<IScriptable> v = player;
+	if (!tx || !invoke(nullptr, g.query, item, { &money }) || !invoke(tx, g.quantity, &eddies, { &v, item }))
+	{
+		refused = "failed";
+		return std::string();
+	}
+	return astra::link_tools::result_money(eddies);
+}
+
+std::string tool_time(IScriptable *times, const char *&refused)
+{
+	uint32_t secs = 0;
+	if (!times || !g_b.game_time || !call(times, g_b.game_time, &secs))
+	{
+		refused = "failed";
+		return std::string();
+	}
+	const int minutes = int((secs % 86400u) / 60u);
+	return astra::link_tools::result_time(minutes, astra::link_tools::sun_times(g_set.sun_path, minutes / 60.0));
+}
+
+std::string tool_objective(const ToolGame &g, const Journal &j, const char *&refused)
+{
+	WeakHandle<IScriptable> t;
+	if (!call(j.jm.GetPtr(), j.tracked, &t))
+	{
+		refused = "failed";
+		return std::string();
+	}
+	Handle<IScriptable> e = t.Lock();
+	if (!e)
+		return astra::link_tools::result_objective(false, -1);
+	if (!e->GetType()->IsA(g.objective))
+	{
+		logf("objective: the tracked entry is a %s", e->GetType()->GetName().ToString());
+		return astra::link_tools::result_objective(true, -1);
+	}
+	// the objective's pins not finished yet: inactive AND active. A tracked objective's map pins stay "inactive" in the
+	// journal (2026-12-11, live: active alone gave -1, any state 1443.1 m with the HUD at 1.4 km); a succeeded or
+	// failed pin is a place already done with
+	alignas(16) uint8_t filter[64] = {};
+	for (auto p : g.filter->props)
+		if (p && p->valueOffset < sizeof(filter) && (p->name == "inactive" || p->name == "active"))
+			filter[p->valueOffset] = 1;
+	float metres = -1;
+	if (!invoke(j.jm.GetPtr(), g.distance, &metres, { &t, filter }))
+	{
+		refused = "failed";
+		return std::string();
+	}
+	logf("objective: nearest pin %.1f m", metres);
+	return astra::link_tools::result_objective(true, metres < 0 || metres > 1e7f ? -1.0 : double(metres));
+}
+
+std::string tool_call_car(const ToolGame &g, IScriptable *player, IScriptable *vehicle, const char *&refused)
+{
+	if (vehicle)
+		return astra::link_tools::result_status("in_vehicle");
+	bool restricted = true;
+	if (!call(player, g.restricted, &restricted))
+	{
+		refused = "failed";
+		return std::string();
+	}
+	if (restricted)
+		return astra::link_tools::result_status("not_allowed_here");
+	if (!invoke(player, g.summon, nullptr, {}))
+	{
+		refused = "failed";
+		return std::string();
+	}
+	return astra::link_tools::result_status("called");
+}
+
+// A radio call answered once the car has switched (its state changes a frame or more after the call).
+struct RadioAnswer
+{
+	std::string id;
+	ULONGLONG at = 0;
+	bool wanted_on = false;
+};
+
+std::string radio_now(const ToolGame &g, IScriptable *vehicle, bool wanted_on)
+{
+	bool on = wanted_on;
+	uint32_t index = 0;
+	std::string station;
+	if (vehicle && call(vehicle, g.radio_active, &on) && on && call(vehicle, g.radio_index, &index))
+		station = astra::link_tools::station_id(enum_name(g.stations, int64_t(index)));
+	return astra::link_tools::result_radio("done", on, station.empty() ? nullptr : station.c_str());
+}
+
+void serve_tools(astra::link_tools::Moment m, const Handle<IScriptable> &player, IScriptable *vehicle, IScriptable *times)
+{
+	if (!g_addon.link_tools || !g_addon.link_take_call || !g_addon.link_result || !g_addon.link_world)
+		return; // an add-on before provider API 8
+	static bool world_said = false;
+	if (!world_said)
+	{
+		world_said = true;
+		g_addon.link_world(1); // one player, alone in V's world (the add-on says it again at every new session)
+	}
+	const ToolGame &g = g_tools;
+	const ULONGLONG now = GetTickCount64();
+	// the journal only when it is asked for: at the names' look (every 2 s) and for a call
+	Journal j;
+	bool have_j = false;
+	const auto jr = [&]() -> const Journal & {
+		if (!have_j && player)
+			have_j = true, j = journal();
+		return j;
+	};
+	if (!g.looked && m.in_world && player)
+		look_up_tools(player.GetPtr(), jr());
+	static ULONGLONG names_at = 0;
+	static std::string named;
+	if (now >= names_at)
+	{
+		names_at = now + 2000;
+		const std::string names = astra::link_tools::names([&](Tool t) { return tool_found(t, g, jr(), times); });
+		if (names != named)
+		{
+			named = names;
+			g_addon.link_tools(names.c_str());
+			logf("Astra Link: tools %s", names.c_str());
+		}
+	}
+	static RadioAnswer radio;
+	if (!radio.id.empty() && now >= radio.at)
+	{
+		const std::string data = radio_now(g, vehicle, radio.wanted_on);
+		g_addon.link_result(radio.id.c_str(), 1, data.c_str());
+		logf("Astra Link: call radio -> %s", data.c_str());
+		radio.id.clear();
+	}
+	char id[129], tool[33], args[1024];
+	for (int n = 0; n < 4 && g_addon.link_take_call(id, sizeof id, tool, sizeof tool, args, sizeof args) == 1; ++n)
+	{
+		if (n == 0 && m.in_world && player)
+		{
+			bool ok = false;
+			m.dead = v_health(player.GetPtr(), ok) <= 0.0f && ok;
+		}
+		const Tool t = astra::link_tools::tool_of(tool);
+		const char *refused = tool_found(t, g, jr(), times) ? astra::link_tools::refusal(t, m) : "unknown_tool";
+		std::string data;
+		if (!refused)
+			switch (t)
+			{
+			case Tool::money: data = tool_money(g, player, refused); break;
+			case Tool::time: data = tool_time(times, refused); break;
+			case Tool::objective: data = tool_objective(g, jr(), refused); break;
+			case Tool::call_car: data = tool_call_car(g, player.GetPtr(), vehicle, refused); break;
+			case Tool::radio:
+			{
+				const astra::link_tools::RadioDo d = astra::link_tools::radio_do(args);
+				if (d == astra::link_tools::RadioDo::bad)
+					refused = "bad_args";
+				else if (!vehicle)
+					data = astra::link_tools::result_radio("not_in_vehicle", false, nullptr);
+				else if (!radio.id.empty())
+					refused = "busy"; // the last radio call is still being answered
+				else
+				{
+					bool on = false;
+					call(vehicle, g.radio_active, &on);
+					bool want = d != astra::link_tools::RadioDo::off;
+					bool done = true;
+					if (want != on || d == astra::link_tools::RadioDo::off)
+						done = invoke(vehicle, g.radio_toggle, nullptr, { &want });
+					if (done && d == astra::link_tools::RadioDo::next)
+						done = invoke(vehicle, g.radio_next, nullptr, {});
+					if (!done)
+						refused = "failed";
+					else
+					{
+						radio.id = id, radio.at = now + 600, radio.wanted_on = want;
+						logf("Astra Link: call radio (%s) - answered in 0.6 s", args);
+						continue;
+					}
+				}
+				break;
+			}
+			case Tool::stop: data = astra::link_tools::result_status("stopped"); break;
+			case Tool::none: refused = "unknown_tool"; break;
+			}
+		g_addon.link_result(id, refused ? 0 : 1, refused ? refused : data.c_str());
+		logf("Astra Link: call %s -> %s", tool, refused ? refused : data.c_str());
+	}
+}
+
 void send_facts(IScriptable *player)
 {
 	const ULONGLONG now = GetTickCount64();
@@ -1930,6 +2230,17 @@ void tick()
 	const bool in_world =
 		steady.step(GetTickCount64(), have_cam && have_player && !(paused || in_menu || world_still || settling));
 	const bool link_quiet = !in_world || photo || scene;
+	// her tools: V's world counts from the moment it held (as the context's) until a load or V gone - a pause or a menu
+	// keeps it, so the player who stops to talk can still ask; an action then is `busy`
+	static bool played = false;
+	if (in_world)
+		played = true;
+	else if (!have_player || (world_still && !in_menu && !paused))
+		played = false;
+	astra::link_tools::Moment moment;
+	moment.in_world = played && have_player;
+	moment.busy = paused || in_menu || photo || scene || settling || world_still;
+	serve_tools(moment, have_player ? player : Handle<IScriptable>(), mounted ? vehicle.GetPtr() : nullptr, times);
 	if (hidden)
 	{
 		set_visible(0);

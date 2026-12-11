@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "hour",
+    "minute",
+    "sun_up"
+  ],
+  "properties": {
+    "hour": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 23,
+      "description": "The game's clock, the hour"
+    },
+    "minute": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 59
+    },
+    "sun_up": {
+      "type": "boolean",
+      "description": "The sun is above the horizon"
+    },
+    "to_sunset_min": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1440,
+      "description": "Game minutes until the sun sets"
+    },
+    "to_sunrise_min": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1440,
+      "description": "Game minutes until the sun rises"
+    }
+  }
+}

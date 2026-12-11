@@ -2,8 +2,9 @@
 """The add-on's Astra Link against a stand-in daemon (tools/link-mock.py): tests/gamelink_driver.cpp - the real
 src/gamelink.cpp, its thread and the WebSocket client - run with ASTRA_LINK_FILE naming the mock's link file, then both
 sides read. Checks the handshake the daemon demands, that the first hello spends the file's token, that a dropped
-session resumes (never spending the token again) and hears the context again, the rates, quiet, a call answered
-unknown_tool, and that `end` stops it for good.
+session resumes (never spending the token again) and hears the context again, the rates, quiet, a call for a tool
+the provider does not run answered unknown_tool and one it runs answered with its data, `world{alone:true}` in every
+session, and that `end` stops it for good.
 
     py tests/gamelink_mock_test.py <gamelink_driver.exe> [<scratch dir>]
 
@@ -36,17 +37,20 @@ def expect(ok, what):
 
 async def run(driver, scratch):
     link_file = os.path.join(scratch, "profile", "link", "astra-link.json")
-    granted = {"tools": [], "triggers": [], "events": ["session_started", "player_hurt", "player_died"], "context": True,
-               "skill": False, "speaks": True}
+    granted = {"tools": ["game_0123abcd_money"], "triggers": [], "events": ["session_started", "player_hurt", "player_died"],
+               "context": True, "skill": False, "speaks": True, "acts": True}
     d = link_mock.MockDaemon(link_file, "astra.cyberpunk2077", granted, os.path.join(scratch, "mock.jsonl"))
     await d.start()
     env = dict(os.environ, ASTRA_LINK_FILE=link_file)
     cmd = ([os.environ["WINE"]] if os.environ.get("WINE") else []) + [driver, "12"]
     proc = await asyncio.create_subprocess_exec(*cmd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-    # the script: a call at 3 s, a dropped connection at 5 s (the client resumes), the end at 9 s
+    # the script: a call at 3 s and one for its tool at 3.5 s, a dropped connection at 5 s (the client resumes), the
+    # end at 9 s
     await asyncio.sleep(3)
     await d.call_live()
-    await asyncio.sleep(2)
+    await asyncio.sleep(0.5)
+    await d.call_live("game_0123abcd_money", {"currency": "eddies"})
+    await asyncio.sleep(1.5)
     await d.drop_live()
     await asyncio.sleep(4)
     await d.end_live("game_exited")
@@ -104,7 +108,12 @@ def main():
     calls = [x["msg"] for x in sent if x["msg"].get("t") == "call"]
     results = [x["msg"] for x in got if x["msg"].get("t") == "result"]
     expect(calls and results and results[0] == {"t": "result", "id": calls[0]["id"], "ok": False, "error": "unknown_tool"},
-           "a call is answered unknown_tool with its id")
+           "a call for a tool the provider does not run is answered unknown_tool with its id")
+    expect(len(calls) == 2 and len(results) == 2 and results[1] == {"t": "result", "id": calls[1]["id"], "ok": True, "data": {"eddies": 1234}},
+           "a call for its tool is taken on the game's thread and answered with its data")
+    expect(any(l == 'call money {"currency":"eddies"}' for l in out), "the provider got the tool's declared name and its args")
+    expect(on(c1, "world") == [{"t": "world", "alone": True}] and on(c2, "world") == [{"t": "world", "alone": True}],
+           "alone, said before any session, goes once in each session (a resumed one takes the player as not alone)")
     end_at = next((x["at"] for x in sent if x["msg"].get("t") == "end"), None)
     expect(end_at is not None and not [x for x in hellos if x["at"] > end_at], "after end, no hello again")
     states = [l for l in out if l.startswith("state ")]
