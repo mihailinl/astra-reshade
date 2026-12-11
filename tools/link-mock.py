@@ -13,6 +13,10 @@ Every message from the game is written as one JSON line to --log (and to stdout 
     py tools/link-mock.py --link-file <profile>/link/astra-link.json --integration astra.cyberpunk2077
         [--granted '{"events":["player_died"],"context":true,"speaks":true}'] [--log link-mock.jsonl]
         [--drop-after 5] [--call-after 3] [--grants-after 8 '{...}'] [--end-after 20 game_exited] [--exit-after 60]
+        [--calls-from calls.txt]
+--calls-from: a file it reads every half second; each line added to it is one call to the live session, `<tool>
+[<args as one JSON object>]` by the tool's declared name (sent as game_0123abcd_<tool>, the daemon's exposed form) - a
+live check calls the game's tools one by one, at the moment it chooses.
 
 What it does NOT do that the daemon does: check data against the integration's schemas, turns, tools, the consent
 digest, the catalogue. It is for the client's side of the wire.
@@ -358,6 +362,29 @@ class MockDaemon:
             await self.server.wait_closed()
 
 
+async def calls_from(d, path):
+    """Each line added to `path` is one call: `<tool> [<args JSON>]`."""
+    done = 0
+    while True:
+        try:
+            with open(path, encoding="utf-8") as f:
+                lines = [ln.strip() for ln in f.read().splitlines()]
+        except OSError:
+            lines = []
+        for line in lines[done:]:
+            if line:
+                name, _, rest = line.partition(" ")
+                try:
+                    a = json.loads(rest) if rest.strip() else {}
+                except ValueError:
+                    print(f"link-mock: --calls-from: not JSON args: {rest!r}", flush=True)
+                    continue
+                print(f"link-mock: call {name} {json.dumps(a)}", flush=True)
+                await d.call_live("game_0123abcd_" + name, a)
+        done = max(done, len(lines))
+        await asyncio.sleep(0.5)
+
+
 async def main_async(args):
     d = MockDaemon(args.link_file, args.integration, json.loads(args.granted), args.log, args.verbose)
     await d.start()
@@ -373,6 +400,8 @@ async def main_async(args):
         plan.append((float(args.grants_after[0]), lambda: d.grants_live(g)))
     if args.end_after is not None:
         plan.append((float(args.end_after[0]), lambda: d.end_live(args.end_after[1])))
+    if args.calls_from:
+        asyncio.ensure_future(calls_from(d, args.calls_from))
     plan.sort(key=lambda p: p[0])
     for at, act in plan:
         await asyncio.sleep(max(0.0, at - (time.monotonic() - t0)))
@@ -394,6 +423,7 @@ def main():
     p.add_argument("--grants-after", nargs=2, metavar=("SECONDS", "JSON"))
     p.add_argument("--end-after", nargs=2, metavar=("SECONDS", "REASON"))
     p.add_argument("--exit-after", type=float, default=3600)
+    p.add_argument("--calls-from")
     args = p.parse_args()
     try:
         asyncio.run(main_async(args))
