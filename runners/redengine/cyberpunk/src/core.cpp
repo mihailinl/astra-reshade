@@ -1911,7 +1911,7 @@ struct PetLab
 	int said = 0;
 	ent::EntityID id{};
 	Handle<IScriptable> dev;
-	bool pending = false, playing = false, looked = false;
+	bool pending = false, playing = false, looked = false, codeware = false;
 	ULONGLONG spawned_at = 0, read_at = 0, stop_at = 0;
 	CBaseFunction *spawn = nullptr, *despawn = nullptr, *find = nullptr, *get_ws = nullptr;
 } g_pet;
@@ -1983,6 +1983,92 @@ bool pet_args(CBaseFunction *fn, StackArgs_t &args, std::vector<ArgBox> &boxes, 
 	return true;
 }
 
+// Codeware's DynamicEntitySystem (a RED4ext plugin; the vanilla game has no script spawner of an .ent - CET's
+// exEntitySpawner is CET's): a DynamicEntitySpec (templatePath, position, orientation, ...) handed to CreateEntity. Every
+// property is set only when its RTTI type is the one expected; the spec's properties and CreateEntity's signature are
+// logged once.
+IScriptable *codeware_des()
+{
+	static const char *const kDes[] = { "DynamicEntitySystem", nullptr };
+	return game_system(kDes);
+}
+
+bool pet_spawn_codeware(const char *ent_path, const Vector4 &pos, const Quaternion &rot, ent::EntityID &out)
+{
+	CClass *spec_cls = find_class("DynamicEntitySpec");
+	IScriptable *des = codeware_des();
+	if (!spec_cls || !des)
+	{
+		logf("pet: no Codeware (DynamicEntitySpec %p, DynamicEntitySystem %p)", spec_cls, des);
+		return false;
+	}
+	CBaseFunction *create = des->GetType()->GetFunction("CreateEntity");
+	static bool said = false;
+	if (!said)
+	{
+		said = true;
+		DynArray<CProperty *> props;
+		spec_cls->GetProperties(props);
+		std::string line;
+		for (CProperty *pr : props)
+			line += std::string(" ") + (pr->name.ToString() ? pr->name.ToString() : "?") + ":" + type_name(pr->type);
+		logf("pet: DynamicEntitySpec props:%s", line.c_str());
+		logf("pet: DynamicEntitySystem %s", fn_sig(create).c_str());
+	}
+	if (!create || create->params.size() != 1 || !create->returnType ||
+		type_name(create->returnType->type) != "entEntityID")
+	{
+		logf("pet: CreateEntity not as expected - not called");
+		return false;
+	}
+	Handle<IScriptable> spec(static_cast<IScriptable *>(spec_cls->CreateInstance(true)));
+	if (!spec)
+		return false;
+	red::ResourceReferenceScriptToken tok{};
+	tok.resource = RaRef<CResource>(ResourcePath(ent_path));
+	bool yes = true, no = false;
+	auto put = [&](const char *name, const char *want, void *v) {
+		CProperty *pr = spec_cls->GetProperty(name);
+		if (!pr || type_name(pr->type) != want)
+		{
+			logf("pet: spec.%s: %s, not %s - not set", name, pr ? type_name(pr->type).c_str() : "missing", want);
+			return;
+		}
+		pr->type->Assign(pr->GetValuePtr<uint8_t>(spec.GetPtr()), v);
+	};
+	Vector4 p = pos;
+	Quaternion q = rot;
+	put("templatePath", "raRef:CResource", &tok.resource);
+	put("position", "Vector4", &p);
+	put("orientation", "Quaternion", &q);
+	put("alwaysSpawned", "Bool", &yes);
+	put("spawnInView", "Bool", &yes);
+	put("persistState", "Bool", &no);
+	put("persistSpawn", "Bool", &no);
+	StackArgs_t args;
+	args.emplace_back(create->params[0]->type, &spec);
+	out = ent::EntityID{};
+	const bool ok = ExecuteFunction(des, create, &out, args);
+	logf("pet: Codeware CreateEntity(%s) ok=%d id=%llu", ent_path, ok, static_cast<unsigned long long>(out.hash));
+	return ok && out.hash;
+}
+
+void pet_despawn_codeware(ent::EntityID id)
+{
+	IScriptable *des = codeware_des();
+	CBaseFunction *del = des ? des->GetType()->GetFunction("DeleteEntity") : nullptr;
+	if (!del || del->params.size() != 1 || type_name(del->params[0]->type) != "entEntityID")
+	{
+		logf("pet: DeleteEntity %s - not called", fn_sig(del).c_str());
+		return;
+	}
+	StackArgs_t args;
+	args.emplace_back(del->params[0]->type, &id);
+	bool ok = false;
+	const bool ran = ExecuteFunction(des, del, del->returnType ? &ok : nullptr, args);
+	logf("pet: Codeware DeleteEntity ran=%d ok=%d", ran, ok);
+}
+
 void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quaternion &prot)
 {
 	const ULONGLONG now = GetTickCount64();
@@ -2036,7 +2122,7 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 				g_pet.playing = g_pet.pending = false;
 				g_pet.stop_at = now + 3000;
 			}
-			else if (g_pet.spawn && player)
+			else if (player)
 			{
 				wchar_t wb[512];
 				char ent_path[512];
@@ -2051,6 +2137,15 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 				wt.Position.y.Bits = static_cast<int32_t>((ppos.Y + fy * ahead) * 131072.0f);
 				wt.Position.z.Bits = static_cast<int32_t>(ppos.Z * 131072.0f);
 				wt.Orientation = prot;
+				if (!g_pet.spawn)
+				{
+					Vector4 at{ ppos.X + fx * ahead, ppos.Y + fy * ahead, ppos.Z, 1 };
+					g_pet.codeware = true;
+					g_pet.pending = pet_spawn_codeware(ent_path, at, prot, g_pet.id);
+					g_pet.playing = false;
+					g_pet.spawned_at = now;
+					return;
+				}
 				red::ResourceReferenceScriptToken tok{};
 				tok.resource = RaRef<CResource>(ResourcePath(ent_path));
 				StackArgs_t args;
@@ -2154,7 +2249,9 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 	if (g_pet.stop_at && now >= g_pet.stop_at)
 	{
 		g_pet.stop_at = 0;
-		if (g_pet.dev && g_pet.despawn)
+		if (g_pet.codeware && g_pet.id.hash)
+			pet_despawn_codeware(g_pet.id);
+		else if (g_pet.dev && g_pet.despawn)
 		{
 			StackArgs_t args;
 			std::vector<ArgBox> boxes;
