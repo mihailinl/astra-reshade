@@ -5,7 +5,7 @@
 //   ntdll_is_wine()        ntdll exports wine_get_version: Wine itself, not a variable that says so
 //   app_id()               the Steam appid of this launch (SteamAppId, else SteamGameId)
 //   profile_dir()          Astra's profile for this game, <astra games root>/<appid>/ (config_rules::steam_profile_dir)
-//   root_pieces()          what the games root is built from, read ONCE for games_root() and profile_dir() alike
+//   root_pieces()          what the games root is built from: read once per start and handed to every one below
 //   local_drive_path()     an -AstraConfig path on a local drive: never a share, nor a mapped network drive
 //   games_root()           Astra's games root, <astra games root>/ (config_rules::astra_games_root)
 //   astra_config_path()    the -AstraConfig to take: local, a file in one profile once made full ("" refused)
@@ -93,10 +93,9 @@ namespace steam_env
 		return p;
 	}
 
-	/// Astra's games root for this process (config_rules::astra_games_root, from root_pieces() as profile_dir below).
-	inline std::wstring games_root()
+	/// Astra's games root (config_rules::astra_games_root, from the same pieces as profile_dir below).
+	inline std::wstring games_root(const RootPieces &p)
 	{
-		const RootPieces p = root_pieces();
 		return config_rules::astra_games_root(p.wine, p.home, p.xdg_data_home, p.appdata);
 	}
 
@@ -107,7 +106,7 @@ namespace steam_env
 	/// <games root>/<profile>/<file> (config_rules::profile_file): the one place Astra's launcher writes it (the stage
 	/// B security review, S2/S3). What is checked is what is used: the full path, never the string given; its profile
 	/// is astra_config_profile().
-	inline std::wstring astra_config_path(const std::wstring &arg)
+	inline std::wstring astra_config_path(const std::wstring &arg, const RootPieces &root)
 	{
 		if (!local_drive_path(arg) || !config_rules::names_a_file(arg))
 			return std::wstring();
@@ -116,23 +115,28 @@ namespace steam_env
 		if (n == 0 || n >= 1024)
 			return std::wstring();
 		const std::wstring path(full, n);
-		return config_rules::profile_file(path, games_root()) ? path : std::wstring();
+		return config_rules::profile_file(path, games_root(root)) ? path : std::wstring();
 	}
 
 	/// The profile of an -AstraConfig astra_config_path() took: <games root>/<its folder>/, spelled as profile_dir()
 	/// spells it (config_rules::profile_dir_of); "" for "".
-	inline std::wstring astra_config_profile(const std::wstring &path)
+	inline std::wstring astra_config_profile(const std::wstring &path, const RootPieces &root)
 	{
-		return path.empty() ? std::wstring() : config_rules::profile_dir_of(path, games_root());
+		return path.empty() ? std::wstring() : config_rules::profile_dir_of(path, games_root(root));
 	}
 
 	/// <astra games root>/<appid>/ with its trailing separator, "" when this launch has no appid. Under Wine the root
 	/// comes from the Unix $HOME/$XDG_DATA_HOME, which no Wine gives this process under those names (root_pieces):
 	/// Wine 11+ renames them WINE_HOST_HOME / WINE_HOST_XDG_DATA_HOME (seen live under proton-cachyos-slr and WineHQ's
 	/// wine 11.0); Wine 10 and older keep XDG_DATA_HOME and drop HOME, leaving WINEHOMEDIR (Ubuntu's wine 9.0).
+	inline std::wstring profile_dir(const RootPieces &p)
+	{
+		return config_rules::steam_profile_dir(p.wine, app_id(), p.home, p.xdg_data_home, p.appdata);
+	}
+
+	/// profile_dir() for a caller that needs nothing else of the root (the add-on's Link session, src/main.cpp).
 	inline std::wstring profile_dir()
 	{
-		const RootPieces p = root_pieces();
-		return config_rules::steam_profile_dir(p.wine, app_id(), p.home, p.xdg_data_home, p.appdata);
+		return profile_dir(root_pieces());
 	}
 }

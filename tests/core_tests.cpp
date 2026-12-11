@@ -2640,6 +2640,29 @@ static void test_config_rules()
 	CHECK(!wine_no_root_why(off_z).empty() && wine_no_root_why(off_z).find(L'\n') == std::wstring::npos);
 	wenv.ntdll_is_wine = false;
 	CHECK(wine_no_root_why(wenv).find(L"wine_get_version") != std::wstring::npos);
+	// the #6 review, S3: a part ending in a dot or a space is no part Windows keeps (it drops them), so HOME=/home/a.
+	// gave the root Z:/home/a./..., an -AstraConfig was refused while a start with no argv opened /home/a/...; one rule
+	// (windows_stable_part) for a root's parts and an -AstraConfig's last part
+	using config_rules::windows_stable_part;
+	CHECK(windows_stable_part(L"a") && windows_stable_part(L".local") && windows_stable_part(L"a.ini") && windows_stable_part(L" a"));
+	CHECK(!windows_stable_part(L"a.") && !windows_stable_part(L"a ") && !windows_stable_part(L".") && !windows_stable_part(L"..") &&
+		!windows_stable_part(L"...") && !windows_stable_part(L""));
+	CHECK(!plain_parts(L"/home/a.") && !plain_parts(L"/home/a./x") && !plain_parts(L"Z:/home/a /x") && plain_parts(L"/home/a.b/x"));
+	CHECK(astra_games_root(true, L"/home/a.", L"", L"").empty() && astra_games_root(true, L"", L"/data./x", L"").empty());
+	CHECK(root_of(wine_dirs(L"/home/a.", L"", L"", L"\\??\\Z:\\home\\a.")).empty());
+	CHECK(!names_a_file(L"C:\\R\\games\\4242\\astra-reshade.ini.") && !names_a_file(L"C:\\R\\games\\4242\\astra-reshade.ini "));
+	CHECK(!profile_file(win_root + L"4242.\\a.ini", win_root) && !profile_file(win_root + L"4242\\a.ini.", win_root));
+	// DirFault: one verdict for the root and the WARN's reason
+	using config_rules::DirFault;
+	CHECK(config_rules::unix_dir_fault(L"") == DirFault::unset && config_rules::unix_dir_fault(L"x/y") == DirFault::relative);
+	CHECK(config_rules::unix_dir_fault(L"/home/a.") == DirFault::odd_part && config_rules::unix_dir_fault(L"/home/a") == DirFault::none);
+	CHECK(config_rules::wine_home_fault(L"") == DirFault::unset && config_rules::wine_home_fault(L"\\??\\unix\\home\\a") == DirFault::off_z);
+	CHECK(config_rules::wine_home_fault(L"\\??\\Z:\\home\\a.") == DirFault::odd_part && config_rules::wine_home_fault(L"\\??\\Z:\\home\\a") == DirFault::none);
+	config_rules::WineEnv dot_home;
+	dot_home.ntdll_is_wine = true;
+	dot_home.host_home = L"/home/a.";
+	dot_home.winehomedir = L"\\??\\Z:\\home\\a.";
+	CHECK(wine_no_root_why(dot_home).find(L"trailing dot") != std::wstring::npos);
 
 	// the port and token: the first source present decides BOTH, never a mix
 	using config_rules::BridgeSource;
