@@ -1498,7 +1498,7 @@ void send_link(bool shown, bool quiet, const HealthRead &health, IScriptable *ti
 //   time       the game's clock (TimeSystem.GetGameTime, as the context's hour) and the sun's path (common/sun.hpp, as
 //              her light)
 //   objective  JournalManager.GetTrackedEntry (as goal_reached) and GetDistanceToNearestMappin(objective, a filter of
-//              its active pins) -> Float metres; a tracked entry that is no gameJournalQuestObjective has no distance
+//              its pins not finished: inactive + active) -> Float metres; a tracked entry that is no gameJournalQuestObjective has no distance
 //   call_car   V's own call: PlayerPuppet.IsCallingVehicleRestricted() -> `not_allowed_here`, else
 //              SendSummonVehicleQuickSlotsManagerRequest() (what the call button sends); `in_vehicle` when V rides
 //   radio      the radio of the car V is in (vehicleBaseObject): ToggleRadioReceiver(on), NextRadioReceiverStation(),
@@ -1629,17 +1629,24 @@ std::string tool_objective(const ToolGame &g, const Journal &j, const char *&ref
 	if (!e)
 		return astra::link_tools::result_objective(false, -1);
 	if (!e->GetType()->IsA(g.objective))
+	{
+		logf("objective: the tracked entry is a %s", e->GetType()->GetName().ToString());
 		return astra::link_tools::result_objective(true, -1);
+	}
+	// the objective's pins not finished yet: inactive AND active. A tracked objective's map pins stay "inactive" in the
+	// journal (2026-12-11, live: active alone gave -1, any state 1443.1 m with the HUD at 1.4 km); a succeeded or
+	// failed pin is a place already done with
 	alignas(16) uint8_t filter[64] = {};
 	for (auto p : g.filter->props)
-		if (p && p->name == "active" && p->valueOffset < sizeof(filter))
-			filter[p->valueOffset] = 1; // the objective's pins that are active now
+		if (p && p->valueOffset < sizeof(filter) && (p->name == "inactive" || p->name == "active"))
+			filter[p->valueOffset] = 1;
 	float metres = -1;
 	if (!invoke(j.jm.GetPtr(), g.distance, &metres, { &t, filter }))
 	{
 		refused = "failed";
 		return std::string();
 	}
+	logf("objective: nearest pin %.1f m", metres);
 	return astra::link_tools::result_objective(true, metres < 0 || metres > 1e7f ? -1.0 : double(metres));
 }
 
