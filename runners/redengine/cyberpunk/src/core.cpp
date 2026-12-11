@@ -23,6 +23,8 @@
 #include <RED4ext/Scripting/Natives/Generated/game/StatsObjectID.hpp>
 #include <RED4ext/Scripting/Natives/ScriptGameInstance.hpp>
 #include <RED4ext/Scripting/Natives/Transform.hpp>
+#include <RED4ext/Scripting/Natives/Generated/WorldTransform.hpp>
+#include <RED4ext/Scripting/Natives/Generated/red/ResourceReferenceScriptToken.hpp>
 #include <RED4ext/Scripting/Stack.hpp>
 #include <RED4ext/Scripting/Utils.hpp>
 
@@ -1899,6 +1901,274 @@ double tick_clock(uint64_t sim_ticks, bool &sim)
 	return sim ? double(sim_ticks) / 1e7 : qpc_seconds();
 }
 
+// ---- stage D lab: a workspot on V (the [debug] Pet* keys of AstraRED4.ini; nothing happens without them) ----
+// PetLab = <n>: a NEW non-zero n spawns PetEnt (an entity template holding a workWorkspotResourceComponent) at V's feet,
+// facing his way, and plays its PetComponent workspot on V (PetFreeCamera = 1: the player may look around); PetAnim, if
+// set, then jumps to that animation of the workspot. PetLab = 0 takes V out and despawns the device. Every signature it
+// calls is logged; a parameter of a type it cannot fill stops it with a log line (no guessing at a native's ABI).
+struct PetLab
+{
+	int said = 0;
+	ent::EntityID id{};
+	Handle<IScriptable> dev;
+	bool pending = false, playing = false, looked = false;
+	ULONGLONG spawned_at = 0, read_at = 0, stop_at = 0;
+	CBaseFunction *spawn = nullptr, *despawn = nullptr, *find = nullptr, *get_ws = nullptr;
+} g_pet;
+
+std::string fn_sig(CBaseFunction *fn)
+{
+	if (!fn)
+		return "(missing)";
+	std::string s = fn->shortName.ToString() ? fn->shortName.ToString() : "?";
+	s += "(";
+	for (uint32_t i = 0; i < fn->params.size(); i++)
+	{
+		if (i)
+			s += ", ";
+		auto p = fn->params[i];
+		if (p->flags.isOut)
+			s += "out ";
+		if (p->flags.isOptional)
+			s += "opt ";
+		s += p->name.ToString() ? p->name.ToString() : "?";
+		s += ": " + type_name(p->type);
+	}
+	s += ") -> ";
+	s += fn->returnType ? type_name(fn->returnType->type) : "void";
+	return s;
+}
+
+struct ArgBox
+{
+	alignas(16) uint8_t b[64];
+};
+
+// Fill `fn`'s arguments: pick(type name, how many of that type came before) gives a pointer or nullptr; an unpicked
+// parameter gets zeroes when zeroes are a valid value of its type (an enum, a number, a Bool, a CName = None, a null
+// handle, a zero vector), else the call is refused.
+template <class Pick>
+bool pet_args(CBaseFunction *fn, StackArgs_t &args, std::vector<ArgBox> &boxes, Pick pick)
+{
+	boxes.clear();
+	boxes.reserve(fn->params.size());
+	std::vector<std::string> seen;
+	for (uint32_t i = 0; i < fn->params.size(); i++)
+	{
+		rtti::IType *t = fn->params[i]->type;
+		const std::string tn = type_name(t);
+		int nth = 0;
+		for (auto &s : seen)
+			if (s == tn)
+				nth++;
+		seen.push_back(tn);
+		void *v = pick(tn, nth);
+		if (!v)
+		{
+			const bool zero_ok = (t && t->GetType() == rtti::ERTTIType::Enum) || tn == "Bool" || tn == "Float" ||
+				tn == "Int32" || tn == "Uint32" || tn == "Int64" || tn == "Uint64" || tn == "Uint8" || tn == "CName" ||
+				tn == "Vector4" || tn == "Quaternion" || tn == "EulerAngles" || tn == "TweakDBID" || tn == "entEntityID" ||
+				tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0;
+			if (!zero_ok)
+			{
+				logf("pet: %s - parameter %u of type %s: no value, the call is not made", fn_sig(fn).c_str(), i, tn.c_str());
+				return false;
+			}
+			boxes.push_back(ArgBox{});
+			std::memset(boxes.back().b, 0, sizeof(ArgBox));
+			v = boxes.back().b;
+		}
+		args.emplace_back(t, v);
+	}
+	return true;
+}
+
+void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quaternion &prot)
+{
+	const ULONGLONG now = GetTickCount64();
+	if (now >= g_pet.read_at)
+	{
+		g_pet.read_at = now + 300;
+		const std::wstring path = g_dir + L"AstraRED4.ini";
+		const int want = static_cast<int>(ini_float(L"debug", L"PetLab", 0, path));
+		if (want != g_pet.said)
+		{
+			const int was = g_pet.said;
+			g_pet.said = want;
+			if (!g_pet.looked)
+			{
+				g_pet.looked = true;
+				g_pet.spawn = find_class_static("exEntitySpawner", "Spawn");
+				g_pet.despawn = find_class_static("exEntitySpawner", "Despawn");
+				g_pet.find = find_class_static("ScriptGameInstance", "FindEntityByID");
+				g_pet.get_ws = find_class_static("ScriptGameInstance", "GetWorkspotSystem");
+				logf("pet: spawn %s", fn_sig(g_pet.spawn).c_str());
+				logf("pet: despawn %s", fn_sig(g_pet.despawn).c_str());
+				logf("pet: find %s", fn_sig(g_pet.find).c_str());
+				logf("pet: workspot system %s", fn_sig(g_pet.get_ws).c_str());
+			}
+			Handle<IScriptable> ws;
+			ScriptGameInstance gi;
+			if (g_pet.get_ws)
+				invoke(nullptr, g_pet.get_ws, &ws, { &gi });
+			if (ws && was == 0)
+				for (const char *n : { "PlayInDevice", "SendJumpToAnimEnt", "StopInDevice", "SendFastExitSignal", "IsActorInWorkspot" })
+					logf("pet: workspot %s", fn_sig(ws->GetType()->GetFunction(n)).c_str());
+			if (want == 0)
+			{
+				// out of the workspot, the device despawned a moment later
+				CBaseFunction *stop = ws ? ws->GetType()->GetFunction("StopInDevice") : nullptr;
+				if (stop && player)
+				{
+					StackArgs_t args;
+					std::vector<ArgBox> boxes;
+					Handle<IScriptable> pl = player;
+					bool instant = ini_float(L"debug", L"PetInstantExit", 0, path) > 0;
+					if (pet_args(stop, args, boxes, [&](const std::string &tn, int nth) -> void * {
+							if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
+								return nth == 0 ? &pl : nullptr;
+							if (tn == "Bool")
+								return &instant;
+							return nullptr;
+						}))
+						logf("pet: StopInDevice %d", ExecuteFunction(ws.GetPtr(), stop, nullptr, args));
+				}
+				g_pet.playing = g_pet.pending = false;
+				g_pet.stop_at = now + 3000;
+			}
+			else if (g_pet.spawn && player)
+			{
+				wchar_t wb[512];
+				char ent_path[512];
+				GetPrivateProfileStringW(L"debug", L"PetEnt", L"astra\\pet\\handshake_device.ent", wb, 512, path.c_str());
+				WideCharToMultiByte(CP_UTF8, 0, wb, -1, ent_path, sizeof ent_path, nullptr, nullptr);
+				const float ahead = ini_float(L"debug", L"PetAhead", 0, path);
+				// V's forward is local +Y
+				const float x = prot.i, y = prot.j, z = prot.k, w = prot.r;
+				const float fx = 2 * (x * y - w * z), fy = 1 - 2 * (x * x + z * z);
+				WorldTransform wt{};
+				wt.Position.x.Bits = static_cast<int32_t>((ppos.X + fx * ahead) * 131072.0f);
+				wt.Position.y.Bits = static_cast<int32_t>((ppos.Y + fy * ahead) * 131072.0f);
+				wt.Position.z.Bits = static_cast<int32_t>(ppos.Z * 131072.0f);
+				wt.Orientation = prot;
+				red::ResourceReferenceScriptToken tok{};
+				tok.resource = RaRef<CResource>(ResourcePath(ent_path));
+				StackArgs_t args;
+				std::vector<ArgBox> boxes;
+				const std::string ret = g_pet.spawn->returnType ? type_name(g_pet.spawn->returnType->type) : "void";
+				if (ret == "entEntityID" &&
+					pet_args(g_pet.spawn, args, boxes, [&](const std::string &tn, int nth) -> void * {
+						if (tn == "redResourceReferenceScriptToken" && nth == 0)
+							return &tok;
+						if (tn == "WorldTransform" && nth == 0)
+							return &wt;
+						return nullptr;
+					}))
+				{
+					g_pet.id = ent::EntityID{};
+					const bool ok = ExecuteFunction(static_cast<IScriptable *>(nullptr), g_pet.spawn, &g_pet.id, args);
+					logf("pet: Spawn(%s at %.2f %.2f %.2f) ok=%d id=%llu", ent_path, ppos.X, ppos.Y, ppos.Z, ok,
+						static_cast<unsigned long long>(g_pet.id.hash));
+					g_pet.pending = ok && g_pet.id.hash;
+					g_pet.playing = false;
+					g_pet.spawned_at = now;
+				}
+				else
+					logf("pet: Spawn returns %s - not called", ret.c_str());
+			}
+		}
+	}
+	// the device, once it is in the world: V goes into its workspot
+	if (g_pet.pending && g_pet.find && player)
+	{
+		ScriptGameInstance gi;
+		Handle<IScriptable> dev;
+		invoke(nullptr, g_pet.find, &dev, { &gi, &g_pet.id });
+		if (!dev)
+		{
+			if (now - g_pet.spawned_at > 8000)
+			{
+				logf("pet: the device did not appear in 8 s");
+				g_pet.pending = false;
+			}
+			return;
+		}
+		g_pet.pending = false;
+		g_pet.dev = dev;
+		logf("pet: device %s after %llu ms", dev->GetType()->name.ToString(), now - g_pet.spawned_at);
+		Handle<IScriptable> ws;
+		if (g_pet.get_ws)
+			invoke(nullptr, g_pet.get_ws, &ws, { &gi });
+		CBaseFunction *play = ws ? ws->GetType()->GetFunction("PlayInDevice") : nullptr;
+		if (!play)
+		{
+			logf("pet: no PlayInDevice");
+			return;
+		}
+		const std::wstring path = g_dir + L"AstraRED4.ini";
+		wchar_t wb[128];
+		char comp[128], anim[128];
+		GetPrivateProfileStringW(L"debug", L"PetComponent", L"playerWorkspot", wb, 128, path.c_str());
+		WideCharToMultiByte(CP_UTF8, 0, wb, -1, comp, sizeof comp, nullptr, nullptr);
+		GetPrivateProfileStringW(L"debug", L"PetAnim", L"", wb, 128, path.c_str());
+		WideCharToMultiByte(CP_UTF8, 0, wb, -1, anim, sizeof anim, nullptr, nullptr);
+		bool free_cam = ini_float(L"debug", L"PetFreeCamera", 0, path) > 0;
+		CName comp_name(comp);
+		Handle<IScriptable> pl = player;
+		StackArgs_t args;
+		std::vector<ArgBox> boxes;
+		if (pet_args(play, args, boxes, [&](const std::string &tn, int nth) -> void * {
+				if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
+					return nth == 0 ? &g_pet.dev : nth == 1 ? &pl : nullptr;
+				if (tn == "Bool" && nth == 0)
+					return &free_cam;
+				if (tn == "CName" && nth == 0)
+					return &comp_name;
+				return nullptr;
+			}))
+		{
+			const bool ok = ExecuteFunction(ws.GetPtr(), play, nullptr, args);
+			logf("pet: PlayInDevice(component %s, free camera %d) ok=%d", comp, free_cam, ok);
+			g_pet.playing = ok;
+		}
+		CBaseFunction *jump = ws->GetType()->GetFunction("SendJumpToAnimEnt");
+		if (g_pet.playing && anim[0] && jump)
+		{
+			CName anim_name(anim);
+			bool instant = true;
+			StackArgs_t a2;
+			std::vector<ArgBox> b2;
+			if (pet_args(jump, a2, b2, [&](const std::string &tn, int nth) -> void * {
+					if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
+						return nth == 0 ? &pl : nullptr;
+					if (tn == "CName" && nth == 0)
+						return &anim_name;
+					if (tn == "Bool" && nth == 0)
+						return &instant;
+					return nullptr;
+				}))
+				logf("pet: SendJumpToAnimEnt(%s) ok=%d", anim, ExecuteFunction(ws.GetPtr(), jump, nullptr, a2));
+		}
+	}
+	// a stopped device goes 3 s after V left it
+	if (g_pet.stop_at && now >= g_pet.stop_at)
+	{
+		g_pet.stop_at = 0;
+		if (g_pet.dev && g_pet.despawn)
+		{
+			StackArgs_t args;
+			std::vector<ArgBox> boxes;
+			if (pet_args(g_pet.despawn, args, boxes, [&](const std::string &tn, int nth) -> void * {
+					if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
+						return nth == 0 ? &g_pet.dev : nullptr;
+					return nullptr;
+				}))
+				logf("pet: Despawn ok=%d", ExecuteFunction(static_cast<IScriptable *>(nullptr), g_pet.despawn, nullptr, args));
+		}
+		g_pet.dev = Handle<IScriptable>();
+	}
+}
+
 void tick()
 {
 	TickTimer timer;
@@ -2045,6 +2315,8 @@ void tick()
 	}
 	if (have_player)
 		send_facts(player.GetPtr());
+	if (have_player)
+		pet_lab(player, ppos, prot);
 	bool paused = false;
 	if (g_b.paused)
 		call(times, g_b.paused, &paused);
