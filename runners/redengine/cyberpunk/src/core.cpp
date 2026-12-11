@@ -1967,7 +1967,7 @@ bool pet_args(CBaseFunction *fn, StackArgs_t &args, std::vector<ArgBox> &boxes, 
 		{
 			const bool zero_ok = (t && t->GetType() == rtti::ERTTIType::Enum) || tn == "Bool" || tn == "Float" ||
 				tn == "Int32" || tn == "Uint32" || tn == "Int64" || tn == "Uint64" || tn == "Uint8" || tn == "CName" ||
-				tn == "Vector4" || tn == "Quaternion" || tn == "EulerAngles" || tn == "TweakDBID" || tn == "entEntityID" ||
+				tn == "Vector4" || tn == "Vector3" || tn == "Quaternion" || tn == "EulerAngles" || tn == "TweakDBID" || tn == "entEntityID" ||
 				tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0;
 			if (!zero_ok)
 			{
@@ -2102,8 +2102,27 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 					logf("pet: workspot %s", fn_sig(ws->GetType()->GetFunction(n)).c_str());
 			if (want == 0)
 			{
-				// out of the workspot, the device despawned a moment later
-				CBaseFunction *stop = ws ? ws->GetType()->GetFunction("StopInDevice") : nullptr;
+				// out of the workspot, the device despawned a moment later. PetExitMode 1: the workspot's own exit
+				// (SendFastExitSignal, the slow exit when the fast one fails: the auto-transition clip <idle>__to__<player
+				// idle>); 0: StopInDevice, which cuts the clip off.
+				const bool natural = ini_float(L"debug", L"PetExitMode", 0, path) > 0;
+				CBaseFunction *fast = ws ? ws->GetType()->GetFunction("SendFastExitSignal") : nullptr;
+				if (natural && fast && player)
+				{
+					StackArgs_t args;
+					std::vector<ArgBox> boxes;
+					Handle<IScriptable> pl = player;
+					bool no = false, yes = true;
+					if (pet_args(fast, args, boxes, [&](const std::string &tn, int nth) -> void * {
+							if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
+								return nth == 0 ? &pl : nullptr;
+							if (tn == "Bool")
+								return nth == 1 ? &yes : &no; // playSlowExitIfFailed
+							return nullptr;
+						}))
+						logf("pet: SendFastExitSignal (slow exit if it fails) %d", ExecuteFunction(ws.GetPtr(), fast, nullptr, args));
+				}
+				CBaseFunction *stop = ws && !natural ? ws->GetType()->GetFunction("StopInDevice") : nullptr;
 				if (stop && player)
 				{
 					StackArgs_t args;
@@ -2120,7 +2139,7 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 						logf("pet: StopInDevice %d", ExecuteFunction(ws.GetPtr(), stop, nullptr, args));
 				}
 				g_pet.playing = g_pet.pending = false;
-				g_pet.stop_at = now + 3000;
+				g_pet.stop_at = now + (natural ? 6000 : 3000);
 			}
 			else if (player)
 			{
