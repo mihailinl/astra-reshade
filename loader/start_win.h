@@ -4,9 +4,10 @@
 // and The Witcher 3's dsound.dll (runners/redengine/witcher3/src/loader.cpp), whose game folders hold that loader only,
 // while ReShade and the add-on stay in Astra's profile (the owner's choice for Cyberpunk, 2026-12-09, and for The
 // Witcher 3 the same morning); and the Unreal games' dwmapi.dll (loader/dwmapi_proxy.cpp), which takes the helpers,
-// launch() and judge_start() from here and keeps its own UE4SS and chain-mode steps.
-//   launch()            this start: the exe, the -AstraConfig taken (steam_env::astra_config_path: only below Astra's
-//                       games root on a local drive) and the profile it names, else the SteamAppId one
+// launch(), judge_start() and load_our_reshade() from here and keeps its own UE4SS and chain-mode steps.
+//   launch()            this start: the exe, the -AstraConfig taken (steam_env::astra_config_path: a file in one of
+//                       Astra's profiles, on a local drive, as a full path) and that profile (astra_config_profile:
+//                       the games root and one folder), else the SteamAppId one
 //   astra_runs(who)     the whole decision, start_rules::decide over the three below, logged and written to the
 //                       status file as the Unreal loader writes it
 //   judge_start()       -AstraConfig on the command line, or a fresh ${profile}/play-arm.json for this appid, which
@@ -14,6 +15,7 @@
 //                       on a start armed by argv) - loader_rules.h's decisions
 //   reshade_beside()    a ReShade beside the exe (loader_rules::kReShadeNames, judged by its version resource), and
 //                       whether our add-on sits beside it
+//   our_reshade_dll()   ${profile}/reshade/d3d_ReShade64.dll
 //   load_our_reshade()  ${profile}/reshade/d3d_ReShade64.dll with its base path set to that folder (ReShade.ini,
 //                       ReShade.log and the add-on stay there) and its loading check off, both read in ReShade's
 //                       DllMain and put back right after
@@ -258,8 +260,8 @@ namespace start_win
 	{
 		std::wstring exe, exe_dir;
 		std::wstring steam_profile; // <astra games root>/<SteamAppId>/ ("" with no appid)
-		std::wstring profile;       // -AstraConfig's folder when it exists, else steam_profile
-		std::wstring ini_arg;       // -AstraConfig's value ("" none, or refused)
+		std::wstring profile;       // -AstraConfig's profile when it exists, else steam_profile
+		std::wstring ini_arg;       // -AstraConfig's full path ("" none, or refused)
 		bool ini_refused = false;   // an -AstraConfig outside Astra's games root, or not local: as if none was given
 		Log log;                    // ${profile}/astra-loader.log
 	};
@@ -275,7 +277,8 @@ namespace start_win
 		l.ini_arg = steam_env::astra_config_path(arg);
 		l.ini_refused = !arg.empty() && l.ini_arg.empty();
 		l.steam_profile = steam_env::profile_dir();
-		const std::wstring ini_dir = dir_of(l.ini_arg);
+		// its profile from the games root and the one folder checked, never from the string given
+		const std::wstring ini_dir = steam_env::astra_config_profile(l.ini_arg);
 		l.profile = !ini_dir.empty() && is_dir(ini_dir) ? ini_dir : l.steam_profile;
 		l.log.path = config_rules::file_in(l.profile, L"astra-loader.log");
 		l.log.exe = loader_rules::utf8(name_of(l.exe));
@@ -360,14 +363,21 @@ namespace start_win
 		return b;
 	}
 
-	/// Our ReShade from ${profile}/reshade/ (nullptr and `err` when it did not load).
+	/// ${profile}/reshade/d3d_ReShade64.dll, in the profile's own separator ("" without a profile).
+	inline std::wstring our_reshade_dll(const std::wstring &profile)
+	{
+		return profile.empty() ? std::wstring() : profile + L"reshade" + std::wstring(1, profile.back()) + loader_rules::kOurReShadeFile;
+	}
+
+	/// Our ReShade from ${profile}/reshade/ (nullptr and `err` when it did not load), with its base path set to that
+	/// folder and its loading check off for its DllMain only. Every loader loads it here, the Unreal proxy too.
 	inline HMODULE load_our_reshade(const std::wstring &profile, DWORD &err)
 	{
 		err = 0;
 		if (profile.empty())
 			return nullptr;
 		const std::wstring reshade_dir = profile + L"reshade";
-		const std::wstring reshade_dll = reshade_dir + std::wstring(1, profile.back()) + loader_rules::kOurReShadeFile;
+		const std::wstring reshade_dll = our_reshade_dll(profile);
 		std::wstring old_base, old_check;
 		bool had_base = false, had_check = false;
 		set_env(L"RESHADE_BASE_PATH_OVERRIDE", reshade_dir, old_base, had_base);

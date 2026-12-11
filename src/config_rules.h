@@ -4,7 +4,10 @@
 //                    the add-on at the ini it writes into its own profile for this game ([bridge] Port= / Token=)
 //   local_path()     a path on a drive letter, never a share: what an -AstraConfig is taken from
 //   astra_games_root() / inside()   ...and only below Astra's games root, the folder every game's profile lies in
+//   wine_dirs() / wine_home_dir()   under Wine, the Unix $HOME / $XDG_DATA_HOME that root comes from, by any Wine's names
 //   profile_file()   ...exactly one folder below it: <root>/<profile>/<file>, the launcher's ${profile}/astra-reshade.ini
+//   profile_dir_of() the profile such a file names: the root as spelled, and that one folder
+//   names_a_file()   a path's last part is a name, not empty, `.` or `..`
 //   steam_app_id()   SteamAppId / SteamGameId, as Steam gives them to the game's own process (inherited by every
 //                    child, even one started by a launcher that drops OUR argv) - picks the appid out of either
 //   steam_profile_dir()   Astra's profile for this game, found without ANY argv: <astra games root>/<appid>/
@@ -134,6 +137,42 @@ namespace config_rules
 		return s;
 	}
 
+	/// The Unix home Wine names in WINEHOMEDIR (`\??\Z:\home\<user>`: ntdll's NT name for $HOME, which every Wine
+	/// sets): `/home/<user>`, or "" unless it is a path on Z:, the drive Wine maps to `/` (a prefix with no such
+	/// drive gives `\??\unix\...`, which no Windows API opens).
+	inline std::wstring wine_home_dir(const std::wstring &winehomedir)
+	{
+		const std::wstring s = winehomedir.compare(0, 4, L"\\??\\") == 0 ? winehomedir.substr(4) : winehomedir;
+		if (s.size() < 3 || lower(s[0]) != L'z' || s[1] != L':' || (s[2] != L'\\' && s[2] != L'/'))
+			return std::wstring();
+		std::wstring unix_path = s.substr(2);
+		for (wchar_t &c : unix_path)
+			if (c == L'\\')
+				c = L'/';
+		return unix_path;
+	}
+
+	/// The Unix $HOME and $XDG_DATA_HOME as Wine passes them on to this process: the `home` and `xdg_data_home`
+	/// astra_games_root() and steam_profile_dir() take.
+	struct WineDirs
+	{
+		std::wstring home, xdg_data_home;
+	};
+
+	/// Wine 11 and newer rename both (`WINE_HOST_HOME`, `WINE_HOST_XDG_DATA_HOME`: ntdll's env.c renames HOME and every
+	/// XDG_* since wine-11.0), and are then taken at their word. Wine 10 and older - Proton 9 and 10, the Steam Deck's -
+	/// pass XDG_DATA_HOME as it is and drop HOME, whose one trace is WINEHOMEDIR (wine_home_dir; env.c of wine-9.0,
+	/// 9.22 and 10.0, and `wine cmd /c set` under wine 9.0). So: the WINE_HOST_ names, else XDG_DATA_HOME, else
+	/// WINEHOMEDIR - XDG_DATA_HOME before a home either way, as astra_games_root() and the daemon order them. All four
+	/// come from the environment, never from the game's argv: a steam:// link cannot set them.
+	inline WineDirs wine_dirs(const std::wstring &host_home, const std::wstring &host_xdg_data_home,
+		const std::wstring &xdg_data_home, const std::wstring &winehomedir)
+	{
+		if (!host_home.empty() || !host_xdg_data_home.empty())
+			return {host_home, host_xdg_data_home};
+		return {wine_home_dir(winehomedir), xdg_data_home};
+	}
+
 	/// Astra's games root, `<root>/` with its trailing separator: the folder every game's profile lies in, from the same
 	/// pieces as steam_profile_dir below, no appid needed. "" when the piece its branch needs is missing.
 	inline std::wstring astra_games_root(bool is_wine, const std::wstring &home, const std::wstring &xdg_data_home,
@@ -152,11 +191,9 @@ namespace config_rules
 	/// Astra's launcher profile for this game, found with NO argv at all: `<astra games root>/<app_id>/`, with its
 	/// trailing separator. `app_id` is `steam_app_id()`'s result; "" (no SteamAppId) means no path. `is_wine` says
 	/// this process is Proton/Wine (steam_env.h: ntdll's `wine_get_version` export, or `STEAM_COMPAT_DATA_PATH`
-	/// set) - then the root is the LINUX one Astra's own daemon writes to: `home` and `xdg_data_home` are NOT
-	/// `$HOME`/`$XDG_DATA_HOME` (Wine clears those from the Windows env this process gets - confirmed live, `wine
-	/// cmd /c set` shows neither even when both are exported right before exec'ing wine) but `WINE_HOST_HOME` /
-	/// `WINE_HOST_XDG_DATA_HOME`, which ntdll re-exposes instead (present the same way its Unix twin would be:
-	/// `WINE_HOST_XDG_DATA_HOME` only when `$XDG_DATA_HOME` was set upstream). The root is
+	/// set) - then the root is the LINUX one Astra's own daemon writes to: `home` and `xdg_data_home` are the Unix
+	/// $HOME and $XDG_DATA_HOME as Wine passed them on (wine_dirs: the WINE_HOST_ names on Wine 11+, XDG_DATA_HOME
+	/// and WINEHOMEDIR on Wine 10 and older; `xdg_data_home` only when $XDG_DATA_HOME was set upstream). The root is
 	/// `xdg_data_home/astra/games`, or else `home/.local/share/astra/games`, opened through `Z:`. Native Windows:
 	/// `%APPDATA%\astra\astra\data\games` (ROAMING AppData - `directories`' `ProjectDirs::from("com","astra",
 	/// "astra")`; NEVER %LOCALAPPDATA%). "" when `app_id` is empty, or the one env piece the matching branch needs
@@ -205,6 +242,31 @@ namespace config_rules
 		const size_t slash = rest.find_first_of(L"\\/");
 		return slash != std::wstring::npos && slash > 0 && slash + 1 < rest.size() &&
 			rest.find_first_of(L"\\/", slash + 1) == std::wstring::npos;
+	}
+
+	/// The profile a file in one names (profile_file()): `root` as it is spelled, its folder's name and root's own
+	/// separator - never the folder of the string given, so `<root>\P\x\y\..` cannot make `<root>\P\x\y\` a profile,
+	/// and an -AstraConfig start and a play-arm one see the same profile, byte for byte (steam_profile_dir; under Wine
+	/// the root is `Z:/...`, a full path `Z:\...`). "" when `path` is no such file.
+	inline std::wstring profile_dir_of(const std::wstring &path, const std::wstring &root)
+	{
+		if (!profile_file(path, root))
+			return std::wstring();
+		const bool ends = root.back() == L'\\' || root.back() == L'/';
+		const wchar_t sep = ends ? root.back() : root.find(L'\\') == std::wstring::npos && root.find(L'/') != std::wstring::npos ? L'/' : L'\\';
+		const std::wstring base = ends ? root : root + sep;
+		const std::wstring rest = path.substr(base.size());
+		return base + rest.substr(0, rest.find_first_of(L"\\/")) + sep;
+	}
+
+	/// The string's last part names a file: not empty (a path that ends in a separator), not `.`, `..` nor any other
+	/// run of dots and spaces - parts Windows resolves away, so the check on the full path would see another file than the one
+	/// meant (the stage B security review, S3).
+	inline bool names_a_file(const std::wstring &path)
+	{
+		const size_t slash = path.find_last_of(L"\\/");
+		const std::wstring last = slash == std::wstring::npos ? path : path.substr(slash + 1);
+		return last.find_first_not_of(L". ") != std::wstring::npos; // Windows drops a last part's trailing dots and spaces
 	}
 
 	/// A path Astra's launcher could have written: absolute, on a drive letter (`C:\...`; `Z:\...` under Wine). Never a
@@ -367,14 +429,21 @@ namespace config_rules
 	/// at the game's first device). Cyberpunk 2077 2.x under FSR 2.1: the depth that add-on picks is a full-size buffer
 	/// that is noise behind the car's glass, and her hair vanished in its dots; with DEPTH.DepthCopyBeforeClears=1 it
 	/// picks the scene's own depth (1506x847) and her hair stays whole (2026-12-08).
+	/// Only the sections of kReShadeSections: the generic-depth add-on's switches and numbers. Never GENERAL, ADDON,
+	/// SCREENSHOT and the like, whose keys name folders ReShade loads effects and add-ons from or writes into - a
+	/// profile ini's line could point them at a share (the stage B security review, S3).
 	struct ReShadeKey
 	{
 		std::string section, key, value;
 	};
 
+	/// The ReShade.ini sections a profile's [reshade] may set (ReShadeKey).
+	constexpr const char *kReShadeSections[] = {"DEPTH"};
+
 	/// One line of [reshade] as GetPrivateProfileSection gives it (`SECTION.Key=value`, spaces around the parts
-	/// dropped). False: not of that form - the section and the key each a name of letters, digits and '_', one dot
-	/// between them, a value of printable characters.
+	/// dropped). False: not of that form - a section of kReShadeSections, spelled as ReShade spells it, a key of letters,
+	/// digits and '_', one dot between them, and a plain value: letters, digits, '.', ',', '-', '_' and spaces (a
+	/// number, a switch, a list of them; never a path).
 	inline bool parse_reshade_key(const std::string &line, ReShadeKey &out)
 	{
 		auto trim = [](const std::string &s) {
@@ -403,8 +472,14 @@ namespace config_rules
 		const std::string section = lhs.substr(0, dot), key = lhs.substr(dot + 1);
 		if (!name(section) || !name(key))
 			return false;
+		bool known = false;
+		for (const char *s : kReShadeSections)
+			known = known || section == s;
+		if (!known)
+			return false;
 		for (const char c : value)
-			if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f)
+			if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == ',' || c == '-' ||
+					c == '_' || c == ' '))
 				return false;
 		out = ReShadeKey{section, key, value};
 		return true;

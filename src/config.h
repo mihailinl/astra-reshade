@@ -10,9 +10,9 @@
 //      failure this rung exists for: Poppy Playtime's PlaytimeLauncher does exactly that). The games root: native
 //      Windows %APPDATA%\astra\astra\data\games (ROAMING, never %LOCALAPPDATA%); under Proton/Wine (detected in
 //      config.cpp: ntdll's wine_get_version export, or STEAM_COMPAT_DATA_PATH set) the LINUX root Astra's daemon
-//      writes to, from WINE_HOST_XDG_DATA_HOME/astra/games or WINE_HOST_HOME/.local/share/astra/games - NOT
-//      XDG_DATA_HOME/HOME themselves: Wine clears those from the Windows env it gives this process (confirmed
-//      live under proton-cachyos-slr) and re-exposes them under the WINE_HOST_ names instead - opened through Z:;
+//      writes to, $XDG_DATA_HOME/astra/games or $HOME/.local/share/astra/games, opened through Z: - those two as
+//      Wine passes them on (steam_env::wine_dirs): WINE_HOST_XDG_DATA_HOME / WINE_HOST_HOME on Wine 11+,
+//      XDG_DATA_HOME / WINEHOMEDIR on Wine 10 and older (Proton 9 and 10, which drop HOME itself);
 //   3. the environment: ASTRA_BRIDGE_PORT, ASTRA_BRIDGE_TOKEN (a hand-made launch option);
 //   4. ReShade.ini's [ASTRA] Port= / Token=;
 //   5. port 25600, no token.
@@ -25,7 +25,7 @@
 // (1); Path=auto (before the tonemapper where the engine allows, the default) | present (always at Present) |
 // upscaler (into the game's upscaler's input colour: a prototype, pretone.h). Without either ini, ASTRA_TONE_ENGINE /
 // ASTRA_TONE_EXPOSURE / ASTRA_TONE_PATH. [reshade] (game data too, the same ini): ReShade.ini keys set over its own
-// values at load, SECTION.Key=value (config_rules::ReShadeKey).
+// values at load, DEPTH.Key=value only (config_rules::ReShadeKey).
 #include "config_rules.h"
 #include <cwctype>
 #include <string>
@@ -42,8 +42,8 @@ namespace config
 		float tone_exposure = 1.0f;
 		int tone_path = 0; // [tone] Path: 0 auto, 1 present, 2 upscaler (pretone::path)
 		std::string tone_engine; // [tone] Engine= ("" none)
-		std::vector<config_rules::ReShadeKey> reshade; // [reshade] SECTION.Key=value: set over ReShade.ini at load
-		int reshade_refused = 0;                      // [reshade] lines not of that form
+		std::vector<config_rules::ReShadeKey> reshade; // [reshade] DEPTH.Key=value: set over ReShade.ini at load
+		int reshade_refused = 0;                      // [reshade] lines not of that form, or of another section
 	};
 
 	/// [tone] Path's word -> pretone::path (anything else: auto).

@@ -2541,6 +2541,52 @@ static void test_config_rules()
 	CHECK(!profile_file(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games\\1091500\\", win_root)); // no file
 	CHECK(!profile_file(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games\\\\a.ini", win_root)); // no folder
 	CHECK(!profile_file(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games2\\1\\a.ini", win_root));
+	// profile_dir_of(): the root as spelled and the one folder - the same profile an argv start and a play-arm start
+	// see (steam_profile_dir), whatever the full path's slashes and case (the stage B security review, S3)
+	using config_rules::profile_dir_of;
+	CHECK(profile_dir_of(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games\\1091500\\astra-reshade.ini", win_root) ==
+		steam_profile_dir(false, L"1091500", L"", L"", L"C:\\Users\\A\\AppData\\Roaming"));
+	CHECK(profile_dir_of(L"c:\\users\\a\\appdata\\roaming\\astra\\astra\\data\\games\\1091500\\x.ini", win_root) == win_root + L"1091500\\");
+	CHECK(profile_dir_of(L"Z:\\home\\a\\.local\\share\\astra\\games\\1091500\\astra-reshade.ini", L"Z:/home/a/.local/share/astra/games/") ==
+		steam_profile_dir(true, L"1091500", L"/home/a", L"", L""));
+	CHECK(profile_dir_of(L"C:\\R\\astra\\astra\\data\\games\\4242\\a.ini", L"C:\\R\\astra\\astra\\data\\games") == L"C:\\R\\astra\\astra\\data\\games\\4242\\");
+	CHECK(profile_dir_of(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games\\1091500\\x\\a.ini", win_root).empty()); // deeper
+	CHECK(profile_dir_of(L"C:\\Users\\A\\AppData\\Roaming\\astra\\astra\\data\\games\\a.ini", win_root).empty());           // the root
+	CHECK(profile_dir_of(L"C:\\elsewhere\\1091500\\a.ini", win_root).empty() && profile_dir_of(L"", win_root).empty());
+	// names_a_file(): the given string's last part, before Windows resolves `.`/`..` away
+	using config_rules::names_a_file;
+	CHECK(names_a_file(L"C:\\R\\games\\4242\\astra-reshade.ini") && names_a_file(L"Z:/x/4242/a.ini") && names_a_file(L"a.ini"));
+	CHECK(!names_a_file(L"C:\\R\\games\\4242\\x\\y\\..") && !names_a_file(L"C:\\R\\games\\4242\\a.ini\\."));
+	CHECK(!names_a_file(L"C:\\R\\games\\4242\\") && !names_a_file(L"Z:/x/4242/") && !names_a_file(L"C:\\R\\games\\4242\\..."));
+	// wine_dirs() / wine_home_dir(): the Unix $HOME/$XDG_DATA_HOME by any Wine's names - Wine 11+'s WINE_HOST_ ones,
+	// else Wine 10's own (XDG_DATA_HOME as it is, HOME only as WINEHOMEDIR). With the WINE_HOST_ names alone, Proton 9
+	// and 10 (Wine 10 and older) found no root at all: every Astra start ran the game without mods
+	using config_rules::wine_dirs;
+	using config_rules::wine_home_dir;
+	const auto root_of = [](const config_rules::WineDirs &w) { return astra_games_root(true, w.home, w.xdg_data_home, L""); };
+	// Wine 11+: its WINE_HOST_ names, taken at their word (XDG_DATA_HOME and WINEHOMEDIR not asked)
+	CHECK(root_of(wine_dirs(L"/home/a", L"", L"/x/data", L"\\??\\Z:\\home\\b")) == L"Z:/home/a/.local/share/astra/games/");
+	CHECK(root_of(wine_dirs(L"/home/a", L"/a/data", L"/x/data", L"\\??\\Z:\\home\\b")) == L"Z:/a/data/astra/games/");
+	CHECK(root_of(wine_dirs(L"", L"/a/data", L"", L"")) == L"Z:/a/data/astra/games/");
+	// Wine 10 and older: XDG_DATA_HOME first, then WINEHOMEDIR's home - the same root Wine 11's names give
+	CHECK(root_of(wine_dirs(L"", L"", L"/a/data", L"\\??\\Z:\\home\\a")) == L"Z:/a/data/astra/games/");
+	CHECK(root_of(wine_dirs(L"", L"", L"", L"\\??\\Z:\\home\\a")) == root_of(wine_dirs(L"/home/a", L"", L"", L"")));
+	CHECK(root_of(wine_dirs(L"", L"", L"x/data", L"\\??\\Z:\\home\\a")) == L"Z:/home/a/.local/share/astra/games/"); // relative: ignored
+	const config_rules::WineDirs w10 = wine_dirs(L"", L"", L"", L"\\??\\Z:\\home\\a");
+	CHECK(steam_profile_dir(true, L"1091500", w10.home, w10.xdg_data_home, L"") == L"Z:/home/a/.local/share/astra/games/1091500/");
+	CHECK(profile_file(L"Z:\\home\\a\\.local\\share\\astra\\games\\1091500\\astra-reshade.ini", root_of(w10)));
+	CHECK(profile_dir_of(L"Z:\\home\\a\\.local\\share\\astra\\games\\1091500\\astra-reshade.ini", root_of(w10)) ==
+		steam_profile_dir(true, L"1091500", w10.home, w10.xdg_data_home, L""));
+	// none of them (or a WINEHOMEDIR off Z:): no root, so every -AstraConfig is refused and no play-arm start found
+	CHECK(root_of(wine_dirs(L"", L"", L"", L"")).empty());
+	CHECK(root_of(wine_dirs(L"", L"", L"", L"\\??\\C:\\users\\a")).empty());
+	CHECK(!profile_file(L"Z:\\home\\a\\.local\\share\\astra\\games\\1091500\\a.ini", root_of(wine_dirs(L"", L"", L"", L""))));
+	// wine_home_dir(): a path on Z: only, `\??\` or not, either slash, Z in either case
+	CHECK(wine_home_dir(L"\\??\\Z:\\home\\a") == L"/home/a" && wine_home_dir(L"Z:\\home\\a") == L"/home/a");
+	CHECK(wine_home_dir(L"\\??\\z:/home/a/") == L"/home/a/" && wine_home_dir(L"\\??\\Z:\\") == L"/");
+	CHECK(wine_home_dir(L"\\??\\unix\\home\\a").empty() && wine_home_dir(L"\\??\\C:\\users\\a").empty());
+	CHECK(wine_home_dir(L"\\??\\Z:").empty() && wine_home_dir(L"Z:home").empty() && wine_home_dir(L"").empty());
+	CHECK(!names_a_file(L"C:\\R\\games\\4242\\.. ") && !names_a_file(L""));
 
 	// the port and token: the first source present decides BOTH, never a mix
 	using config_rules::BridgeSource;
@@ -2612,8 +2658,16 @@ static void test_reshade_keys()
 	CHECK(parse_reshade_key("DEPTH.DepthCopyBeforeClears=1", k) && k.section == "DEPTH" && k.key == "DepthCopyBeforeClears" && k.value == "1");
 	CHECK(parse_reshade_key("  DEPTH . DepthCopyAtClearIndex = 0 ", k) == false); // spaces inside a name: not a name
 	CHECK(parse_reshade_key(" DEPTH.DepthCopyAtClearIndex = 0 ", k) && k.key == "DepthCopyAtClearIndex" && k.value == "0");
-	CHECK(parse_reshade_key("GENERAL.PresetPath=.\\astra-reshade\\Other.ini", k) && k.value == ".\\astra-reshade\\Other.ini");
 	CHECK(parse_reshade_key("DEPTH.FilterFormat=", k) && k.value.empty()); // an empty value is ReShade's to read
+	CHECK(parse_reshade_key("DEPTH.Heuristics=1, 0.5,-2", k) && k.value == "1, 0.5,-2");
+	// only DEPTH (the stage B security review, S3): the sections whose keys name folders ReShade loads from or writes
+	// into are never set from a profile's ini, and no value is a path
+	CHECK(!parse_reshade_key("GENERAL.PresetPath=.\\astra-reshade\\Other.ini", k));
+	CHECK(!parse_reshade_key("GENERAL.EffectSearchPaths=\\\\host\\x\\Shaders", k));
+	CHECK(!parse_reshade_key("ADDON.AddonPath=\\\\host\\x", k));
+	CHECK(!parse_reshade_key("SCREENSHOT.SavePath=C:\\x", k));
+	CHECK(!parse_reshade_key("depth.DepthCopyBeforeClears=1", k)); // spelled as ReShade spells it
+	CHECK(!parse_reshade_key("DEPTH.DepthCopyBeforeClears=\\\\host\\x", k) && !parse_reshade_key("DEPTH.Key=C:/x", k));
 	CHECK(!parse_reshade_key("DepthCopyBeforeClears=1", k));   // no section
 	CHECK(!parse_reshade_key("DEPTH.=1", k) && !parse_reshade_key(".Key=1", k));
 	CHECK(!parse_reshade_key("DEPTH.DepthCopyBeforeClears", k)); // no value

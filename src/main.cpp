@@ -389,7 +389,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 			}
 			if (!forced.empty() || g_settings.reshade_refused != 0)
 				logf("ReShade.ini: set by the game's profile ([reshade]):%s%s", forced.empty() ? " nothing" : forced.c_str(),
-					g_settings.reshade_refused != 0 ? " (some lines were not SECTION.Key=value: left out)" : "");
+					g_settings.reshade_refused != 0 ? " (some lines were not DEPTH.Key=value with a plain value: left out)" : "");
 		}
 		guard::install();
 		load_overlay_settings();
