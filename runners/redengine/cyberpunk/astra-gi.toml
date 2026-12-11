@@ -32,6 +32,13 @@ authors = ["KNICE", "mihailinl"]
 license = "MIT AND BSD-3-Clause AND CC0-1.0" # ours and RED4ext: MIT; ReShade: BSD-3-Clause; ReShade.fxh: CC0-1.0
 repo = "https://github.com/mihailinl/astra-reshade"
 
+# What she does in this game, for the catalogue and Astra's Games page: one string per language, at most 600
+# characters, skills first and the Games switches they need last ("AI may act" opens every tool below, "She may act
+# in the game" the two `game` ones). A launcher that does not know the table ignores it.
+[integration.description]
+en = "Walks beside V, steps around cars and walls, rides in his car's passenger seat. Knows V's district, the hour, a fight and whether the police want him. Can tell how many eddies V has and how far the tracked objective is. Calls V's car and switches its radio when you ask. In Games turn on “AI may act”; the car and the radio also need “She may act in the game”."
+ru = "Ходит рядом с Ви, обходит машины и стены, садится к нему в машину. Знает, в каком районе Ви, который час, идёт ли бой и ищет ли его полиция. Скажет, сколько у Ви эдди и далеко ли до цели задания. По просьбе вызывает машину Ви и переключает в ней радио. В «Играх»: «ИИ может действовать»; машине и радио — ещё «Она может действовать в игре»."
+
 # the [[config_writes]] row below hands the add-on the avatar bridge's ${bridge_token}: "presentation" allows it
 [integration.capabilities]
 companion = ["presentation"]
