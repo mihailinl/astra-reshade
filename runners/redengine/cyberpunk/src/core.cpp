@@ -1637,10 +1637,15 @@ std::string tool_objective(const ToolGame &g, const Journal &j, const char *&ref
 	// the objective's pins not finished yet: inactive AND active. A tracked objective's map pins stay "inactive" in the
 	// journal (2026-12-11, live: active alone gave -1, any state 1443.1 m with the HUD at 1.4 km); a succeeded or
 	// failed pin is a place already done with
-	alignas(16) uint8_t filter[64] = {};
+	std::vector<astra::link_tools::Field> fields;
 	for (auto p : g.filter->props)
-		if (p && p->valueOffset < sizeof(filter) && (p->name == "inactive" || p->name == "active") && type_name(p->type) == "Bool")
-			filter[p->valueOffset] = 1; // a Bool is one byte: a 1 is true (any other type is not this struct's, left alone)
+		if (p)
+		{
+			const char *n = p->name.ToString();
+			fields.push_back({ n ? n : "", type_name(p->type), size_t(p->valueOffset) });
+		}
+	alignas(16) uint8_t filter[64] = {};
+	astra::link_tools::pins_not_finished(fields, filter, sizeof(filter));
 	float metres = -1;
 	if (!invoke(j.jm.GetPtr(), g.distance, &metres, { &t, filter }))
 	{
@@ -1682,19 +1687,15 @@ struct RadioAnswer
 /// the car by then is `not_in_vehicle`, a car not read is `failed`.
 std::string radio_now(const ToolGame &g, IScriptable *vehicle, const char *&refused)
 {
-	if (!vehicle)
-		return astra::link_tools::result_radio("not_in_vehicle", false, nullptr);
 	bool on = false;
-	if (!call(vehicle, g.radio_active, &on))
-	{
-		refused = "failed";
-		return std::string();
-	}
+	const bool read = vehicle && call(vehicle, g.radio_active, &on);
 	uint32_t index = 0;
 	std::string station;
-	if (on && call(vehicle, g.radio_index, &index))
+	if (read && on && call(vehicle, g.radio_index, &index))
 		station = astra::link_tools::station_id(enum_name(g.stations, int64_t(index)));
-	return astra::link_tools::result_radio("done", on, station.empty() ? nullptr : station.c_str());
+	astra::link_tools::Answer a = astra::link_tools::radio_answer(vehicle != nullptr, read, on, station);
+	refused = a.refused;
+	return a.data;
 }
 
 void serve_tools(astra::link_tools::Moment m, const Handle<IScriptable> &player, IScriptable *vehicle, IScriptable *times)

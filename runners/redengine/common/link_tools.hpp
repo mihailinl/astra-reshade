@@ -8,6 +8,8 @@
 //   radio_do()         the radio call's `do`, from its args (read with src/link_json.h, the add-on's own JSON reader)
 //   plan()             what a call gets: a refusal, an answer now, the tool's handler, or the radio's switch
 //   radio_switch()     how to make V's car radio do what the call asked
+//   radio_answer()     the radio call's answer, from what the car says 0.6 s after the switch
+//   pins_not_finished() the `objective` tool's filter: which of the game's filter fields get a 1
 //   sun_times()        the `time` tool's sun: up or not, game minutes to sunset and to sunrise (common/sun.hpp's path)
 //   station_id()       a radio station's id: its name in the game's own station list, lower-cased (ERadioStationList)
 //   result_*()         each tool's result, one flat object under its schema (astra/tools/*.result.json)
@@ -18,8 +20,10 @@
 #include "sun.hpp"
 
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace astra::link_tools
 {
@@ -230,6 +234,45 @@ inline std::string result_radio(const char *status, bool playing, const char *st
 	if (playing && station != nullptr)
 		o.set_id("station", station);
 	return o.json();
+}
+
+/// A call's answer: a refusal code, or the data.
+struct Answer
+{
+	const char *refused = nullptr;
+	std::string data;
+};
+
+/// The radio call's answer, from what the car says 0.6 s after the switch - never what the call asked for (#8's
+/// review): V out of the car by then is `not_in_vehicle`; a radio that could not be read (`read` false) is refused
+/// `failed`. `station` its id (station_id), "" for none.
+inline Answer radio_answer(bool in_vehicle, bool read, bool on, const std::string &station)
+{
+	Answer a;
+	if (!in_vehicle)
+		a.data = result_radio("not_in_vehicle", false, nullptr);
+	else if (!read)
+		a.refused = "failed";
+	else
+		a.data = result_radio("done", on, station.empty() ? nullptr : station.c_str());
+	return a;
+}
+
+/// A field of the game's gameJournalRequestStateFilter, as its RTTI gives it.
+struct Field
+{
+	std::string name, type;
+	size_t offset = 0;
+};
+
+/// The `objective` tool's filter (`size` bytes, zeroed by the caller): 1 in each `inactive` and `active` field that is
+/// a Bool (one byte, so a 1 is true) and lies inside it - the objective's pins not finished yet (a tracked objective's
+/// pins stay `inactive` in the journal, seen live 2026-12-11). Any other field, or one of another type, is left alone.
+inline void pins_not_finished(const std::vector<Field> &fields, uint8_t *filter, size_t size)
+{
+	for (const Field &f : fields)
+		if ((f.name == "inactive" || f.name == "active") && f.type == "Bool" && f.offset < size)
+			filter[f.offset] = 1;
 }
 /// What the provider knows of the game when it takes a call, besides the Moment.
 struct CallFacts

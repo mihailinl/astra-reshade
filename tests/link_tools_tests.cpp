@@ -172,6 +172,27 @@ int main()
 			code(plan(Tool::radio, dead, "{\"do\":\"off\"}", walking).refused) == "player_dead",
 		"an action in a cutscene or dead: the moment's refusal, before the car is asked");
 
+	// the radio's answer, 0.6 s after the switch: what the car says then (#9's review: core.cpp's radio_now)
+	expect(radio_answer(true, true, true, "jazz").data == "{\"status\":\"done\",\"playing\":true,\"station\":\"jazz\"}" &&
+			radio_answer(true, true, false, "").data == "{\"status\":\"done\",\"playing\":false}",
+		"the car read: playing or not, as it says");
+	expect(radio_answer(false, false, true, "jazz").data == "{\"status\":\"not_in_vehicle\",\"playing\":false}",
+		"V out of the car by then: not_in_vehicle, never the playing that was asked for");
+	expect(code(radio_answer(true, false, true, "").refused) == "failed" && radio_answer(true, false, true, "").data.empty(),
+		"the car's radio not read: failed, never the state that was asked for");
+
+	// the objective's filter (#9's review: only a Bool field gets a 1)
+	uint8_t filter[8] = {};
+	pins_not_finished({ { "inactive", "Bool", 0 }, { "active", "Bool", 1 }, { "succeeded", "Bool", 2 }, { "failed", "Bool", 3 } },
+		filter, sizeof filter);
+	expect(filter[0] == 1 && filter[1] == 1 && filter[2] == 0 && filter[3] == 0, "inactive and active: 1; succeeded, failed: 0");
+	uint8_t odd[8] = {};
+	pins_not_finished({ { "inactive", "Int32", 0 }, { "active", "Float", 4 }, { "active", "Bool", 8 } }, odd, sizeof odd);
+	bool untouched = true;
+	for (uint8_t b : odd)
+		untouched = untouched && b == 0;
+	expect(untouched, "a field of another type, or past the buffer: left alone");
+
 	// how the switch is made
 	const RadioSwitch on_off = radio_switch(RadioDo::on, false), on_on = radio_switch(RadioDo::on, true);
 	expect(on_off.toggle && on_off.want && !on_off.next && !on_on.toggle, "on: toggled only when it was off");
