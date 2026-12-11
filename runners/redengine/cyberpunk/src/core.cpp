@@ -1912,7 +1912,7 @@ struct PetLab
 	ent::EntityID id{};
 	Handle<IScriptable> dev;
 	bool pending = false, playing = false, looked = false, codeware = false;
-	ULONGLONG spawned_at = 0, read_at = 0, stop_at = 0;
+	ULONGLONG spawned_at = 0, read_at = 0, stop_at = 0, exit_at = 0;
 	CBaseFunction *spawn = nullptr, *despawn = nullptr, *find = nullptr, *get_ws = nullptr;
 } g_pet;
 
@@ -2069,6 +2069,48 @@ void pet_despawn_codeware(ent::EntityID id)
 	logf("pet: Codeware DeleteEntity ran=%d ok=%d", ran, ok);
 }
 
+// SendJumpToAnimEnt(V, anim, instant): the workspot plays <anim> of its animsets next (PetAnim after PlayInDevice; the
+// exit clip for PetExitMode 2)
+void pet_jump(const Handle<IScriptable> &ws, const Handle<IScriptable> &player, const char *anim, bool instant)
+{
+	CBaseFunction *jump = ws ? ws->GetType()->GetFunction("SendJumpToAnimEnt") : nullptr;
+	if (!jump || !player || !anim[0])
+		return;
+	CName anim_name(anim);
+	Handle<IScriptable> pl = player;
+	StackArgs_t args;
+	std::vector<ArgBox> boxes;
+	if (pet_args(jump, args, boxes, [&](const std::string &tn, int nth) -> void * {
+			if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
+				return nth == 0 ? &pl : nullptr;
+			if (tn == "CName" && nth == 0)
+				return &anim_name;
+			if (tn == "Bool" && nth == 0)
+				return &instant;
+			return nullptr;
+		}))
+		logf("pet: SendJumpToAnimEnt(%s, instant %d) ok=%d", anim, instant, ExecuteFunction(ws.GetPtr(), jump, nullptr, args));
+}
+
+// StopInDevice(V): out of the workspot now, the clip cut where it is
+void pet_stop(const Handle<IScriptable> &ws, const Handle<IScriptable> &player, bool instant)
+{
+	CBaseFunction *stop = ws ? ws->GetType()->GetFunction("StopInDevice") : nullptr;
+	if (!stop || !player)
+		return;
+	Handle<IScriptable> pl = player;
+	StackArgs_t args;
+	std::vector<ArgBox> boxes;
+	if (pet_args(stop, args, boxes, [&](const std::string &tn, int nth) -> void * {
+			if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
+				return nth == 0 ? &pl : nullptr;
+			if (tn == "Bool")
+				return &instant;
+			return nullptr;
+		}))
+		logf("pet: StopInDevice %d", ExecuteFunction(ws.GetPtr(), stop, nullptr, args));
+}
+
 void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quaternion &prot)
 {
 	const ULONGLONG now = GetTickCount64();
@@ -2103,9 +2145,11 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 			if (want == 0)
 			{
 				// out of the workspot, the device despawned a moment later. PetExitMode 1: the workspot's own exit
-				// (SendFastExitSignal, the slow exit when the fast one fails: the auto-transition clip <idle>__to__<player
-				// idle>); 0: StopInDevice, which cuts the clip off.
-				const bool natural = ini_float(L"debug", L"PetExitMode", 0, path) > 0;
+				// (SendFastExitSignal, the slow exit when the fast one fails; seen live: a 0.2-0.5 s blend, the exit clip not
+				// played); 2: the exit CLIP (PetExitAnim), then out when it has played (PetExitMs); 0: StopInDevice, a cut.
+				const int mode = static_cast<int>(ini_float(L"debug", L"PetExitMode", 0, path));
+				const bool natural = mode == 1;
+				g_pet.exit_at = 0;
 				CBaseFunction *fast = ws ? ws->GetType()->GetFunction("SendFastExitSignal") : nullptr;
 				if (natural && fast && player)
 				{
@@ -2122,29 +2166,25 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 						}))
 						logf("pet: SendFastExitSignal (slow exit if it fails) %d", ExecuteFunction(ws.GetPtr(), fast, nullptr, args));
 				}
-				CBaseFunction *stop = ws && !natural ? ws->GetType()->GetFunction("StopInDevice") : nullptr;
-				if (stop && player)
+				if (mode == 2)
 				{
-					StackArgs_t args;
-					std::vector<ArgBox> boxes;
-					Handle<IScriptable> pl = player;
-					bool instant = ini_float(L"debug", L"PetInstantExit", 0, path) > 0;
-					if (pet_args(stop, args, boxes, [&](const std::string &tn, int nth) -> void * {
-							if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
-								return nth == 0 ? &pl : nullptr;
-							if (tn == "Bool")
-								return &instant;
-							return nullptr;
-						}))
-						logf("pet: StopInDevice %d", ExecuteFunction(ws.GetPtr(), stop, nullptr, args));
+					wchar_t eb[128];
+					char exit_anim[128];
+					GetPrivateProfileStringW(L"debug", L"PetExitAnim", L"stand__astra_pet__01__to__stand__2h_on_sides__01__turn0__01", eb, 128,
+						path.c_str());
+					WideCharToMultiByte(CP_UTF8, 0, eb, -1, exit_anim, sizeof exit_anim, nullptr, nullptr);
+					pet_jump(ws, player, exit_anim, false);
+					g_pet.exit_at = now + static_cast<ULONGLONG>(ini_float(L"debug", L"PetExitMs", 1000, path));
 				}
+				else if (!natural)
+					pet_stop(ws, player, ini_float(L"debug", L"PetInstantExit", 0, path) > 0);
 				if (g_pet.playing && g_addon.cue && ini_float(L"debug", L"PetCue", 1, path) > 0)
 				{
 					g_addon.cue("trigger", "head_stroke_end");
 					logf("pet: cue head_stroke_end");
 				}
 				g_pet.playing = g_pet.pending = false;
-				g_pet.stop_at = now + (natural ? 6000 : 3000);
+				g_pet.stop_at = (g_pet.exit_at ? g_pet.exit_at : now) + (natural ? 6000 : 3000);
 			}
 			else if (player)
 			{
@@ -2270,24 +2310,18 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 				logf("pet: cue head_stroke_start");
 			}
 		}
-		CBaseFunction *jump = ws->GetType()->GetFunction("SendJumpToAnimEnt");
-		if (g_pet.playing && anim[0] && jump)
-		{
-			CName anim_name(anim);
-			bool instant = true;
-			StackArgs_t a2;
-			std::vector<ArgBox> b2;
-			if (pet_args(jump, a2, b2, [&](const std::string &tn, int nth) -> void * {
-					if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
-						return nth == 0 ? &pl : nullptr;
-					if (tn == "CName" && nth == 0)
-						return &anim_name;
-					if (tn == "Bool" && nth == 0)
-						return &instant;
-					return nullptr;
-				}))
-				logf("pet: SendJumpToAnimEnt(%s) ok=%d", anim, ExecuteFunction(ws.GetPtr(), jump, nullptr, a2));
-		}
+		if (g_pet.playing && anim[0])
+			pet_jump(ws, pl, anim, true);
+	}
+	// PetExitMode 2: the exit clip has played, V leaves the workspot
+	if (g_pet.exit_at && now >= g_pet.exit_at)
+	{
+		g_pet.exit_at = 0;
+		Handle<IScriptable> ws;
+		ScriptGameInstance gi;
+		if (g_pet.get_ws)
+			invoke(nullptr, g_pet.get_ws, &ws, { &gi });
+		pet_stop(ws, player, false);
 	}
 	// a stopped device goes 3 s after V left it
 	if (g_pet.stop_at && now >= g_pet.stop_at)
