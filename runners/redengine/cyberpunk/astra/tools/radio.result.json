@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "done",
+        "not_in_vehicle"
+      ]
+    },
+    "playing": {
+      "type": "boolean"
+    },
+    "station": {
+      "type": "string",
+      "enum": [
+        "radio_vexelstrom",
+        "pacific_dreams",
+        "night_fm",
+        "samizdat_radio",
+        "ritual_fm",
+        "growl_fm",
+        "royal_blue_radio",
+        "body_heat_radio",
+        "the_dirge",
+        "radio_pebkac",
+        "principales",
+        "morro_rock_radio",
+        "dark_star",
+        "impulse"
+      ],
+      "description": "The station playing now; absent when off or unknown"
+    }
+  }
+}

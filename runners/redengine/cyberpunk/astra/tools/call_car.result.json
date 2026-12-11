@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "called",
+        "in_vehicle",
+        "not_allowed_here"
+      ],
+      "description": "called: on its way; in_vehicle: V already rides; not_allowed_here: the game allows no call here"
+    }
+  }
+}
