@@ -19,7 +19,12 @@
 #   home-*      no XDG_DATA_HOME: the games root under $HOME/.local/share, found by this Wine's own name for it -
 #               WINE_HOST_HOME on Wine 11+, WINEHOMEDIR on Wine 10 and older (Proton 9 and 10); XDG_DATA_HOME, when
 #               set, wins. Every other case sets XDG_DATA_HOME: WINE_HOST_XDG_DATA_HOME on Wine 11+, itself on Wine 10.
-#               Run the script under both a Wine 11+ and a Wine 10 to cover all four names (steam_env::wine_dirs)
+#               Run the script under both a Wine 11+ and a Wine 10 to cover all four names (steam_env::root_pieces)
+#   home-dotdot $HOME with `..`: Wine 11+ passes it on as it is (WINE_HOST_HOME), so the root comes from WINEHOMEDIR,
+#               which Wine resolves - Astra's argv into the profile under the home it names is taken (before, refused,
+#               while a start with no argv found it through the `..`; the #5 review, S3)
+#   no-z-warn   a prefix with no Z: drive, no HOME: WINEHOMEDIR is \??\unix\..., no root - nothing loaded, and the
+#               reason in ONE WARN on the game's stderr, its only trace (no root, no profile, no log)
 #   chain-*     CHAIN MODE: the player's own UE4SS beside the exe, Astra's start - theirs loaded (with our AstraUE-only
 #               folder first in UE4SS_MODS_PATHS, a value they had kept after it) when it can carry AstraUE, else ours;
 #               fakes: a 2025-11-24+ RE-UE4SS (-DFAKE_CHAIN, no version resource, as every real one), the same with a
@@ -91,8 +96,8 @@ setup() {
 }
 now_ms() { date +%s%3N; }
 arm() { printf '{"schema":1,"appid":%s,"started_unix_ms":%s}' "$1" "$2" > "$PROFILE/play-arm.json"; }
-# run <name> [env...] -- [args...]: the exe's stdout in $T/out.txt, its exit code in $rc. XDG_DATA_HOME is $XDG,
-# else $T/xdg; XDG=none leaves it unset
+# run <name> [env...] -- [args...]: the exe's stdout in $T/out.txt, its stderr in $T/err.txt, its exit code in $rc.
+# XDG_DATA_HOME is $XDG, else $T/xdg; XDG=none leaves it unset. EXE=<a Windows path> starts that exe instead
 run() {
 	local envs=() args=() xdg=(XDG_DATA_HOME="${XDG:-$T/xdg}")
 	[ "${XDG:-}" = none ] && xdg=(-u XDG_DATA_HOME)
@@ -100,7 +105,7 @@ run() {
 	[ "$1" = "--" ] && shift
 	args=("$@")
 	rc=0
-	(cd "$GAME" && env "${xdg[@]}" "${envs[@]}" timeout 60 wine "$GAME/${HOST:-host.exe}" "${args[@]}") > "$T/out.txt" 2>/dev/null || rc=$?
+	(cd "$GAME" && env "${xdg[@]}" "${envs[@]}" timeout 60 wine "${EXE:-$GAME/${HOST:-host.exe}}" "${args[@]}") > "$T/out.txt" 2> "$T/err.txt" || rc=$?
 	tr -d '\r' < "$T/out.txt" > "$T/out.clean" && mv "$T/out.clean" "$T/out.txt"
 }
 has() { grep -qxF "$1" "$T/out.txt"; }
@@ -372,7 +377,7 @@ PROFILE=${SAVED[0]}; WPROFILE=${SAVED[1]}; ARGV=("${SAVED_ARGV[@]}"); unset XDG
 
 # NO XDG_DATA_HOME: the games root is $HOME/.local/share/astra/games, from this Wine's own name for $HOME -
 # WINE_HOST_HOME on Wine 11+, WINEHOMEDIR (`\??\Z:<home>`, HOME itself dropped) on Wine 10 and older, Proton 9 and 10
-# (steam_env::wine_dirs). With only the WINE_HOST_ names read, Wine 10 found no root: every Astra start ran vanilla
+# (steam_env::root_pieces). With only the WINE_HOST_ names read, Wine 10 found no root: every Astra start ran vanilla
 # which names this Wine gives them, asked of the Wine itself (a Proton may carry Wine 11's renaming on an older base)
 case "$(cd "$OUT" && env XDG_DATA_HOME="$T/xdg" timeout 60 wine cmd /c set 2>/dev/null | tr -d '\r')" in
 *WINE_HOST_HOME=*) HOME_NAME=WINE_HOST_HOME XDG_NAME=WINE_HOST_XDG_DATA_HOME ;;
@@ -390,6 +395,23 @@ expect home-arm "no XDG_DATA_HOME, no argv, a fresh play-arm.json in the profile
 setup; run SteamAppId=$APPID HOME="$HOMEDIR" -- "${ARGV[@]}"
 expect home-xdg-first "XDG_DATA_HOME set elsewhere, Astra's argv into the profile under HOME: refused, nothing loaded" \
 	eval 'vanilla home-xdg-first && [ ! -e "$PROFILE/astra-loader.log" ] && no_status'
+
+# $HOME with `..` (a home that is a path through another folder): Wine 11+ passes it on as it is, WINE_HOST_HOME, and
+# WINEHOMEDIR resolved (Wine 10 has only the latter). The root comes from the resolved one, so Astra's argv - the full
+# path of the profile under the home it names - is taken; before, a root spelled with `..` refused it under Wine 11,
+# while a start with no argv found the same folder through the `..` (the #5 review, S3)
+setup; mkdir -p "$T/x"; XDG=none run SteamAppId=$APPID HOME="$T/x/../home" -- "${ARGV[@]}"
+expect home-dotdot "HOME with .., no XDG_DATA_HOME, Astra's argv into the profile under the home it names: both loaded, no WARN" \
+	eval 'loaded home-dotdot argv && ! grep -q WARN "$T/err.txt"'
+# a prefix with no Z: drive, no HOME (WINE_HOST_HOME then unset, WINEHOMEDIR \??\unix\<passwd home>): no root, so no
+# profile and no log - the reason goes to the game's stderr as ONE WARN, its only trace. The exe from C:, as a prefix
+# with no Z: starts a game (Wine starts no exe by a Unix path there)
+setup; mkdir -p "$WINEPREFIX/drive_c/astra-noz" && cp "$GAME/host.exe" "$GAME/dwmapi.dll" "$WINEPREFIX/drive_c/astra-noz/"
+wineserver -k 2>/dev/null || true; rm -f "$WINEPREFIX/dosdevices/z:"
+XDG=none EXE='C:\astra-noz\host.exe' run -u HOME SteamAppId=$APPID --
+wineserver -k 2>/dev/null || true; ln -sfn / "$WINEPREFIX/dosdevices/z:"; rm -rf "$WINEPREFIX/drive_c/astra-noz"
+expect no-z-warn "no Z: drive, no HOME: no root, nothing loaded, the reason as ONE WARN on stderr" \
+	eval 'vanilla no-z-warn && [ "$(grep -c "WARN .*games root not found under Wine" "$T/err.txt")" = 1 ] && grep -q "is not on Z:" "$T/err.txt"'
 PROFILE=${SAVED[0]}; WPROFILE=${SAVED[1]}; ARGV=("${SAVED_ARGV[@]}")
 
 # a long value the game already had stays whole (ours is put back, or added to, never cut)

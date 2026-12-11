@@ -217,7 +217,7 @@ stack and buffer.
   `WINE_HOST_HOME` / `WINE_HOST_XDG_DATA_HOME`, the names ntdll gives the Unix `$HOME` / `$XDG_DATA_HOME` since
   wine-11.0; older ones pass `XDG_DATA_HOME` as it is and drop `HOME`, leaving `WINEHOMEDIR` (`\??\Z:\home\<user>`).
   Every Astra start ran the game without mods (seen: `tools/proxytest.sh` under Ubuntu's wine 9.0, every Astra case
-  vanilla). Now `steam_env::wine_dirs`: the `WINE_HOST_` names, else `XDG_DATA_HOME`, else `WINEHOMEDIR` (on `Z:`
+  vanilla). Now `config_rules::wine_dirs`: the `WINE_HOST_` names, else `XDG_DATA_HOME`, else `WINEHOMEDIR` (on `Z:`
   only); still from the environment alone, the root's check unchanged. `tools/proxytest.sh`'s `home-*` cases find the
   root with no `XDG_DATA_HOME` (by `WINE_HOST_HOME` on Wine 11, `WINEHOMEDIR` on Wine 10), and its overrides make a
   ReShade's names native first, as Proton's are for DXVK: in a fresh prefix version.dll read Wine's own `dxgi.dll`
@@ -227,6 +227,20 @@ stack and buffer.
   Staging) and Proton Experimental (wine-11.0) pass every case, by the `WINE_HOST_` names. Not run: Valve's Proton 9.0
   and 10.0 themselves (steamcmd gives them to no anonymous login: "No subscription"); their Wine 9/10 base is what
   WineHQ's 10.0 stands for.
+- #5's review (S3), fixed: the Wine root is built only from a USABLE value - absolute, with no `.`, `..` or empty part
+  (`config_rules::usable_unix_dir`, `plain_parts`; a `\` counts as a separator) - and a branch is picked by usability:
+  a relative `WINE_HOST_XDG_DATA_HOME` no longer shuts `WINEHOMEDIR` out. Wine resolves `..` in `WINEHOMEDIR` itself and
+  sets it anew in every process (a Windows parent cannot hand one down), but Wine 11+ passes `$HOME` on as it is: with
+  a `..` in it, the root was spelled with that `..`, every `-AstraConfig` (a full path) was refused while a start with
+  no argv found the profile through it; now the root comes from the resolved `WINEHOMEDIR`. `profile_file` refuses
+  such parts in the path and the root. The raw `XDG_DATA_HOME` / `WINEHOMEDIR` are read only where ntdll exports
+  `wine_get_version`: `STEAM_COMPAT_DATA_PATH` alone (a native Windows process) reads neither. With no root under
+  Wine there is no profile to log into, so every loader writes ONE `WARN` with the reason to the game's stderr
+  (`start_win::launch`; Proton's `steam-<appid>.log`), never a silent start without mods - as in a prefix with no `Z:`
+  (`WINEHOMEDIR=\??\unix\...`). `steam_env::root_pieces` reads it all once for `games_root` and `profile_dir`.
+  2026-12-11: `tools/proxytest.ps1` (its `compat-only`) on Windows, and `tools/proxytest.sh` under WineHQ's 10.0 and
+  11.0 (its `home-dotdot` and `no-z-warn`): every case passes; main's proxy fails `compat-only`, `no-z-warn` on both
+  Wines and `home-dotdot` on 11.0.
 - The WebSocket client (the submodule's `ds/src/ws.cpp`) caps a whole message, not just a frame (Link: 64 KiB),
   drops a half message with its connection, and refuses a peer that does not answer the offered subprotocol
   (`tests/ws_tests.cpp`, built with cl: the old client fails the three new cases).

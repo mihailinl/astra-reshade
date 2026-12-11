@@ -5,6 +5,8 @@
 //   local_path()     a path on a drive letter, never a share: what an -AstraConfig is taken from
 //   astra_games_root() / inside()   ...and only below Astra's games root, the folder every game's profile lies in
 //   wine_dirs() / wine_home_dir()   under Wine, the Unix $HOME / $XDG_DATA_HOME that root comes from, by any Wine's names
+//   usable_unix_dir() / plain_parts()   ...taken only absolute and with no `.`, `..` or empty part
+//   wine_no_root_why()   ...and when none is, why: the one WARN a loader writes, with no profile to log into
 //   profile_file()   ...exactly one folder below it: <root>/<profile>/<file>, the launcher's ${profile}/astra-reshade.ini
 //   profile_dir_of() the profile such a file names: the root as spelled, and that one folder
 //   names_a_file()   a path's last part is a name, not empty, `.` or `..`
@@ -137,19 +139,60 @@ namespace config_rules
 		return s;
 	}
 
-	/// The Unix home Wine names in WINEHOMEDIR (`\??\Z:\home\<user>`: ntdll's NT name for $HOME, which every Wine
-	/// sets): `/home/<user>`, or "" unless it is a path on Z:, the drive Wine maps to `/` (a prefix with no such
-	/// drive gives `\??\unix\...`, which no Windows API opens).
-	inline std::wstring wine_home_dir(const std::wstring &winehomedir)
+	/// Every part of `path` is a name: none empty (`a//b`, a leading `//`), none `.` or `..`, nor any other run of dots
+	/// and spaces (parts Windows resolves away). Either slash separates. A drive (`C:`) and the one separator after it, or
+	/// a leading separator, open the path; a trailing separator closes it and makes no part. A root built from a path
+	/// with such a part is not the folder its string says: the full path an -AstraConfig is judged by has them
+	/// resolved, a profile found without argv does not (the #5 review, S3).
+	inline bool plain_parts(const std::wstring &path)
+	{
+		size_t i = path.size() >= 2 && path[1] == L':' ? 2 : 0;
+		if (i < path.size() && (path[i] == L'\\' || path[i] == L'/'))
+			++i;
+		while (i < path.size())
+		{
+			const size_t end = path.find_first_of(L"\\/", i);
+			const size_t stop = end == std::wstring::npos ? path.size() : end;
+			bool name = false;
+			for (size_t k = i; k < stop && !name; ++k)
+				name = path[k] != L'.' && path[k] != L' ';
+			if (!name)
+				return false;
+			if (end == std::wstring::npos || end + 1 == path.size())
+				return true;
+			i = end + 1;
+		}
+		return true;
+	}
+
+	/// A Unix folder the games root may be built on: absolute (`/...`; a relative XDG_DATA_HOME is no value at all - the
+	/// XDG spec, and the daemon's `directories` ignores it too) and plain_parts() (a `\` counts as a separator: through
+	/// Z: Windows reads it as one). `dir` itself, or "" when it is none.
+	inline std::wstring usable_unix_dir(const std::wstring &dir)
+	{
+		return !dir.empty() && dir[0] == L'/' && plain_parts(dir) ? dir : std::wstring();
+	}
+
+	/// WINEHOMEDIR's path on Z:, the drive Wine maps to `/` (`\??\` or not, either slash, Z in either case), from its
+	/// first separator on and as spelled; "" when it is no path on Z: (a prefix with no such drive gives
+	/// `\??\unix\...`, which no Windows API opens).
+	inline std::wstring on_drive_z(const std::wstring &winehomedir)
 	{
 		const std::wstring s = winehomedir.compare(0, 4, L"\\??\\") == 0 ? winehomedir.substr(4) : winehomedir;
 		if (s.size() < 3 || lower(s[0]) != L'z' || s[1] != L':' || (s[2] != L'\\' && s[2] != L'/'))
 			return std::wstring();
-		std::wstring unix_path = s.substr(2);
+		return s.substr(2);
+	}
+
+	/// The Unix home Wine names in WINEHOMEDIR (`\??\Z:\home\<user>`: ntdll's NT name for $HOME, which every Wine
+	/// sets): `/home/<user>`, or "" unless it is on_drive_z() and a usable_unix_dir() once its slashes are turned.
+	inline std::wstring wine_home_dir(const std::wstring &winehomedir)
+	{
+		std::wstring unix_path = on_drive_z(winehomedir);
 		for (wchar_t &c : unix_path)
 			if (c == L'\\')
 				c = L'/';
-		return unix_path;
+		return usable_unix_dir(unix_path);
 	}
 
 	/// The Unix $HOME and $XDG_DATA_HOME as Wine passes them on to this process: the `home` and `xdg_data_home`
@@ -163,29 +206,77 @@ namespace config_rules
 	/// XDG_* since wine-11.0), and are then taken at their word. Wine 10 and older - Proton 9 and 10, the Steam Deck's -
 	/// pass XDG_DATA_HOME as it is and drop HOME, whose one trace is WINEHOMEDIR (wine_home_dir; env.c of wine-9.0,
 	/// 9.22 and 10.0, and `wine cmd /c set` under wine 9.0). So: the WINE_HOST_ names, else XDG_DATA_HOME, else
-	/// WINEHOMEDIR - XDG_DATA_HOME before a home either way, as astra_games_root() and the daemon order them. All four
+	/// WINEHOMEDIR - XDG_DATA_HOME before a home either way, as astra_games_root() and the daemon order them. A branch
+	/// is chosen by a USABLE value (usable_unix_dir), not a set one: a relative WINE_HOST_XDG_DATA_HOME with no
+	/// WINE_HOST_HOME no longer shuts WINEHOMEDIR out (the #5 review, S3); an unusable value comes back "". All four
 	/// come from the environment, never from the game's argv: a steam:// link cannot set them.
 	inline WineDirs wine_dirs(const std::wstring &host_home, const std::wstring &host_xdg_data_home,
 		const std::wstring &xdg_data_home, const std::wstring &winehomedir)
 	{
-		if (!host_home.empty() || !host_xdg_data_home.empty())
-			return {host_home, host_xdg_data_home};
-		return {wine_home_dir(winehomedir), xdg_data_home};
+		const std::wstring hh = usable_unix_dir(host_home), hx = usable_unix_dir(host_xdg_data_home);
+		if (!hh.empty() || !hx.empty())
+			return {hh, hx};
+		return {wine_home_dir(winehomedir), usable_unix_dir(xdg_data_home)};
+	}
+
+	/// What a Wine process's environment holds for the root, as steam_env::root_pieces() reads it. `ntdll_is_wine`:
+	/// ntdll exports wine_get_version. Only then are the raw XDG_DATA_HOME and WINEHOMEDIR names Wine's: a native
+	/// Windows process that a stray STEAM_COMPAT_DATA_PATH alone made look like Wine must not build a root from an
+	/// XDG_DATA_HOME of MSYS's or anyone's (the #5 review, S3). The WINE_HOST_ names exist only under Wine 11+.
+	struct WineEnv
+	{
+		std::wstring host_home, host_xdg_data_home, xdg_data_home, winehomedir;
+		bool ntdll_is_wine = false;
+	};
+
+	inline WineDirs wine_dirs(const WineEnv &e)
+	{
+		return e.ntdll_is_wine ? wine_dirs(e.host_home, e.host_xdg_data_home, e.xdg_data_home, e.winehomedir)
+			: wine_dirs(e.host_home, e.host_xdg_data_home, std::wstring(), std::wstring());
 	}
 
 	/// Astra's games root, `<root>/` with its trailing separator: the folder every game's profile lies in, from the same
-	/// pieces as steam_profile_dir below, no appid needed. "" when the piece its branch needs is missing.
+	/// pieces as steam_profile_dir below, no appid needed. "" when the piece its branch needs is missing, or under Wine
+	/// is no usable_unix_dir().
 	inline std::wstring astra_games_root(bool is_wine, const std::wstring &home, const std::wstring &xdg_data_home,
 		const std::wstring &appdata)
 	{
 		if (is_wine)
 		{
-			// a relative XDG_DATA_HOME is no value at all (the XDG spec; the daemon's `directories` ignores it too)
-			const std::wstring base = !xdg_data_home.empty() && xdg_data_home[0] == L'/' ? xdg_data_home
-				: (!home.empty() ? no_trailing_slash(home, L'/') + L"/.local/share" : std::wstring());
+			const std::wstring xdg = usable_unix_dir(xdg_data_home), h = usable_unix_dir(home);
+			const std::wstring base = !xdg.empty() ? xdg : (!h.empty() ? no_trailing_slash(h, L'/') + L"/.local/share" : std::wstring());
 			return base.empty() ? base : L"Z:" + no_trailing_slash(base, L'/') + L"/astra/games/";
 		}
 		return appdata.empty() ? appdata : no_trailing_slash(appdata, L'\\') + L"\\astra\\astra\\data\\games\\";
+	}
+
+	/// Why a Wine process found no games root: each name it was asked for, and why it was not taken. "" when wine_dirs()
+	/// gives a root. With no root there is no profile, so no loader log: a loader writes this as its one WARN line to
+	/// the game's stderr (Proton's log), where a WINEHOMEDIR off Z: no longer means a silent start without mods (the #5
+	/// review, S3). Values are quoted, control characters as `?`.
+	inline std::wstring wine_no_root_why(const WineEnv &e)
+	{
+		const WineDirs w = wine_dirs(e);
+		if (!astra_games_root(true, w.home, w.xdg_data_home, std::wstring()).empty())
+			return std::wstring();
+		const auto quoted = [](const wchar_t *name, const std::wstring &v) {
+			std::wstring q = std::wstring(name) + L"=\"";
+			for (const wchar_t c : v)
+				q += c < 0x20 || c == 0x7F ? L'?' : c;
+			return q + L"\"";
+		};
+		const auto unix_dir = [&](const wchar_t *name, const std::wstring &v) {
+			return v.empty() ? std::wstring(name) + L" unset"
+				: quoted(name, v) + (v[0] != L'/' ? L" is not absolute" : L" has a `.`, `..` or empty part");
+		};
+		std::wstring why = unix_dir(L"WINE_HOST_HOME", e.host_home) + L", " + unix_dir(L"WINE_HOST_XDG_DATA_HOME", e.host_xdg_data_home);
+		if (!e.ntdll_is_wine)
+			return why + L"; XDG_DATA_HOME and WINEHOMEDIR not read: ntdll has no wine_get_version (STEAM_COMPAT_DATA_PATH only)";
+		why += L", " + unix_dir(L"XDG_DATA_HOME", e.xdg_data_home) + L", ";
+		if (e.winehomedir.empty())
+			return why + L"WINEHOMEDIR unset";
+		return why + quoted(L"WINEHOMEDIR", e.winehomedir) +
+			(on_drive_z(e.winehomedir).empty() ? L" is not on Z:" : L" has a `.`, `..` or empty part");
 	}
 
 	/// Astra's launcher profile for this game, found with NO argv at all: `<astra games root>/<app_id>/`, with its
@@ -230,10 +321,12 @@ namespace config_rules
 
 	/// `path` names a file in a profile: exactly `<root>/<one folder>/<file>` (full, as inside()), the only shape
 	/// Astra's launcher writes (`${profile}/astra-reshade.ini`). Never a file in the root itself, whose folder would
-	/// make the whole games root a profile, nor one deeper down (the stage B security review's re-check).
+	/// make the whole games root a profile, nor one deeper down (the stage B security review's re-check). Neither `path`
+	/// nor `root` may have a `.`, `..` or empty part (plain_parts): `<root>\..\x.ini` names no profile, and a root that
+	/// is not the folder it spells has none (the #5 review, S3).
 	inline bool profile_file(const std::wstring &path, const std::wstring &root)
 	{
-		if (!inside(path, root))
+		if (!plain_parts(path) || !plain_parts(root) || !inside(path, root))
 			return false;
 		size_t skip = root.size();
 		if (root.back() != L'\\' && root.back() != L'/')
