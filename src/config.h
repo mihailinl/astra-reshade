@@ -11,8 +11,9 @@
 //      Windows %APPDATA%\astra\astra\data\games (ROAMING, never %LOCALAPPDATA%); under Proton/Wine (detected in
 //      config.cpp: ntdll's wine_get_version export, or STEAM_COMPAT_DATA_PATH set) the LINUX root Astra's daemon
 //      writes to, $XDG_DATA_HOME/astra/games or $HOME/.local/share/astra/games, opened through Z: - those two as
-//      Wine passes them on (steam_env::wine_dirs): WINE_HOST_XDG_DATA_HOME / WINE_HOST_HOME on Wine 11+,
-//      XDG_DATA_HOME / WINEHOMEDIR on Wine 10 and older (Proton 9 and 10, which drop HOME itself);
+//      Wine passes them on (steam_env::root_pieces): WINE_HOST_XDG_DATA_HOME / WINE_HOST_HOME on Wine 11+,
+//      XDG_DATA_HOME / WINEHOMEDIR on Wine 10 and older (Proton 9 and 10, which drop HOME itself; those two only
+//      where ntdll exports wine_get_version), each only absolute and with no `.`, `..` or empty part;
 //   3. the environment: ASTRA_BRIDGE_PORT, ASTRA_BRIDGE_TOKEN (a hand-made launch option);
 //   4. ReShade.ini's [ASTRA] Port= / Token=;
 //   5. port 25600, no token.

@@ -63,11 +63,13 @@ namespace config
 		const std::wstring arg = config_rules::option_value(GetCommandLineW(), L"-AstraConfig");
 		// only below Astra's games root on a local drive, never a share (its look-up alone hands the player's login
 		// out): the loaders' own rule (steam_env::astra_config_path)
-		const std::wstring ini = steam_env::astra_config_path(arg);
+		// the root's pieces read once, for all three look-ups below (the #6 review)
+		const steam_env::RootPieces root = steam_env::root_pieces();
+		const std::wstring ini = steam_env::astra_config_path(arg, root);
 		const bool ini_ok = !ini.empty() && readable(ini);
 
 		// The same ini, found with no argv at all: <astra games root>/<SteamAppId>/astra-reshade.ini.
-		const std::wstring profile_ini = config_rules::file_in(steam_env::profile_dir(), L"astra-reshade.ini");
+		const std::wstring profile_ini = config_rules::file_in(steam_env::profile_dir(root), L"astra-reshade.ini");
 		const bool profile_ini_ok = !profile_ini.empty() && readable(profile_ini);
 
 		std::vector<config_rules::BridgeSource> sources(4);
@@ -114,7 +116,7 @@ namespace config
 		if (have_ini)
 		{
 			// the log in the ini's profile: from the games root and the one folder checked, never the string given
-			s.log_path = (ini_ok ? steam_env::astra_config_profile(ini) : dir_of(profile_ini)) + L"astra-reshade.log";
+			s.log_path = (ini_ok ? steam_env::astra_config_profile(ini, root) : dir_of(profile_ini)) + L"astra-reshade.log";
 			read_exposure(ini_value(effective_ini, L"tone", L"Exposure"), s.tone_exposure);
 			s.tone_path = tone_path_of(ini_value(effective_ini, L"tone", L"Path").c_str());
 			s.tone_engine = config_rules::clean_token(ini_value(effective_ini, L"tone", L"Engine"));
