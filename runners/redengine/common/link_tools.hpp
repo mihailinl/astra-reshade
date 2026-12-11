@@ -5,12 +5,15 @@
 //   Tool / tool_of()   a call's tool by its declared name (runners/redengine/cyberpunk/astra-gi.toml)
 //   names()            the tools a provider runs, for link_tools: only those whose game functions it found
 //   Moment / refusal() this moment of the game -> a refusal code of link-v1.md §5's closed list, or none
-//   radio_do()         the radio call's `do`, from its args
+//   radio_do()         the radio call's `do`, from its args (read with src/link_json.h, the add-on's own JSON reader)
+//   plan()             what a call gets: a refusal, an answer now, the tool's handler, or the radio's switch
+//   radio_switch()     how to make V's car radio do what the call asked
 //   sun_times()        the `time` tool's sun: up or not, game minutes to sunset and to sunrise (common/sun.hpp's path)
 //   station_id()       a radio station's id: its name in the game's own station list, lower-cased (ERadioStationList)
 //   result_*()         each tool's result, one flat object under its schema (astra/tools/*.result.json)
 #pragma once
 
+#include "../../../src/link_json.h"
 #include "link_facts.hpp"
 #include "sun.hpp"
 
@@ -116,27 +119,34 @@ enum class RadioDo
 	off,
 };
 
-/// The radio call's `do` out of its args (`{"do":"next"}`, as the daemon checked them against astra/tools/radio.json):
-/// `bad` for anything else - the call is then answered `bad_args`.
+/// The radio call's `do` out of its args, as astra/tools/radio.json has them: one JSON object whose only member is
+/// `do`, one of on / next / off. `bad` for anything else (a `do` nested deeper, another member beside it) - the call is
+/// then answered `bad_args`, whatever the daemon let through.
 inline RadioDo radio_do(const char *args)
 {
-	if (args == nullptr)
+	link_json::Json a;
+	if (args == nullptr || !link_json::parse(args, a) || a.kind != link_json::Json::Object || a.members.size() != 1)
 		return RadioDo::bad;
-	const char *k = std::strstr(args, "\"do\"");
-	if (k == nullptr)
+	const std::string *d = a.str("do");
+	if (d == nullptr)
 		return RadioDo::bad;
-	const char *p = k + 4;
-	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
-		++p;
-	if (*p++ != ':')
-		return RadioDo::bad;
-	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
-		++p;
-	const auto is = [&](const char *v) {
-		const size_t n = std::strlen(v);
-		return std::strncmp(p, v, n) == 0;
-	};
-	return is("\"on\"") ? RadioDo::on : is("\"next\"") ? RadioDo::next : is("\"off\"") ? RadioDo::off : RadioDo::bad;
+	return *d == "on" ? RadioDo::on : *d == "next" ? RadioDo::next : *d == "off" ? RadioDo::off : RadioDo::bad;
+}
+
+/// How to make the car's radio do `d` when it plays (`on`) or not: ToggleRadioReceiver(`want`) when that changes it -
+/// and always for `off` - then NextRadioReceiverStation() for `next`.
+struct RadioSwitch
+{
+	bool toggle = false, want = false, next = false;
+};
+
+inline RadioSwitch radio_switch(RadioDo d, bool on)
+{
+	RadioSwitch w;
+	w.want = d != RadioDo::off;
+	w.toggle = w.want != on || d == RadioDo::off;
+	w.next = d == RadioDo::next;
+	return w;
 }
 
 struct SunTimes
@@ -220,5 +230,60 @@ inline std::string result_radio(const char *status, bool playing, const char *st
 	if (playing && station != nullptr)
 		o.set_id("station", station);
 	return o.json();
+}
+/// What the provider knows of the game when it takes a call, besides the Moment.
+struct CallFacts
+{
+	bool found = false;         // it found what the tool reads or calls (names() named it)
+	bool in_vehicle = false;    // V rides a car
+	bool radio_waiting = false; // the last radio call's answer is still to come
+};
+
+/// What a call gets - decided here, with no game in it; the provider then does it.
+struct Plan
+{
+	const char *refused = nullptr; // a refusal code to answer, or
+	std::string data;              // data to answer now, or
+	bool run = false;              // the tool's own handler to run (money, time, objective, call_car), or
+	RadioDo radio = RadioDo::bad;  // the radio's switch to make (radio_switch), its answer read 0.6 s later
+};
+
+/// The refusal() of the moment first; then `stop` answers at once, the radio is `bad_args` for args it cannot read,
+/// `not_in_vehicle` off a car and `busy` while its last call is still being answered; every other tool runs.
+inline Plan plan(Tool tool, const Moment &m, const char *args, const CallFacts &f)
+{
+	Plan p;
+	p.refused = f.found ? refusal(tool, m) : "unknown_tool";
+	if (p.refused != nullptr)
+		return p;
+	switch (tool)
+	{
+	case Tool::stop:
+		p.data = result_status("stopped");
+		break;
+	case Tool::radio:
+	{
+		const RadioDo d = radio_do(args);
+		if (d == RadioDo::bad)
+			p.refused = "bad_args";
+		else if (!f.in_vehicle)
+			p.data = result_radio("not_in_vehicle", false, nullptr);
+		else if (f.radio_waiting)
+			p.refused = "busy";
+		else
+			p.radio = d;
+		break;
+	}
+	case Tool::none:
+		p.refused = "unknown_tool";
+		break;
+	case Tool::money:
+	case Tool::time:
+	case Tool::objective:
+	case Tool::call_car:
+		p.run = true;
+		break;
+	}
+	return p;
 }
 } // namespace astra::link_tools

@@ -1639,8 +1639,8 @@ std::string tool_objective(const ToolGame &g, const Journal &j, const char *&ref
 	// failed pin is a place already done with
 	alignas(16) uint8_t filter[64] = {};
 	for (auto p : g.filter->props)
-		if (p && p->valueOffset < sizeof(filter) && (p->name == "inactive" || p->name == "active"))
-			filter[p->valueOffset] = 1;
+		if (p && p->valueOffset < sizeof(filter) && (p->name == "inactive" || p->name == "active") && type_name(p->type) == "Bool")
+			filter[p->valueOffset] = 1; // a Bool is one byte: a 1 is true (any other type is not this struct's, left alone)
 	float metres = -1;
 	if (!invoke(j.jm.GetPtr(), g.distance, &metres, { &t, filter }))
 	{
@@ -1676,15 +1676,23 @@ struct RadioAnswer
 {
 	std::string id;
 	ULONGLONG at = 0;
-	bool wanted_on = false;
 };
 
-std::string radio_now(const ToolGame &g, IScriptable *vehicle, bool wanted_on)
+/// The radio as the car says it is now, 0.6 s after the switch - never what the call asked for (#8's review): V out of
+/// the car by then is `not_in_vehicle`, a car not read is `failed`.
+std::string radio_now(const ToolGame &g, IScriptable *vehicle, const char *&refused)
 {
-	bool on = wanted_on;
+	if (!vehicle)
+		return astra::link_tools::result_radio("not_in_vehicle", false, nullptr);
+	bool on = false;
+	if (!call(vehicle, g.radio_active, &on))
+	{
+		refused = "failed";
+		return std::string();
+	}
 	uint32_t index = 0;
 	std::string station;
-	if (vehicle && call(vehicle, g.radio_active, &on) && on && call(vehicle, g.radio_index, &index))
+	if (on && call(vehicle, g.radio_index, &index))
 		station = astra::link_tools::station_id(enum_name(g.stations, int64_t(index)));
 	return astra::link_tools::result_radio("done", on, station.empty() ? nullptr : station.c_str());
 }
@@ -1727,9 +1735,10 @@ void serve_tools(astra::link_tools::Moment m, const Handle<IScriptable> &player,
 	static RadioAnswer radio;
 	if (!radio.id.empty() && now >= radio.at)
 	{
-		const std::string data = radio_now(g, vehicle, radio.wanted_on);
-		g_addon.link_result(radio.id.c_str(), 1, data.c_str());
-		logf("Astra Link: call radio -> %s", data.c_str());
+		const char *refused = nullptr;
+		const std::string data = radio_now(g, vehicle, refused);
+		g_addon.link_result(radio.id.c_str(), refused ? 0 : 1, refused ? refused : data.c_str());
+		logf("Astra Link: call radio -> %s", refused ? refused : data.c_str());
 		radio.id.clear();
 	}
 	char id[129], tool[33], args[1024];
@@ -1741,48 +1750,44 @@ void serve_tools(astra::link_tools::Moment m, const Handle<IScriptable> &player,
 			m.dead = v_health(player.GetPtr(), ok) <= 0.0f && ok;
 		}
 		const Tool t = astra::link_tools::tool_of(tool);
-		const char *refused = tool_found(t, g, jr(), times) ? astra::link_tools::refusal(t, m) : "unknown_tool";
-		std::string data;
-		if (!refused)
+		astra::link_tools::CallFacts facts;
+		facts.found = tool_found(t, g, jr(), times);
+		facts.in_vehicle = vehicle != nullptr;
+		facts.radio_waiting = !radio.id.empty();
+		astra::link_tools::Plan p = astra::link_tools::plan(t, m, args, facts); // the decision: link_tools.hpp
+		const char *refused = p.refused;
+		std::string data = std::move(p.data);
+		if (p.run)
 			switch (t)
 			{
 			case Tool::money: data = tool_money(g, player, refused); break;
 			case Tool::time: data = tool_time(times, refused); break;
 			case Tool::objective: data = tool_objective(g, jr(), refused); break;
 			case Tool::call_car: data = tool_call_car(g, player.GetPtr(), vehicle, refused); break;
-			case Tool::radio:
+			default: refused = "unknown_tool"; break;
+			}
+		else if (p.radio != astra::link_tools::RadioDo::bad)
+		{
+			bool on = false;
+			if (!call(vehicle, g.radio_active, &on))
+				refused = "failed";
+			else
 			{
-				const astra::link_tools::RadioDo d = astra::link_tools::radio_do(args);
-				if (d == astra::link_tools::RadioDo::bad)
-					refused = "bad_args";
-				else if (!vehicle)
-					data = astra::link_tools::result_radio("not_in_vehicle", false, nullptr);
-				else if (!radio.id.empty())
-					refused = "busy"; // the last radio call is still being answered
+				astra::link_tools::RadioSwitch w = astra::link_tools::radio_switch(p.radio, on);
+				bool done = !w.toggle || invoke(vehicle, g.radio_toggle, nullptr, { &w.want });
+				if (done && w.next)
+					done = invoke(vehicle, g.radio_next, nullptr, {});
+				if (!done)
+					refused = "failed";
 				else
 				{
-					bool on = false;
-					call(vehicle, g.radio_active, &on);
-					bool want = d != astra::link_tools::RadioDo::off;
-					bool done = true;
-					if (want != on || d == astra::link_tools::RadioDo::off)
-						done = invoke(vehicle, g.radio_toggle, nullptr, { &want });
-					if (done && d == astra::link_tools::RadioDo::next)
-						done = invoke(vehicle, g.radio_next, nullptr, {});
-					if (!done)
-						refused = "failed";
-					else
-					{
-						radio.id = id, radio.at = now + 600, radio.wanted_on = want;
-						logf("Astra Link: call radio (%s) - answered in 0.6 s", args);
-						continue;
-					}
+					radio.id = id, radio.at = now + 600;
+					logf("Astra Link: call radio (%s) - answered in 0.6 s", // its word, never the daemon's raw args
+						p.radio == astra::link_tools::RadioDo::on ? "on" : p.radio == astra::link_tools::RadioDo::next ? "next" : "off");
+					continue;
 				}
-				break;
 			}
-			case Tool::stop: data = astra::link_tools::result_status("stopped"); break;
-			case Tool::none: refused = "unknown_tool"; break;
-			}
+		}
 		g_addon.link_result(id, refused ? 0 : 1, refused ? refused : data.c_str());
 		logf("Astra Link: call %s -> %s", tool, refused ? refused : data.c_str());
 	}
