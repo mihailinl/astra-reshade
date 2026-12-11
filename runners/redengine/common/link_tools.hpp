@@ -7,6 +7,7 @@
 //   Moment / refusal() this moment of the game -> a refusal code of link-v1.md §5's closed list, or none
 //   radio_do()         the radio call's `do`, from its args
 //   sun_times()        the `time` tool's sun: up or not, game minutes to sunset and to sunrise (common/sun.hpp's path)
+//   station_id()       a radio station's id: its name in the game's own station list, lower-cased (ERadioStationList)
 //   result_*()         each tool's result, one flat object under its schema (astra/tools/*.result.json)
 #pragma once
 
@@ -166,6 +167,16 @@ inline SunTimes sun_times(const sun::Path &path, double hour)
 		was = now;
 	}
 	return t;
+}
+
+/// `JAZZ` -> `jazz`: a value's name in Cyberpunk's ERadioStationList (AGGRO_INDUSTRIAL ... EDGE_RUNNERS, the stage C
+/// recon) as astra/tools/radio.result.json's enum spells it; "" for no name, or one that would be no id.
+inline std::string station_id(const char *name)
+{
+	std::string id;
+	for (const char *c = name; c != nullptr && *c != 0; ++c)
+		id += (*c >= 'A' && *c <= 'Z') ? char(*c - 'A' + 'a') : *c;
+	return link_facts::is_id(id.c_str()) ? id : std::string();
 }
 
 inline std::string result_money(int eddies)

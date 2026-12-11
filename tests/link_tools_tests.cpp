@@ -161,6 +161,8 @@ int main()
 		"radio");
 	expect(result_radio("done", false, "night_fm") == "{\"status\":\"done\",\"playing\":false}", "radio off: no station");
 	expect(result_status("Called!") == "{}", "a status that is no id is left out");
+	expect(station_id("IMPULSE_FM") == "impulse_fm" && station_id("JAZZ") == "jazz", "a station's id");
+	expect(station_id("") == "" && station_id(nullptr) == "" && station_id("Radio 89.3") == "", "no id: no station");
 
 	// the manifest
 	std::string root = __FILE__;
@@ -186,8 +188,12 @@ int main()
 	for (const char *s : { "called", "in_vehicle", "not_allowed_here" })
 		expect(keys_named(result_status(s), schema("call_car")), "call_car's statuses in its schema");
 	for (const char *s : { "done", "not_in_vehicle" })
-		expect(keys_named(result_radio(s, true, "night_fm"), schema("radio")), "radio's statuses in its schema");
+		expect(keys_named(result_radio(s, true, "jazz"), schema("radio")), "radio's statuses in its schema");
 	expect(keys_named(result_status("stopped"), schema("stop")), "stop's status in its schema");
+	// every station of the game's list (ERadioStationList, recon3-c) is one the schema names
+	for (const char *g : { "AGGRO_INDUSTRIAL", "ELECTRO_INDUSTRIAL", "HIP_HOP", "AGGRO_TECHNO", "DOWNTEMPO", "ATTITUDE_ROCK", "POP",
+			 "LATINO", "METAL", "MINIMAL_TECHNO", "JAZZ", "GROWL", "DARK_STAR", "IMPULSE_FM", "EDGE_RUNNERS" })
+		expect(keys_named(result_radio("done", true, station_id(g).c_str()), schema("radio")), "every station in radio's schema");
 	expect(!keys_named("{\"eddies\":1,\"bank\":2}", schema("money")), "a key its schema lacks is seen");
 
 	std::printf("link_tools: %d checks, %s\n", checks, fails ? "FAILED" : "ok");

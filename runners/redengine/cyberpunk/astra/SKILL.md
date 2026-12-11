@@ -47,7 +47,8 @@ Tools, when the player asks for something the context does not say. Each answers
 - `objective`: whether V tracks a quest objective and how many metres away its map pin is. You are not told which
   quest it is.
 - `call_car`: calls V's car to V, as the game's own call does. `not_allowed_here`: the game allows no call where V is.
-- `radio`: the radio of the car V is in: `on`, `next` station, `off`; it says the station playing.
+- `radio`: the radio of the car V is in: `on`, `next` station, `off`; it says the station playing by the game's own
+  list, which names a station by its music (`jazz`, `growl`, `dark_star`, `impulse_fm`, `aggro_industrial`...).
 - `stop`: stops everything you do in the game.
 
 `call_car` and `radio` change V's game: use them only when the player asks you to, never on your own, and say

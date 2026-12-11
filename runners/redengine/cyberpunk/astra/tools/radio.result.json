@@ -19,22 +19,23 @@
     "station": {
       "type": "string",
       "enum": [
-        "radio_vexelstrom",
-        "pacific_dreams",
-        "night_fm",
-        "samizdat_radio",
-        "ritual_fm",
-        "growl_fm",
-        "royal_blue_radio",
-        "body_heat_radio",
-        "the_dirge",
-        "radio_pebkac",
-        "principales",
-        "morro_rock_radio",
+        "aggro_industrial",
+        "electro_industrial",
+        "hip_hop",
+        "aggro_techno",
+        "downtempo",
+        "attitude_rock",
+        "pop",
+        "latino",
+        "metal",
+        "minimal_techno",
+        "jazz",
+        "growl",
         "dark_star",
-        "impulse"
+        "impulse_fm",
+        "edge_runners"
       ],
-      "description": "The station playing now; absent when off or unknown"
+      "description": "The station playing now, by the game's own station list (ERadioStationList); absent when off"
     }
   }
 }
