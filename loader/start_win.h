@@ -293,20 +293,21 @@ namespace start_win
 		// it picks the folder our ReShade is loaded from: only below Astra's games root, on a local drive, checked
 		// before any look-up (steam_env::astra_config_path)
 		const std::wstring arg = config_rules::option_value(GetCommandLineW(), L"-AstraConfig");
-		l.ini_arg = steam_env::astra_config_path(arg);
+		// the root's pieces read once, for every look-up of this start (the #6 review)
+		const steam_env::RootPieces root = steam_env::root_pieces();
+		l.ini_arg = steam_env::astra_config_path(arg, root);
 		l.ini_refused = !arg.empty() && l.ini_arg.empty();
-		l.steam_profile = steam_env::profile_dir();
+		l.steam_profile = steam_env::profile_dir(root);
 		// its profile from the games root and the one folder checked, never from the string given
-		const std::wstring ini_dir = steam_env::astra_config_profile(l.ini_arg);
+		const std::wstring ini_dir = steam_env::astra_config_profile(l.ini_arg, root);
 		l.profile = !ini_dir.empty() && is_dir(ini_dir) ? ini_dir : l.steam_profile;
 		l.log.path = config_rules::file_in(l.profile, L"astra-loader.log");
 		l.log.exe = loader_rules::utf8(name_of(l.exe));
 		// under Wine with no games root there is no profile, so no log: one WARN with the reason where Proton keeps its
 		// own, never a silent start without mods (a WINEHOMEDIR off Z:; the #5 review, S3)
-		const std::wstring no_root = steam_env::root_pieces().no_root_why;
-		if (!no_root.empty())
+		if (!root.no_root_why.empty())
 			l.log.to_stderr("WARN Astra's games root not found under Wine, so no profile and no Astra this start: " +
-				loader_rules::utf8(no_root));
+				loader_rules::utf8(root.no_root_why));
 		return l;
 	}
 

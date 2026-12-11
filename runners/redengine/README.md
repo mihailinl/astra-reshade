@@ -241,6 +241,14 @@ stack and buffer.
   2026-12-11: `tools/proxytest.ps1` (its `compat-only`) on Windows, and `tools/proxytest.sh` under WineHQ's 10.0 and
   11.0 (its `home-dotdot` and `no-z-warn`): every case passes; main's proxy fails `compat-only`, `no-z-warn` on both
   Wines and `home-dotdot` on 11.0.
+- #6's review (S3), fixed: a part ending in a dot or a space is refused like `.` and `..` - Windows drops them, so
+  `HOME=/home/a.` gave the root `Z:/home/a./...` and the two starts two folders. One rule for a root's parts and an
+  `-AstraConfig`'s last part (`config_rules::windows_stable_part`); one verdict for a root's base and the WARN's reason
+  (`DirFault`); the root's pieces read once per start and handed to every look-up (`launch`, the add-on's settings).
+- Not handled (the #6 review, "only if it is met"): a Wine-staging prefix with `HideWineExports=Y` hides
+  `wine_get_version`, so under Wine 10 and older such a game finds no root - the WARN says so
+  (`XDG_DATA_HOME and WINEHOMEDIR not read`). The cure, if it is ever met: count a process as Wine when `WINEHOMEDIR`
+  is a `\??\` path and `STEAM_COMPAT_DATA_PATH` is set.
 - The WebSocket client (the submodule's `ds/src/ws.cpp`) caps a whole message, not just a frame (Link: 64 KiB),
   drops a half message with its connection, and refuses a peer that does not answer the offered subprotocol
   (`tests/ws_tests.cpp`, built with cl: the old client fails the three new cases).
