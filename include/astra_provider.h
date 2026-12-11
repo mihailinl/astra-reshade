@@ -184,8 +184,9 @@ ASTRA_PROVIDER_API int astra_provider_link_state(void);
  * the provider runs them. Version 8.
  *
  * `names`: the tools this provider runs, by their declared names (1-32 characters of [a-z0-9_]), parted by commas or
- * blanks; each call replaces the list. A call for any other tool is answered `unknown_tool` at once - and so is every
- * call while the provider has named none. */
+ * blanks; each call replaces the list. A call for any other tool, or for one the person has not granted (the session's
+ * welcome / grants: a `game` tool only while "She may act in the game" is on), is answered `unknown_tool` at once - and
+ * so is every call while the provider has named none. */
 ASTRA_PROVIDER_API void astra_provider_link_tools(const char *names);
 
 /* Call on the game's thread, once a frame: the oldest call waiting into the buffers (each `*_size` bytes with its NUL;
