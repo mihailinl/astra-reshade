@@ -112,15 +112,18 @@ function Start-Host([hashtable]$envs = @{}, [string]$arguments = '')
 	$psi.Arguments = $arguments
 	$psi.UseShellExecute = $false
 	$psi.RedirectStandardOutput = $true
+	$psi.RedirectStandardError = $true
 	$psi.CreateNoWindow = $true
 	$psi.WorkingDirectory = $GAME
-	foreach ($v in 'SteamAppId', 'SteamGameId', 'RESHADE_BASE_PATH_OVERRIDE', 'RESHADE_DISABLE_LOADING_CHECK', 'UE4SS_MODS_PATHS') { [void]$psi.EnvironmentVariables.Remove($v) }
+	foreach ($v in 'SteamAppId', 'SteamGameId', 'RESHADE_BASE_PATH_OVERRIDE', 'RESHADE_DISABLE_LOADING_CHECK', 'UE4SS_MODS_PATHS',
+		'STEAM_COMPAT_DATA_PATH', 'XDG_DATA_HOME', 'WINEHOMEDIR', 'WINE_HOST_HOME', 'WINE_HOST_XDG_DATA_HOME') { [void]$psi.EnvironmentVariables.Remove($v) }
 	$psi.EnvironmentVariables['APPDATA'] = $APPDATA
 	foreach ($k in $envs.Keys) { $psi.EnvironmentVariables[$k] = $envs[$k] }
 	$p = [Diagnostics.Process]::Start($psi)
+	$err = $p.StandardError.ReadToEndAsync()
 	$text = $p.StandardOutput.ReadToEnd()
 	if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'the host hung' }
-	$script:r = @{ exit = $p.ExitCode; text = ($text -replace "`r?`n", ' ') }
+	$script:r = @{ exit = $p.ExitCode; text = ($text -replace "`r?`n", ' '); stderr = $err.Result }
 	foreach ($line in $text -split "`r?`n") { $i = $line.IndexOf('='); if ($i -gt 0) { $script:r[$line.Substring(0, $i)] = $line.Substring($i + 1) } }
 	$script:r['done'] = $text -match '(?m)^done\r?$'
 }
@@ -154,6 +157,7 @@ function Expect([string]$case, [string]$what, [scriptblock]$check)
 		"proxytest: FAIL $case - $what"
 		"    out: $($r['text'])"
 		"    log: $((Get-Log) -replace "`r?`n", ' | ')"
+		"    err: $("$($r['stderr'])" -replace "`r?`n", ' | ')"
 		$script:failed++
 	}
 }
@@ -162,7 +166,9 @@ function Get-ShareOf([string]$path) { '\\localhost\' + $path.Substring(0, 1) + '
 Reset-Case; Start-Host @{ SteamAppId = $appid }
 Expect plain "a plain Steam launch: nothing loaded, exit 0, forwarded, logged" { (Test-Vanilla) -and (Test-Logged 'not armed (no Astra argv; play-arm.json: no-file)') -and (Test-NoStatus) }
 Reset-Case; Start-Host @{ SteamAppId = $appid } $ARGV
-Expect argv "Astra's argv: ReShade, then UE4SS, from the profile, each with its environment" { Test-Loaded argv }
+Expect argv "Astra's argv: ReShade, then UE4SS, from the profile, each with its environment; no WARN on stderr" {
+	(Test-Loaded argv) -and -not "$($r['stderr'])".Contains('WARN')
+}
 Reset-Case; Start-Host @{} $ARGV
 Expect argv-no-appid "Astra's argv with no SteamAppId: the profile from -AstraConfig" { Test-Loaded argv }
 
@@ -197,6 +203,16 @@ Expect foreign "the player's own ReShade as dxgi.dll, Astra's argv: nothing load
 }
 Reset-Case; Start-Host @{}
 Expect noprofile "no SteamAppId, no argv: nothing loaded, nothing written" { (Test-Vanilla) -and (Get-Log) -eq '' -and (Test-NoStatus) }
+# STEAM_COMPAT_DATA_PATH alone, on Windows (ntdll exports no wine_get_version): Wine's raw XDG_DATA_HOME and WINEHOMEDIR
+# are not read, so there is no games root and no Astra - said in one WARN on stderr, with no profile to log into (the #5
+# review, S3)
+Reset-Case; Set-Arm $appid (Get-NowMs)
+Start-Host @{ SteamAppId = $appid; STEAM_COMPAT_DATA_PATH = (Join-Path $T 'compat'); XDG_DATA_HOME = '/x/data'; WINEHOMEDIR = '\??\Z:\home\a' } $ARGV
+Expect compat-only "STEAM_COMPAT_DATA_PATH alone, natively: no root, nothing loaded, the reason in one WARN on stderr" {
+	$e = "$($r['stderr'])"
+	(Test-Vanilla) -and (Get-Log) -eq '' -and (Test-NoStatus) -and -not (Test-Consumed) -and
+		([regex]::Matches($e, 'WARN')).Count -eq 1 -and $e.Contains('wine_get_version') -and $e.Contains('host.exe')
+}
 
 # the player's own UE4SS: their proxy's lookup on a plain start, ours on Astra's
 Reset-Case; New-Item -ItemType Directory -Force (Join-Path $GAME 'ue4ss') | Out-Null; Copy-Item (Join-Path $bin 'UE4SS.dll') (Join-Path $GAME 'ue4ss'); Start-Host @{ SteamAppId = $appid }

@@ -2587,6 +2587,59 @@ static void test_config_rules()
 	CHECK(wine_home_dir(L"\\??\\unix\\home\\a").empty() && wine_home_dir(L"\\??\\C:\\users\\a").empty());
 	CHECK(wine_home_dir(L"\\??\\Z:").empty() && wine_home_dir(L"Z:home").empty() && wine_home_dir(L"").empty());
 	CHECK(!names_a_file(L"C:\\R\\games\\4242\\.. ") && !names_a_file(L""));
+	// the #5 review, S3: a root only from a USABLE value - absolute, no `.`, `..` or empty part, either slash a
+	// separator - and a branch chosen by usability, not by a value being set; the raw Wine 10 names only where ntdll
+	// itself is Wine's. Before, a $HOME with `..` (Wine 11+ passes it on as it is, WINE_HOST_HOME) spelled the root with it:
+	// every -AstraConfig (a full path) was refused while a start with no argv found the profile through the `..`
+	using config_rules::plain_parts;
+	using config_rules::usable_unix_dir;
+	CHECK(plain_parts(L"C:\\R\\games\\4242\\a.ini") && plain_parts(L"Z:/home/a/.local/share/") && plain_parts(L"/") && plain_parts(L"C:\\"));
+	CHECK(!plain_parts(L"/home/a/../b") && !plain_parts(L"/home/./a") && !plain_parts(L"/home//a") && !plain_parts(L"//home/a"));
+	CHECK(!plain_parts(L"/home/a\\..\\b") && !plain_parts(L"C:\\R\\...\\x") && !plain_parts(L"C:\\R\\ \\x") && !plain_parts(L"\\\\host\\share"));
+	CHECK(usable_unix_dir(L"/home/a") == L"/home/a" && usable_unix_dir(L"/") == L"/" && usable_unix_dir(L"/home/a/") == L"/home/a/");
+	CHECK(usable_unix_dir(L"x/data").empty() && usable_unix_dir(L"C:\\x").empty() && usable_unix_dir(L"").empty() && usable_unix_dir(L"~/x").empty());
+	// WINEHOMEDIR with `..`, `.` or a doubled separator, and the prefixes that are no Z: path: no home
+	CHECK(wine_home_dir(L"\\??\\Z:\\home\\a\\..\\..\\tmp").empty() && wine_home_dir(L"\\??\\Z:\\home\\.\\a").empty());
+	CHECK(wine_home_dir(L"\\??\\Z:\\home\\\\a").empty() && wine_home_dir(L"\\??\\Z:\\\\home\\a").empty());
+	CHECK(wine_home_dir(L"\\\\?\\Z:\\home\\a").empty() && wine_home_dir(L"\\??\\UNC\\host\\share\\a").empty());
+	// ...so neither start finds a root there, the one without argv included; a WINE_HOST_HOME with `..` leaves the root
+	// to WINEHOMEDIR, which Wine resolves
+	CHECK(root_of(wine_dirs(L"", L"", L"", L"\\??\\Z:\\home\\a\\..\\..\\tmp")).empty());
+	CHECK(root_of(wine_dirs(L"/home/x/../a", L"", L"", L"\\??\\Z:\\home\\a")) == L"Z:/home/a/.local/share/astra/games/");
+	CHECK(steam_profile_dir(true, L"1091500", L"/home/a/../../tmp", L"", L"").empty());
+	CHECK(astra_games_root(true, L"/home//a", L"", L"").empty() && astra_games_root(true, L"", L"/x/../y", L"").empty());
+	// an XDG_DATA_HOME that is a Windows path or has `..`: no value, the home stands; `/` is one (the daemon's /astra/games)
+	CHECK(root_of(wine_dirs(L"", L"", L"C:\\x", L"\\??\\Z:\\home\\a")) == L"Z:/home/a/.local/share/astra/games/");
+	CHECK(root_of(wine_dirs(L"", L"", L"/a/../../tmp", L"\\??\\Z:\\home\\a")) == L"Z:/home/a/.local/share/astra/games/");
+	CHECK(root_of(wine_dirs(L"", L"", L"/", L"\\??\\Z:\\home\\a")) == L"Z:/astra/games/");
+	// a relative WINE_HOST_XDG_DATA_HOME (or WINE_HOST_HOME) no longer shuts WINEHOMEDIR out
+	CHECK(root_of(wine_dirs(L"", L"rel/data", L"", L"\\??\\Z:\\home\\a")) == L"Z:/home/a/.local/share/astra/games/");
+	CHECK(root_of(wine_dirs(L"home/a", L"", L"", L"\\??\\Z:\\home\\b")) == L"Z:/home/b/.local/share/astra/games/");
+	CHECK(root_of(wine_dirs(L"/home/a", L"rel/data", L"/x/data", L"\\??\\Z:\\home\\b")) == L"Z:/home/a/.local/share/astra/games/");
+	// profile_file(): no `.`, `..` or empty part in the path, nor in the root
+	CHECK(!profile_file(win_root + L"..\\a.ini", win_root) && !profile_file(win_root + L".\\a.ini", win_root));
+	CHECK(!profile_file(L"Z:\\home\\a\\..\\..\\tmp\\1\\a.ini", L"Z:/home/a/../../tmp/"));
+	// the raw XDG_DATA_HOME and WINEHOMEDIR only where ntdll exports wine_get_version: a native Windows process that
+	// STEAM_COMPAT_DATA_PATH alone made look like Wine reads neither
+	config_rules::WineEnv wenv;
+	wenv.xdg_data_home = L"/a/data";
+	wenv.winehomedir = L"\\??\\Z:\\home\\a";
+	CHECK(root_of(config_rules::wine_dirs(wenv)).empty());
+	wenv.ntdll_is_wine = true;
+	CHECK(root_of(config_rules::wine_dirs(wenv)) == L"Z:/a/data/astra/games/");
+	// wine_no_root_why(): "" with a root; with none, every name asked and why it was not taken (the loaders' one WARN)
+	using config_rules::wine_no_root_why;
+	CHECK(wine_no_root_why(wenv).empty());
+	config_rules::WineEnv off_z;
+	off_z.ntdll_is_wine = true;
+	off_z.winehomedir = L"\\??\\unix\\home\\a";
+	const std::wstring why_off_z = wine_no_root_why(off_z);
+	CHECK(why_off_z.find(L"\\??\\unix\\home\\a") != std::wstring::npos && why_off_z.find(L"not on Z:") != std::wstring::npos);
+	CHECK(why_off_z.find(L"WINE_HOST_HOME") != std::wstring::npos && why_off_z.find(L"XDG_DATA_HOME") != std::wstring::npos);
+	off_z.winehomedir = L"\\??\\Z:\\home\\a\n..\\..";
+	CHECK(!wine_no_root_why(off_z).empty() && wine_no_root_why(off_z).find(L'\n') == std::wstring::npos);
+	wenv.ntdll_is_wine = false;
+	CHECK(wine_no_root_why(wenv).find(L"wine_get_version") != std::wstring::npos);
 
 	// the port and token: the first source present decides BOTH, never a mix
 	using config_rules::BridgeSource;

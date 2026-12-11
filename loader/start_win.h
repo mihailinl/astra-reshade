@@ -7,7 +7,8 @@
 // launch(), judge_start() and load_our_reshade() from here and keeps its own UE4SS and chain-mode steps.
 //   launch()            this start: the exe, the -AstraConfig taken (steam_env::astra_config_path: a file in one of
 //                       Astra's profiles, on a local drive, as a full path) and that profile (astra_config_profile:
-//                       the games root and one folder), else the SteamAppId one
+//                       the games root and one folder), else the SteamAppId one; under Wine with no games root, one
+//                       WARN with the reason to the game's stderr (no profile, so no log)
 //   astra_runs(who)     the whole decision, start_rules::decide over the three below, logged and written to the
 //                       status file as the Unreal loader writes it
 //   judge_start()       -AstraConfig on the command line, or a fresh ${profile}/play-arm.json for this appid, which
@@ -123,6 +124,30 @@ namespace start_win
 		std::wstring path;
 		std::string exe;
 
+		/// `text` as one line of the log: its time, the process and the game's exe.
+		std::string stamped(const std::string &text) const
+		{
+			SYSTEMTIME t;
+			GetSystemTime(&t);
+			char stamp[64];
+			std::snprintf(stamp, sizeof(stamp), "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ pid=%lu ", unsigned(t.wYear), unsigned(t.wMonth),
+				unsigned(t.wDay), unsigned(t.wHour), unsigned(t.wMinute), unsigned(t.wSecond), unsigned(t.wMilliseconds),
+				static_cast<unsigned long>(GetCurrentProcessId()));
+			return stamp + exe + ": " + text + "\r\n";
+		}
+
+		/// A line for a start with no profile to log into: the game's stderr, which Proton writes to its log
+		/// (PROTON_LOG=1: steam-<appid>.log) and Steam to its console. Nothing when the process has none.
+		void to_stderr(const std::string &text) const
+		{
+			const HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
+			if (h == nullptr || h == INVALID_HANDLE_VALUE)
+				return;
+			const std::string all = stamped(text);
+			DWORD put = 0;
+			WriteFile(h, all.data(), DWORD(all.size()), &put, nullptr);
+		}
+
 		void line(const std::string &text) const
 		{
 			if (path.empty())
@@ -140,13 +165,7 @@ namespace start_win
 				if (h == INVALID_HANDLE_VALUE)
 					return;
 			}
-			SYSTEMTIME t;
-			GetSystemTime(&t);
-			char stamp[64];
-			std::snprintf(stamp, sizeof(stamp), "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ pid=%lu ", unsigned(t.wYear), unsigned(t.wMonth),
-				unsigned(t.wDay), unsigned(t.wHour), unsigned(t.wMinute), unsigned(t.wSecond), unsigned(t.wMilliseconds),
-				static_cast<unsigned long>(GetCurrentProcessId()));
-			const std::string all = stamp + exe + ": " + text + "\r\n";
+			const std::string all = stamped(text);
 			DWORD put = 0;
 			WriteFile(h, all.data(), DWORD(all.size()), &put, nullptr);
 			CloseHandle(h);
@@ -282,6 +301,12 @@ namespace start_win
 		l.profile = !ini_dir.empty() && is_dir(ini_dir) ? ini_dir : l.steam_profile;
 		l.log.path = config_rules::file_in(l.profile, L"astra-loader.log");
 		l.log.exe = loader_rules::utf8(name_of(l.exe));
+		// under Wine with no games root there is no profile, so no log: one WARN with the reason where Proton keeps its
+		// own, never a silent start without mods (a WINEHOMEDIR off Z:; the #5 review, S3)
+		const std::wstring no_root = steam_env::root_pieces().no_root_why;
+		if (!no_root.empty())
+			l.log.to_stderr("WARN Astra's games root not found under Wine, so no profile and no Astra this start: " +
+				loader_rules::utf8(no_root));
 		return l;
 	}
 
