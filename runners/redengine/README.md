@@ -177,6 +177,17 @@ stack and buffer.
   yet: `inkISystemRequestsHandler.IsPreGame()` wants a handler). `player_hurt`, `player_died`, `player_revived` and
   `goal_reached` are checked by their tests only; her spoken line needs Astra's AI, not the mock. The money does not fit (the context's 8 keys are taken): a tool for it, not a key. A
   quest's or a place's name cannot reach her AI at all (Link v1 takes enums of ids only, no free text).
+- Cyberpunk 2077, her tools (`astra-gi.toml`'s `[[integration.link.tools]]`, provider API 8): all six seen live against
+  `tools/link-mock.py --calls-from` (2026-12-11, the release plugin, a scratch profile, the last save at 04:30 in V's
+  car): `time` 4:31 with the sun up, `money` 451 eddies, `objective` 1443 m with the HUD at 1.4 km (the first run had
+  none: the journal keeps a tracked objective's pins `inactive`, so the filter asks for inactive + active), `stop`,
+  `radio` in the car (`next` to `dark_star`, `downtempo`, `aggro_industrial`; `off`; `on`; `loud` refused `bad_args`)
+  and on foot `not_in_vehicle`, `call_car` `in_vehicle` in the car and `called` on foot. Not yet: `call_car` answers
+  `called` with the car standing beside V too (the call is what the call button sends; whether the car came is the
+  game's `vehicleSummonState`, unread); the radio's station is its music id (the game's own station names,
+  `GetRadioReceiverStationName`, unread); V's pocket radio on foot is no tool; the refusals `not_in_world`,
+  `player_dead`, `not_alone` and `busy` are checked by their tests only. Asking a door's key (`key_for`) and a map mark
+  (`mark`) need another recon.
 - Both games through the launcher: the `[[game_files]]` need launcher 0.9.0 (`${game_root}`, a shared RED4ext), so
   Astra 0.2.10, and each catalogue entry `min_astra = "0.2.10"`. Not yet installed by Astra itself: the test stand's
   releases are community ones (`knlce.*`), and 0.9.1 refuses their game files (the section above). The Witcher 3's

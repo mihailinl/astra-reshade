@@ -1498,7 +1498,8 @@ void send_link(bool shown, bool quiet, const HealthRead &health, IScriptable *ti
 //   time       the game's clock (TimeSystem.GetGameTime, as the context's hour) and the sun's path (common/sun.hpp, as
 //              her light)
 //   objective  JournalManager.GetTrackedEntry (as goal_reached) and GetDistanceToNearestMappin(objective, a filter of
-//              its pins not finished: inactive + active) -> Float metres; a tracked entry that is no gameJournalQuestObjective has no distance
+//              its pins not finished: inactive + active) -> Float metres; a tracked entry that is no
+//              gameJournalQuestObjective has no distance
 //   call_car   V's own call: PlayerPuppet.IsCallingVehicleRestricted() -> `not_allowed_here`, else
 //              SendSummonVehicleQuickSlotsManagerRequest() (what the call button sends); `in_vehicle` when V rides
 //   radio      the radio of the car V is in (vehicleBaseObject): ToggleRadioReceiver(on), NextRadioReceiverStation(),
