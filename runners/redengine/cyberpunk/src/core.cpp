@@ -2138,6 +2138,11 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 						}))
 						logf("pet: StopInDevice %d", ExecuteFunction(ws.GetPtr(), stop, nullptr, args));
 				}
+				if (g_pet.playing && g_addon.cue && ini_float(L"debug", L"PetCue", 1, path) > 0)
+				{
+					g_addon.cue("trigger", "head_stroke_end");
+					logf("pet: cue head_stroke_end");
+				}
 				g_pet.playing = g_pet.pending = false;
 				g_pet.stop_at = now + (natural ? 6000 : 3000);
 			}
@@ -2156,6 +2161,20 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 				wt.Position.y.Bits = static_cast<int32_t>((ppos.Y + fy * ahead) * 131072.0f);
 				wt.Position.z.Bits = static_cast<int32_t>(ppos.Z * 131072.0f);
 				wt.Orientation = prot;
+				// her under the palm: PetHerRight/PetHerAhead (m, in V's frame from the device) put her feet under the clip's
+				// head sphere; she faces V and stays (halted). 0/0: she stays where she is.
+				const float her_r = ini_float(L"debug", L"PetHerRight", 0, path), her_a = ini_float(L"debug", L"PetHerAhead", 0, path);
+				if ((her_r != 0 || her_a != 0) && g_her.placed)
+				{
+					const float rx = 1 - 2 * (y * y + z * z), ry = 2 * (x * y + w * z); // V's right is local +X
+					g_her.x = ppos.X + fx * (ahead + her_a) + rx * her_r;
+					g_her.y = ppos.Y + fy * (ahead + her_a) + ry * her_r;
+					g_her.z = ppos.Z;
+					g_her.yaw = std::atan2(-fy, -fx) * 180.0 / astra::follow::PI;
+					astra::follow::halt(g_her);
+					logf("pet: her under the palm: %.2f m right, %.2f m ahead -> (%.2f %.2f %.2f)", her_r, ahead + her_a, g_her.x,
+						g_her.y, g_her.z);
+				}
 				if (!g_pet.spawn)
 				{
 					Vector4 at{ ppos.X + fx * ahead, ppos.Y + fy * ahead, ppos.Z, 1 };
@@ -2244,6 +2263,12 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 			const bool ok = ExecuteFunction(ws.GetPtr(), play, nullptr, args);
 			logf("pet: PlayInDevice(component %s, free camera %d) ok=%d", comp, free_cam, ok);
 			g_pet.playing = ok;
+			// her half: the same tokens her desktop stroke raises (her animation set's petted state answers them)
+			if (ok && g_addon.cue && ini_float(L"debug", L"PetCue", 1, path) > 0)
+			{
+				g_addon.cue("trigger", "head_stroke_start");
+				logf("pet: cue head_stroke_start");
+			}
 		}
 		CBaseFunction *jump = ws->GetType()->GetFunction("SendJumpToAnimEnt");
 		if (g_pet.playing && anim[0] && jump)
