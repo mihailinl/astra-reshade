@@ -76,7 +76,8 @@ class MockDaemon:
         self.writers = {}
         self.server = None
         # per installed integration, never per session: a resume does not start the counts afresh (rates.rs)
-        self.rates = {"all": Bucket(50, 50), "event": Bucket(5, 2), "context": Bucket(1, 1), "quiet": Bucket(2, 2)}
+        self.rates = {"all": Bucket(50, 50), "event": Bucket(5, 2), "context": Bucket(1, 1), "quiet": Bucket(2, 2),
+                      "world": Bucket(1, 1)}
 
     # ---- the record --------------------------------------------------------------------------------------------
 
@@ -204,7 +205,9 @@ class MockDaemon:
         rates = self.rates
         t = m.get("t")
         now = time.monotonic()
-        if not rates["all"].allow(now):
+        # world{alone:false} takes the game tools away: it passes whatever the rate (rates.rs, link-v1.md §4 "Bursts")
+        not_alone = t == "world" and m.get("alone") is False
+        if not rates["all"].allow(now) and not not_alone:
             await self.send(conn, {"t": "error", "code": "rate_limited"})
             return
         if t == "event":
@@ -233,6 +236,18 @@ class MockDaemon:
                 await self.send(conn, {"t": "error", "code": "bad_schema"})
             elif not rates["quiet"].allow(now):
                 await self.send(conn, {"t": "error", "code": "rate_limited"})
+        elif t == "world":
+            # wire.rs: not a boolean is no world at all; alone:true at most once a second
+            if not isinstance(m.get("alone"), bool):
+                await self.send(conn, {"t": "error", "code": "bad_schema"})
+            elif m["alone"] and not rates["world"].allow(now):
+                await self.send(conn, {"t": "error", "code": "rate_limited"})
+        elif t == "result":
+            # wire.rs: an id and ok; over 16 KiB the call gets bad_result (recorded, no error to the game)
+            if raw_len > 16 * 1024:
+                self.record(conn, "result_oversized", id=m.get("id"))
+            elif not isinstance(m.get("id"), str) or not isinstance(m.get("ok"), bool):
+                await self.send(conn, {"t": "error", "code": "bad_schema"})
 
     async def serve(self, reader, writer):
         self.conns += 1
@@ -322,9 +337,9 @@ class MockDaemon:
             if w is not None:
                 w.close()
 
-    async def call_live(self, tool="game_0123abcd_where_am_i"):
+    async def call_live(self, tool="game_0123abcd_where_am_i", args=None):
         if self.live_conn is not None:
-            await self.send(self.live_conn, {"t": "call", "id": "call-" + secrets.token_hex(4), "tool": tool, "args": {}})
+            await self.send(self.live_conn, {"t": "call", "id": "call-" + secrets.token_hex(4), "tool": tool, "args": args or {}})
 
     async def grants_live(self, granted):
         self.granted = granted

@@ -274,7 +274,7 @@ static void test_quiet_and_calls()
 	s.on_text("{\"t\":\"call\",\"id\":\"c-7\",\"tool\":\"game_0123abcd_where\",\"args\":{}}", 7000);
 	out = s.take_outgoing(7000);
 	expect(out.size() == 1 && out[0] == "{\"t\":\"result\",\"id\":\"c-7\",\"ok\":false,\"error\":\"unknown_tool\"}",
-		"a call is answered unknown_tool at once (no tools here)");
+		"a call is answered unknown_tool at once (the provider runs no tools)");
 	s.on_text("{\"t\":\"call\",\"tool\":\"x\"}", 7100);
 	s.on_text("{\"t\":\"frobnicate\",\"x\":1}", 7100);
 	s.on_text("not json", 7100);
@@ -303,6 +303,134 @@ static void test_words_from_outside()
 	expect(clean, "no line break and none of their text in the log");
 }
 
+static std::string call_msg(const std::string &id, const std::string &tool, const std::string &args)
+{
+	return "{\"t\":\"call\",\"id\":\"" + id + "\",\"tool\":\"" + tool + "\",\"args\":" + args + "}";
+}
+
+// The tools (link-v1.md §4-5): a call waits for the provider to take it on the game's thread, its answer goes once,
+// as data or a code of the closed list; a call not answered in time is answered for the provider.
+static void test_calls()
+{
+	expect(local_tool_name("game_0123abcd_call_car") == "call_car" && local_tool_name("money") == "money",
+		"the declared name from Astra's game_<hash8>_<name>, a plain name as it is");
+	expect(local_tool_name("game_0123ABCD_x") == "game_0123ABCD_x" && local_tool_name("game_0123abcd_") == "game_0123abcd_",
+		"not that shape: as it is");
+	Json j;
+	expect(parse("{\"a\":[1,2.5,-0.125,1e21,true,null,\"x\\\"y\"],\"b\":{}}", j) &&
+			dump(j) == "{\"a\":[1,2.5,-0.125,1e+21,true,null,\"x\\\"y\"],\"b\":{}}",
+		"dump writes back what was read, numbers in their shortest form");
+
+	std::vector<std::string> log;
+	Session s("astra.cyberpunk2077", "c", [&](const std::string &l) { log.push_back(l); });
+	s.set_file(file_of("tok"));
+	s.on_open(0, kNowUnix);
+	s.on_text(welcome("r", "{\"tools\":[\"game_0123abcd_money\",\"game_0123abcd_radio\"]}"), 10);
+	s.take_outgoing(10);
+
+	s.on_text(call_msg("c1", "game_0123abcd_money", "{}"), 100);
+	auto out = s.take_outgoing(100);
+	expect(out.size() == 1 && out[0] == "{\"t\":\"result\",\"id\":\"c1\",\"ok\":false,\"error\":\"unknown_tool\"}",
+		"while the provider names no tool, a call is answered unknown_tool at once");
+	s.tools({"money", "radio", "Bad-Name", "money"});
+	expect(has(log, "the provider runs the tools [money, radio]") && has(log, "not 1-32 characters"), "its tools, a bad name skipped");
+
+	s.on_text(call_msg("c2", "game_0123abcd_money", "{}"), 200);
+	expect(s.take_outgoing(200).empty(), "a call for its tool waits for the provider");
+	Call c;
+	expect(s.take_call(c, 210) && c.id == "c2" && c.tool == "money" && c.args == "{}", "taken: its id, the declared name, its args");
+	expect(!s.take_call(c, 220), "a call is taken once");
+	expect(s.result("c2", true, "{\"eddies\":1234}", 230), "answered");
+	out = s.take_outgoing(230);
+	expect(out.size() == 1 && out[0] == "{\"t\":\"result\",\"id\":\"c2\",\"ok\":true,\"data\":{\"eddies\":1234}}", "its data goes");
+	expect(!s.result("c2", true, "{}", 240), "a call is answered once");
+
+	s.on_text(call_msg("c3", "game_0123abcd_radio", "{\"do\":\"next\",\"n\":2.5,\"k\":-3,\"on\":true}"), 300);
+	expect(s.take_call(c, 300) && c.args == "{\"do\":\"next\",\"n\":2.5,\"k\":-3,\"on\":true}", "its args written back for the provider");
+	s.result("c3", false, "not_in_world", 310);
+	expect(has(s.take_outgoing(310), "\"id\":\"c3\",\"ok\":false,\"error\":\"not_in_world\""), "a code of the list goes as it is");
+	s.on_text(call_msg("c4", "game_0123abcd_radio", "{}"), 400);
+	s.take_call(c, 400);
+	s.result("c4", false, "made_up\r\nforged", 410);
+	expect(has(s.take_outgoing(410), "\"id\":\"c4\",\"ok\":false,\"error\":\"failed\""), "any other code goes as failed");
+	s.on_text(call_msg("c5", "game_0123abcd_radio", "{}"), 500);
+	s.take_call(c, 500);
+	s.result("c5", true, "[1,2]", 510);
+	expect(has(s.take_outgoing(510), "\"id\":\"c5\",\"ok\":false,\"error\":\"failed\""), "data that is not one object goes as failed");
+	s.on_text(call_msg("c6", "game_0123abcd_radio", "{}"), 600);
+	s.take_call(c, 600);
+	s.result("c6", true, "{\"x\":\"" + std::string(17000, 'y') + "\"}", 610);
+	expect(has(s.take_outgoing(610), "\"id\":\"c6\",\"ok\":false,\"error\":\"too_large\""), "a result over 16 KiB goes as too_large");
+	bool clean = true;
+	for (const std::string &l : log)
+		clean = clean && l.find('\r') == std::string::npos && l.find("forged") == std::string::npos;
+	expect(clean, "nothing of a provider's made-up code reaches the log");
+
+	s.on_text(call_msg("c7", "game_0123abcd_money", "{}"), 1000);
+	expect(s.take_outgoing(1000 + Session::kCallWithinMs).empty(), "a call waits its 9 s");
+	expect(has(s.take_outgoing(1001 + Session::kCallWithinMs), "\"id\":\"c7\",\"ok\":false,\"error\":\"busy\""), "untaken past them: busy");
+	s.on_text(call_msg("c8", "game_0123abcd_money", "{}"), 20000);
+	s.take_call(c, 20100);
+	expect(has(s.take_outgoing(20001 + Session::kCallWithinMs), "\"id\":\"c8\",\"ok\":false,\"error\":\"failed\""),
+		"taken and not answered past them: failed");
+	expect(!s.result("c8", true, "{}", 30000) && s.take_outgoing(30000).empty(), "a late answer is dropped");
+
+	s.on_text(call_msg("c9", "game_0123abcd_money", "[1]"), 31000);
+	expect(has(s.take_outgoing(31000), "\"id\":\"c9\",\"ok\":false,\"error\":\"bad_args\""), "args that are not an object: bad_args");
+	s.on_text(call_msg("c10", "money", "{}"), 31100);
+	s.on_text(call_msg("c10", "money", "{}"), 31100);
+	expect(s.take_call(c, 31100) && c.id == "c10" && !s.take_call(c, 31100), "a plain name is taken too; the same id twice is one call");
+	s.result("c10", true, "", 31200);
+	expect(has(s.take_outgoing(31200), "\"id\":\"c10\",\"ok\":true,\"data\":{}"), "\"\" is {}");
+
+	for (int i = 0; i <= int(Session::kMaxWaitingCalls); ++i)
+		s.on_text(call_msg("q" + std::to_string(i), "game_0123abcd_money", "{}"), 32000);
+	out = s.take_outgoing(32000);
+	expect(out.size() == 1 && has(out, "\"id\":\"q16\",\"ok\":false,\"error\":\"busy\""), "past 16 waiting, a call is answered busy");
+	s.on_close();
+	s.on_open(33000, kNowUnix);
+	s.on_text(welcome("r2", "{\"tools\":[\"game_0123abcd_money\"]}"), 33100);
+	expect(!s.take_call(c, 33100) && !s.result("q0", true, "{}", 33100), "a dropped connection forgets its calls");
+}
+
+// `world` (link-v1.md §4): whether the player is alone, while "She may act in the game" is granted; "not alone" never
+// waits and goes first, "alone" once a second; a new session hears a standing "alone"; said again after a refusal.
+static void test_world()
+{
+	Session s("astra.cyberpunk2077", "c", nullptr);
+	s.set_file(file_of("tok"));
+	s.world(true);
+	s.on_open(0, kNowUnix);
+	s.on_text(welcome("r", "{\"acts\":false}"), 10);
+	expect(!has(s.take_outgoing(10), "world"), "world goes only while acts is granted");
+	s.on_text("{\"t\":\"grants\",\"granted\":{\"acts\":true}}", 20);
+	auto out = s.take_outgoing(20);
+	expect(out.size() == 1 && out[0] == "{\"t\":\"world\",\"alone\":true}", "granted: alone goes");
+	s.world(true);
+	expect(s.take_outgoing(3000).empty(), "the same again is nothing new");
+	s.world(false);
+	s.on_text(call_msg("c1", "game_0123abcd_x", "{}"), 3100);
+	out = s.take_outgoing(3100);
+	expect(out.size() == 2 && out[0] == "{\"t\":\"world\",\"alone\":false}", "not alone goes first, at once");
+	s.world(true);
+	expect(has(s.take_outgoing(3200), "\"alone\":true"), "alone again, its rate refilled");
+	s.world(false);
+	expect(has(s.take_outgoing(3300), "\"alone\":false"), "not alone never waits for a rate");
+	s.world(true);
+	expect(s.take_outgoing(3400).empty() && has(s.take_outgoing(4500), "\"alone\":true"), "alone waits for its rate (once a second)");
+	s.on_text("{\"t\":\"error\",\"code\":\"rate_limited\"}", 4600);
+	expect(has(s.take_outgoing(6000), "\"alone\":true"), "refused for the rate: a standing alone is said again");
+	s.on_close();
+	s.on_open(7000, kNowUnix);
+	s.on_text(welcome("r2", "{\"acts\":true}"), 7100);
+	expect(has(s.take_outgoing(7300), "\"alone\":true"), "a new session hears a standing alone");
+	s.on_close();
+	s.world(false);
+	s.on_open(8000, kNowUnix);
+	s.on_text(welcome("r3", "{\"acts\":true}"), 8100);
+	expect(!has(s.take_outgoing(8100), "world"), "not alone is not said to a session that never heard alone");
+}
+
 int main()
 {
 	test_json();
@@ -313,6 +441,8 @@ int main()
 	test_events();
 	test_quiet_and_calls();
 	test_words_from_outside();
+	test_calls();
+	test_world();
 	std::printf("gamelink: %d checks, %s\n", checks, fails ? "FAILED" : "ok");
 	return fails ? 1 : 0;
 }

@@ -3,14 +3,17 @@
 // socket) - tests/gamelink_tests.cpp runs them, gamelink.cpp puts what they say on a WebSocket. NOT the link to her
 // engine (link.cpp, which draws her): this one talks to Astra's DAEMON, which tells her AI what happens in the game.
 // A port of the Unity foundation's LinkClient (astra-bepinex src/Astra.Bridge.Core/LinkClient.cs, its rules and its
-// margins under the daemon's limits), without tools: a call is answered `unknown_tool`.
+// margins under the daemon's limits). Its tools are the provider's: a call waits until the provider takes it on the
+// game's thread, and is answered for it when it does not answer in time.
 //   Json, parse()      a small JSON reader for the daemon's messages and the link file (size and depth bounded)
-//   quote()            a JSON string
+//   quote(), dump()    a JSON string; a value written back as JSON (a call's args, for the provider)
+//   local_tool_name()  a tool's declared name, from the one Astra's AI calls it by (game_<hash8>_<name>)
 //   LinkFile           astra-link.json: where the daemon listens, a one-time token, for which integration (§2)
 //   Grants             what the person switched on for the game (`welcome`, `grants`)
 //   Bucket             a token bucket: the rates, kept a little under the daemon's (§4)
 //   flat_object()      what a provider hands over as an event's data or the context: one JSON object of plain values
-//   Session            hello, welcome, resume, end, refusals; the context, events and quiet a provider hands over
+//   Session            hello, welcome, resume, end, refusals; the context, events and quiet a provider hands over, the
+//                      tool calls it takes and answers, and whether the player is alone in the world (`world`)
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -28,6 +31,8 @@ namespace gamelink_rules
 	constexpr const char *kSubprotocol = "astra-link.1";
 	constexpr int kProtocolVersion = 1;
 	constexpr size_t kMaxMessageBytes = 64 * 1024, kMaxEventBytes = 4 * 1024, kMaxContextBytes = 2 * 1024;
+	/// A `result`, the whole message (link-v1.md §4): over it, the daemon hands the model `bad_result` whatever it says.
+	constexpr size_t kMaxResultBytes = 16 * 1024;
 	/// A link file is a few hundred bytes: anything larger is not one.
 	constexpr size_t kMaxFileBytes = 4096;
 	/// The closed list of event words in v1 (link-v1.md §5, the launcher's `link_limits::EVENT_WORDS`): an event is
@@ -46,6 +51,10 @@ namespace gamelink_rules
 	/// The closed lists of an `end`'s reason and an `error`'s code (link-v1.md §4's table).
 	constexpr const char *kEndReasons[] = {"withdrawn", "stopped", "replaced", "game_exited", "catalogue_stale"};
 	constexpr const char *kErrorCodes[] = {"not_granted", "rate_limited", "too_large", "bad_schema", "unknown_event", "withdrawn"};
+	/// The codes a game refuses a tool call with (link-v1.md §5 "Refusal codes"; the list is closed): a provider's
+	/// other code goes as `failed`, as the daemon would hand any other to the model as `bad_result`.
+	constexpr const char *kRefusalCodes[] = {"not_holding", "not_in_world", "player_dead", "busy", "not_alone", "no_tool",
+		"tool_too_weak", "bag_full", "too_far", "limit_reached", "failed", "unknown_tool", "too_large", "unknown_target", "bad_args"};
 
 	/// `w` when it is one of `list`, else "unknown": a word from the other end reaches the log (and say_once's keys)
 	/// only from a closed list - never a line break into the log, nor a new key for every word a stranger on the
@@ -362,6 +371,81 @@ namespace gamelink_rules
 		return out + "\"";
 	}
 
+	/// `v` written back as JSON: what was read, in its order (a key twice stays twice); a number in its shortest form
+	/// that reads back the same, and one that is not finite (read from 1e999) as null, never a word JSON has not.
+	inline void dump(const Json &v, std::string &out)
+	{
+		switch (v.kind)
+		{
+		case Json::Null:
+			out += "null";
+			break;
+		case Json::Bool:
+			out += v.b ? "true" : "false";
+			break;
+		case Json::Number:
+		{
+			char b[40];
+			const auto r = std::to_chars(b, b + sizeof b, v.n);
+			out += std::isfinite(v.n) && r.ec == std::errc() ? std::string(b, r.ptr) : std::string("null");
+			break;
+		}
+		case Json::String:
+			out += quote(v.s);
+			break;
+		case Json::Array:
+			out += '[';
+			for (size_t i = 0; i < v.items.size(); ++i)
+			{
+				if (i > 0)
+					out += ',';
+				dump(v.items[i], out);
+			}
+			out += ']';
+			break;
+		case Json::Object:
+			out += '{';
+			for (size_t i = 0; i < v.members.size(); ++i)
+			{
+				if (i > 0)
+					out += ',';
+				out += quote(v.members[i].first) + ':';
+				dump(v.members[i].second, out);
+			}
+			out += '}';
+			break;
+		}
+	}
+	inline std::string dump(const Json &v)
+	{
+		std::string out;
+		dump(v, out);
+		return out;
+	}
+
+	/// The name a tool was declared with (`manifest.md` §2.6), from the one Astra's AI calls it by: the daemon sends
+	/// `game_<hash8>_<name>` (link-v1.md §5 "Tools"); any other name as it is (LinkClient.LocalToolName).
+	inline std::string local_tool_name(const std::string &exposed)
+	{
+		if (exposed.size() <= 14 || exposed.compare(0, 5, "game_") != 0 || exposed[13] != '_')
+			return exposed;
+		for (size_t i = 5; i < 13; ++i)
+			if (!((exposed[i] >= '0' && exposed[i] <= '9') || (exposed[i] >= 'a' && exposed[i] <= 'f')))
+				return exposed;
+		return exposed.substr(14);
+	}
+
+	/// A tool's declared name: 1 to 32 characters of [a-z0-9_] (`manifest.md` §2.6).
+	inline bool tool_name(const std::string &n)
+	{
+		if (n.empty() || n.size() > 32)
+			return false;
+		for (const char c : n)
+			if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+				return false;
+		return true;
+	}
+
 	/// What a provider hands over as the context or an event's data: one JSON object whose values are plain - a
 	/// string, a number, true or false (the restricted schema profile, link-v1.md §6, admits no nested object or
 	/// array, and no null). Its schema is the integration's; the daemon checks it against that, this only keeps what
@@ -570,6 +654,13 @@ namespace gamelink_rules
 
 	// ---- the session ---------------------------------------------------------------------------------------------
 
+	/// A tool call from Astra's AI, as the provider takes it: the daemon's id, the tool's declared name, its args (one
+	/// JSON object, the daemon held it to the tool's `params` schema).
+	struct Call
+	{
+		std::string id, tool, args;
+	};
+
 	/// One integration's Link, across its connections: the file's token is spent by the first `hello`, a dropped
 	/// connection resumes with the `resume` the last `welcome` gave (link-v1.md §3), `end` stops it for good. Every
 	/// method may be called from any thread (one lock). Times: `now_ms`, a monotonic clock in milliseconds.
@@ -580,6 +671,12 @@ namespace gamelink_rules
 		static constexpr int64_t kWelcomeWithinMs = 5000;
 		/// Refused resumes in a row before the link file is read again for a new token (a restarted daemon).
 		static constexpr int kResumeTries = 3;
+		/// A call not answered this long after it arrived is answered for the provider: `busy` while untaken (a
+		/// loading screen, a game thread that does not come round), `failed` once taken. The daemon waits 10 s; the
+		/// second left is for the way back (LinkClient's CallTimeoutSeconds - 1).
+		static constexpr int64_t kCallWithinMs = 9000;
+		/// Calls waiting at once; one more is answered `busy` (the daemon makes at most 4 game calls a turn).
+		static constexpr size_t kMaxWaitingCalls = 16;
 
 		/// `log` takes one line at a time (under the session's lock: it must not call back into the session).
 		Session(std::string integration, std::string client, std::function<void(const std::string &)> log)
@@ -681,6 +778,7 @@ namespace gamelink_rules
 				m_live = true;
 				m_welcomed = true;
 				++m_sessions;
+				m_aloneHeard = false; // after every welcome, a resume's too, Astra takes the player as not alone until told
 				say_states_again(false);
 				say_state("session live (" + m_grants.describe() + ")");
 			}
@@ -702,7 +800,11 @@ namespace gamelink_rules
 				const std::string c = known_word(m.str("code"), kErrorCodes);
 				say_once("error:" + c, "Astra refused a message (" + c + ")");
 				if (c == "rate_limited")
+				{
+					// a dropped `alone` leaves Astra taking the player as not alone (it never drops "not alone")
+					m_aloneHeard = false;
 					say_states_again(true);
+				}
 				if (c == "not_granted" && !m_live)
 				{
 					// its hello refused: a token it will never take again, or a resume it does not know
@@ -714,12 +816,25 @@ namespace gamelink_rules
 			}
 			else if (*t == "call")
 			{
-				// no tools here yet: every call is answered at once, so the daemon never waits out its 10 s
+				// a tool the provider runs waits for it to take the call on the game's thread; any other is answered
+				// at once, so the daemon never waits out its 10 s for nothing
 				const std::string *id = m.str("id");
 				if (!m_live || id == nullptr || id->empty() || id->size() > 128)
 					return;
-				m_overall.force(seconds(now_ms));
-				m_replies.push_back("{\"t\":\"result\",\"id\":" + quote(*id) + ",\"ok\":false,\"error\":\"unknown_tool\"}");
+				for (const Waiting &w : m_calls)
+					if (w.call.id == *id)
+						return; // the same call twice: it is answered once
+				const std::string *exposed = m.str("tool");
+				const std::string name = exposed != nullptr ? local_tool_name(*exposed) : std::string();
+				const Json *args = m.get("args");
+				if (std::find(m_tools.begin(), m_tools.end(), name) == m_tools.end())
+					reply_locked(*id, false, "unknown_tool", now_ms);
+				else if (args != nullptr && args->kind != Json::Object)
+					reply_locked(*id, false, "bad_args", now_ms); // the daemon sends an object (its params schema's)
+				else if (m_calls.size() >= kMaxWaitingCalls)
+					reply_locked(*id, false, "busy", now_ms);
+				else
+					m_calls.push_back(Waiting{Call{*id, name, args != nullptr ? dump(*args) : std::string("{}")}, now_ms, false});
 			}
 		}
 
@@ -734,6 +849,7 @@ namespace gamelink_rules
 			m_live = false;
 			m_replies.clear();
 			m_events.clear();
+			m_calls.clear(); // nobody waits for their answers: the daemon's pending calls went with the connection
 			if (m_over)
 				return;
 			if (!m_welcomed && !m_resumeUsed.empty() && m_resume == m_resumeUsed && ++m_resumeRefusals >= kResumeTries)
@@ -753,19 +869,35 @@ namespace gamelink_rules
 			return m_connected && !m_welcomed && !m_over && now_ms - m_helloAt > kWelcomeWithinMs;
 		}
 
-		/// What to send now, in order: answers to calls, the events handed over, then the context and quiet when due
-		/// and their rates allow (the newest value waits for its rate, never dropped for it).
+		/// What to send now, in order: "not alone" (it takes the game tools away: it never waits), answers to calls
+		/// (a call the provider did not answer in time is answered for it here), the events handed over, then the
+		/// context, quiet and "alone" when due and their rates allow (the newest value waits for its rate, never
+		/// dropped for it).
 		std::vector<std::string> take_outgoing(int64_t now_ms)
 		{
 			std::lock_guard<std::mutex> lock(m_lock);
 			std::vector<std::string> out;
 			if (!m_live)
 				return out;
-			out.swap(m_replies);
+			const double now = seconds(now_ms);
+			if (m_aloneDue && m_grants.acts && !m_aloneOn)
+			{
+				if (m_aloneHeard)
+				{
+					m_overall.force(now);
+					out.push_back("{\"t\":\"world\",\"alone\":false}");
+					m_aloneSaid = true;
+					m_aloneHeard = false;
+				}
+				m_aloneDue = false; // not heard: Astra already takes the player as not alone, nothing to say
+			}
+			expire_calls_locked(now_ms);
+			for (auto &r : m_replies)
+				out.push_back(std::move(r));
+			m_replies.clear();
 			for (auto &e : m_events)
 				out.push_back(std::move(e));
 			m_events.clear();
-			const double now = seconds(now_ms);
 			if (m_contextDue && m_grants.context && !m_context.empty() && take_both(m_contextRate, now))
 			{
 				out.push_back("{\"t\":\"context\",\"data\":" + m_context + "}");
@@ -776,6 +908,13 @@ namespace gamelink_rules
 				out.push_back(std::string("{\"t\":\"quiet\",\"on\":") + (m_quietOn ? "true" : "false") + "}");
 				m_quietDue = false;
 				m_quietSaid = true;
+			}
+			if (m_aloneDue && m_grants.acts && m_aloneOn && take_both(m_worldRate, now))
+			{
+				out.push_back("{\"t\":\"world\",\"alone\":true}");
+				m_aloneDue = false;
+				m_aloneSaid = true;
+				m_aloneHeard = true;
 			}
 			return out;
 		}
@@ -856,6 +995,99 @@ namespace gamelink_rules
 			m_quietDue = true;
 		}
 
+		/// The tools the provider runs, by their declared names (tool_name(); others are skipped, said once): a call
+		/// for any other is answered `unknown_tool` at once, and so is every call until the provider names one. Each
+		/// call replaces the list.
+		void tools(const std::vector<std::string> &names)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			std::vector<std::string> kept;
+			for (const std::string &n : names)
+			{
+				if (!tool_name(n))
+				{
+					say_once("tool-name", "a tool name the provider gave is not 1-32 characters of [a-z0-9_]: skipped (said once)");
+					continue;
+				}
+				if (std::find(kept.begin(), kept.end(), n) == kept.end() && kept.size() < 64)
+					kept.push_back(n);
+			}
+			if (kept == m_tools)
+				return;
+			m_tools = kept;
+			std::string list;
+			for (const std::string &n : m_tools)
+				list += (list.empty() ? "" : ", ") + n;
+			say("the provider runs the tools [" + list + "]");
+		}
+
+		/// The oldest call waiting for the provider (false: none). Taken, it is the provider's to answer with
+		/// result() within kCallWithinMs of its arrival; past that it is answered `failed` for it.
+		bool take_call(Call &out, int64_t now_ms)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			expire_calls_locked(now_ms);
+			for (Waiting &w : m_calls)
+				if (!w.taken)
+				{
+					w.taken = true;
+					out = w.call;
+					return true;
+				}
+			return false;
+		}
+
+		/// The provider's answer to a call it took: `ok` with `json` the result's data - one JSON object under the
+		/// tool's `result` schema ("" = {}) - or a refusal with `json` its code (kRefusalCodes; any other goes as
+		/// `failed`). Data that is not one object goes as `failed`, and a result over 16 KiB as `too_large`; each said
+		/// once in the log. False: that call is not waiting for an answer (its session is gone, it was answered, or
+		/// answered for its time).
+		bool result(const std::string &id, bool ok, const std::string &json, int64_t now_ms)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			auto it = std::find_if(m_calls.begin(), m_calls.end(), [&](const Waiting &w) { return w.taken && w.call.id == id; });
+			if (it == m_calls.end())
+			{
+				say_once("late", "an answer to a call that no longer waits (late, or its session gone): dropped (said once)");
+				return false;
+			}
+			const std::string tool = it->call.tool;
+			m_calls.erase(it);
+			if (ok)
+			{
+				const std::string data = json.empty() ? "{}" : json;
+				Json v;
+				if (!parse(data, v) || v.kind != Json::Object)
+				{
+					say_once("result-shape:" + tool, "the tool '" + tool + "' answered with data that is not one JSON object: sent as failed");
+					reply_locked(id, false, "failed", now_ms);
+				}
+				else
+					reply_locked(id, true, data, now_ms);
+			}
+			else
+			{
+				const std::string code = known_word(&json, kRefusalCodes);
+				if (code == "unknown")
+					say_once("result-code:" + tool, "the tool '" + tool + "' refused with a code not on link-v1's list: sent as failed");
+				reply_locked(id, false, code == "unknown" ? "failed" : code, now_ms);
+			}
+			return true;
+		}
+
+		/// Whether the player is alone in the world (link-v1.md §4 `world`): the game hosts it and no other player is
+		/// in it. Astra offers the `danger = "game"` tools only while the last `world` said so, and takes the player as
+		/// not alone at every new session: this goes while "She may act in the game" is granted, when it changes and
+		/// again at every session. "Alone" waits for its rate (once a second); "not alone" never waits.
+		void world(bool alone)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			if (m_aloneOn == alone && !m_aloneDue)
+				return;
+			m_aloneOn = alone;
+			m_aloneDue = true;
+		}
+
 		// ---- what is known ----
 
 		bool live() const
@@ -910,6 +1142,40 @@ namespace gamelink_rules
 			if (!m_context.empty())
 				m_contextDue = true;
 			m_quietDue = m_quietDue || m_quietOn || (refused && m_quietSaid);
+			// "alone" as quiet: a new session takes the player as not alone; a dropped "not alone" would leave the game
+			// tools on
+			m_aloneDue = m_aloneDue || m_aloneOn || (refused && m_aloneSaid);
+		}
+		/// A `result` for call `id`: `ok` with `body` its data (one JSON object), or a refusal with `body` its code. It
+		/// goes whatever the rate (the daemon waits for it); one over 16 KiB goes as `too_large`.
+		void reply_locked(const std::string &id, bool ok, const std::string &body, int64_t now_ms)
+		{
+			std::string msg = "{\"t\":\"result\",\"id\":" + quote(id) + ",\"ok\":" + (ok ? "true,\"data\":" + body : "false,\"error\":" + quote(body)) + "}";
+			if (msg.size() > std::min(kMaxResultBytes, m_maxMessageBytes))
+			{
+				say_once("result-big", "a tool's result is larger than 16 KiB: sent as too_large (said once)");
+				msg = "{\"t\":\"result\",\"id\":" + quote(id) + ",\"ok\":false,\"error\":\"too_large\"}";
+			}
+			m_overall.force(seconds(now_ms));
+			m_replies.push_back(std::move(msg));
+		}
+		/// Calls that waited kCallWithinMs are answered for the provider and forgotten.
+		void expire_calls_locked(int64_t now_ms)
+		{
+			for (auto it = m_calls.begin(); it != m_calls.end();)
+			{
+				if (now_ms - it->at <= kCallWithinMs)
+				{
+					++it;
+					continue;
+				}
+				if (it->taken)
+					say_once("slow:" + it->call.tool, "the tool '" + it->call.tool + "' was not answered within 9 s: answered failed (said once)");
+				else
+					say_once("untaken", "a call waited 9 s for the game to take it: answered busy (said once)");
+				reply_locked(it->call.id, false, it->taken ? "failed" : "busy", now_ms);
+				it = m_calls.erase(it);
+			}
 		}
 		void adopt_limits(const Json *l)
 		{
@@ -928,6 +1194,7 @@ namespace gamelink_rules
 				return;
 			m_over = true;
 			m_live = false;
+			m_calls.clear();
 			say_state(why);
 		}
 		void say(const std::string &line)
@@ -963,10 +1230,22 @@ namespace gamelink_rules
 		std::set<std::string> m_said;
 
 		// the rates: a little under the daemon's 50 a second overall, events ≤2/s, context ≤1/s (LinkClient.cs)
-		Bucket m_overall{10, 38}, m_eventRate{5, 1.8}, m_contextRate{1, 0.8}, m_quietRate{1, 1.8};
+		Bucket m_overall{10, 38}, m_eventRate{5, 1.8}, m_contextRate{1, 0.8}, m_quietRate{1, 1.8}, m_worldRate{1, 0.9};
 		std::vector<std::string> m_replies, m_events;
 		std::string m_context;
 		bool m_contextDue = false;
 		bool m_quietOn = false, m_quietDue = false, m_quietSaid = false;
+		// `world`: what the provider said (on), owed (due), said at all (said), and Astra last heard "alone" (heard)
+		bool m_aloneOn = false, m_aloneDue = false, m_aloneSaid = false, m_aloneHeard = false;
+
+		// the tool calls: the provider's tools, and the calls waiting for it (taken: it is running one)
+		struct Waiting
+		{
+			Call call;
+			int64_t at = 0;
+			bool taken = false;
+		};
+		std::vector<std::string> m_tools;
+		std::vector<Waiting> m_calls;
 	};
 }

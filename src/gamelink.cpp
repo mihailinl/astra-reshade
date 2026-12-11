@@ -6,10 +6,12 @@
 #include <windows.h>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <vector>
 
 namespace gamelink
 {
@@ -25,9 +27,10 @@ namespace gamelink
 		std::atomic<bool> g_stop{false};
 		std::atomic<bool> g_noFile{false}; // looked, found none: Link is off for this process
 		std::wstring g_filePath;
-		// the provider's newest context and quiet from before the session was made (under g_lock)
+		// the provider's newest context, quiet, tools and world from before the session was made (under g_lock)
 		std::optional<std::string> g_pendingContext;
-		int g_pendingQuiet = -1;
+		int g_pendingQuiet = -1, g_pendingWorld = -1;
+		std::optional<std::vector<std::string>> g_pendingTools;
 
 		int64_t now_ms()
 		{
@@ -162,8 +165,14 @@ namespace gamelink
 					made->context(*g_pendingContext);
 				if (g_pendingQuiet >= 0)
 					made->quiet(g_pendingQuiet != 0);
+				if (g_pendingTools)
+					made->tools(*g_pendingTools);
+				if (g_pendingWorld >= 0)
+					made->world(g_pendingWorld != 0);
 				g_pendingContext.reset();
 				g_pendingQuiet = -1;
+				g_pendingTools.reset();
+				g_pendingWorld = -1;
 				g_session = std::move(made);
 				s = g_session.get();
 			}
@@ -314,6 +323,88 @@ namespace gamelink
 			}
 		}
 		s->quiet(on != 0);
+	}
+
+	void tools(const char *names)
+	{
+		// "money, time where": any run of commas and blanks parts two names
+		std::vector<std::string> list;
+		std::string n;
+		for (const char *p = names != nullptr ? names : "";; ++p)
+		{
+			if (*p == '\0' || *p == ',' || *p == ' ' || *p == '\t')
+			{
+				if (!n.empty() && list.size() < 64)
+					list.push_back(n);
+				n.clear();
+				if (*p == '\0')
+					break;
+			}
+			else if (n.size() <= 32)
+				n += *p; // a longer one is not a tool name: kept just long enough for the session to refuse it
+		}
+		Session *s;
+		{
+			std::lock_guard<std::mutex> lock(g_lock);
+			s = g_session.get();
+			if (s == nullptr)
+			{
+				g_pendingTools = list;
+				return;
+			}
+		}
+		s->tools(list);
+	}
+
+	namespace
+	{
+		/// `v` into `to` (`size` bytes, the NUL included): false when it does not fit.
+		bool copy_out(const std::string &v, char *to, int size)
+		{
+			if (to == nullptr || size <= 0 || v.size() >= size_t(size))
+				return false;
+			memcpy(to, v.c_str(), v.size() + 1);
+			return true;
+		}
+	}
+
+	int take_call(char *id, int id_size, char *tool, int tool_size, char *args, int args_size)
+	{
+		Session *s = session();
+		if (s == nullptr)
+			return 0;
+		gamelink_rules::Call c;
+		while (s->take_call(c, now_ms()))
+		{
+			if (copy_out(c.id, id, id_size) && copy_out(c.tool, tool, tool_size) && copy_out(c.args, args, args_size))
+				return 1;
+			// the provider's buffers are too small for this one: answered for it, and the next one tried
+			logf("Astra Link: a call for '%s' does not fit the provider's buffers (args %u bytes): answered failed", c.tool.c_str(),
+				unsigned(c.args.size()));
+			s->result(c.id, false, "failed", now_ms());
+		}
+		return 0;
+	}
+
+	void result(const char *id, int ok, const char *json)
+	{
+		if (Session *s = session(); s != nullptr && id != nullptr)
+			s->result(id, ok != 0, json != nullptr ? json : "", now_ms());
+	}
+
+	void world(int alone)
+	{
+		Session *s;
+		{
+			std::lock_guard<std::mutex> lock(g_lock);
+			s = g_session.get();
+			if (s == nullptr)
+			{
+				g_pendingWorld = alone != 0 ? 1 : 0;
+				return;
+			}
+		}
+		s->world(alone != 0);
 	}
 
 	int state()

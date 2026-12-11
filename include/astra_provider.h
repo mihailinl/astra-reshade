@@ -51,9 +51,10 @@ extern "C" {
  * 4: + carried.
  * 5: + time.
  * 6: + feet, ground.
- * 7: + link_context, link_event, link_quiet, link_state. Look a newer function up by name: an older add-on has none
+ * 7: + link_context, link_event, link_quiet, link_state.
+ * 8: + link_tools, link_take_call, link_result, link_world. Look a newer function up by name: an older add-on has none
  *    (GetProcAddress gives NULL). */
-#define ASTRA_PROVIDER_VERSION 7
+#define ASTRA_PROVIDER_VERSION 8
 
 #ifdef ASTRA_PROVIDER_EXPORTS
 #define ASTRA_PROVIDER_API __declspec(dllexport)
@@ -177,6 +178,37 @@ ASTRA_PROVIDER_API void astra_provider_link_quiet(int on);
 /* 0: no Link (none yet, none for this launch, or ended), 1: connecting, 2: live - e.g. to say session_started only
  * once a session can hear it. */
 ASTRA_PROVIDER_API int astra_provider_link_state(void);
+
+/* TOOLS (link-v1.md §4-5): what Astra's AI may ask the game for - the integration declares them in its astra-gi.toml
+ * ([[integration.link.tools]]: a name, its params and result schemas, its danger), the person switches them on, and
+ * the provider runs them. Version 8.
+ *
+ * `names`: the tools this provider runs, by their declared names (1-32 characters of [a-z0-9_]), parted by commas or
+ * blanks; each call replaces the list. A call for any other tool is answered `unknown_tool` at once - and so is every
+ * call while the provider has named none. */
+ASTRA_PROVIDER_API void astra_provider_link_tools(const char *names);
+
+/* Call on the game's thread, once a frame: the oldest call waiting into the buffers (each `*_size` bytes with its NUL;
+ * 129 for the id and 33 for the tool are always enough; a call whose args do not fit is answered `failed` for the
+ * provider, and the next one taken), 1 - or 0 when none waits. `tool` is the
+ * declared name; `args` one JSON object under the tool's params schema ("{}" when it has none). A call is the
+ * provider's to answer with astra_provider_link_result within 9 s of its arrival: the add-on answers `busy` for a call
+ * not taken by then (a loading screen) and `failed` for one taken and not answered. Work that lasts answers at once
+ * and goes on (link-v1.md §5 "Long work answers at once"). */
+ASTRA_PROVIDER_API int astra_provider_link_take_call(char *id, int id_size, char *tool, int tool_size, char *args, int args_size);
+
+/* The answer to a call taken, once. `ok` 1: `json` its data, one JSON object under the tool's result schema - names
+ * from its enums, numbers, booleans, never free text (NULL or "" = {}); the whole message at most 16 KiB, else it goes
+ * as `too_large`. `ok` 0: `json` a refusal code of link-v1.md §5's closed list (not_holding, not_in_world, player_dead,
+ * busy, not_alone, no_tool, tool_too_weak, bag_full, too_far, limit_reached, failed, unknown_tool, too_large,
+ * unknown_target, bad_args); any other goes as `failed`. An answer to a call no longer waiting is dropped. */
+ASTRA_PROVIDER_API void astra_provider_link_result(const char *id, int ok, const char *json);
+
+/* 1 while the player is alone in the world - the game hosts it and no other player is in it (a single-player game: 1,
+ * once) - 0 when not. Astra offers the `danger = "game"` tools only after the game said 1 in this session, and takes
+ * the player as not alone at every new one: the add-on says it again itself. A game with such tools stops their work
+ * at once when it says 0 (link-v1.md §5 "Actions in the game"). */
+ASTRA_PROVIDER_API void astra_provider_link_world(int alone);
 
 /* For a provider that reads the game's camera from memory at presentation (no hook on the game's own frame):
  * `callback(context)` is called on the present thread at the start of every Present, before the add-on reads
