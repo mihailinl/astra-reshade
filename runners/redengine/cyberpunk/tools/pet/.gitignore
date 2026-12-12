@@ -1,0 +1,11 @@
+# game data and WolvenKit/Blender output never go into git (see README.md)
+*.glb
+*.anims
+*.ent
+*.workspot
+*.archive
+*.json
+*.rig
+*.png
+import_anims/bin/
+import_anims/obj/

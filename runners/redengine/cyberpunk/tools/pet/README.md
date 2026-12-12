@@ -1,0 +1,59 @@
+# V pets Astra: the clip and device pipeline (stage D, lab)
+
+V stands by Astra and rests his right hand on her head. In first person the camera follows the clip and looks
+down at her. She stands under the palm and plays her own petted reaction (`head_stroke_start` /
+`head_stroke_end`). The game plays the clip through a **workspot** on a small device entity that the core
+spawns beside V.
+
+## What may and may not go into git
+
+- **Our files only.** The clips are keyed here from the rig's rest pose. The `.workspot`, the `.ent` and the
+  empty animset are written from scratch as WolvenKit JSON. No game clip, mesh or rig goes into git or a
+  release.
+- **Game data stays on the user's machine.** That covers the rig glb that `bl_pet.py` reads for the armature,
+  the rig JSON that `glb_extras_rig.py` reads for its reference tracks, and everything WolvenKit exports from
+  the game's archives. `.gitignore` here refuses `*.glb`, `*.anims`, `*.ent`, `*.workspot`, `*.archive`
+  and `*.json`.
+- **The spawner is Codeware's `DynamicEntitySystem`.** The game has no entity spawner of its own. Codeware is
+  never bundled: the launcher downloads it from its author with a pinned version and sha256.
+
+## The steps
+
+Tools: Blender 5.3 (headless), WolvenKit.Console 9.1.1, the .NET 10 SDK and Python 3. Run each step from a
+scratch folder outside the repo.
+
+1. **Get the rig, read-only.** Export any clip of V's male rig with WolvenKit:
+   `WolvenKit.CLI export <a player_male clip .anims> -o <dir> -gp <game dir>`. Only its armature is used.
+2. **Key the clips:**
+   `blender -b --factory-startup -P bl_pet.py -- <rig.glb> <pet.glb> [preview_dir]`.
+   It writes three clips at 30 fps under the workspot's auto-transition names: the loop
+   `stand__astra_pet__01` (2.2 s), the entry (1.2 s) and the exit (1 s). It prints the fit to her head on
+   every frame (knuckles about 2 cm above her hair, fingertips about 0.7 cm).
+3. **Add WolvenKit's per-animation extras.** Blender drops them:
+   `py -I glb_extras_rig.py <rig.json> <pet.glb> <pet.x.glb>`. `<rig.json>` is the `.rig` serialized by
+   WolvenKit. The script holds the rig's float tracks at the rig's own reference values.
+4. **Make an empty animset:**
+   `py -I make_prod_animset.py astra_pet.anims.json`, then
+   `WolvenKit.CLI convert deserialize astra_pet.anims.json -o <dir>`.
+5. **Import the clips into it.** `import_anims` calls WolvenKit's `ModTools.ImportAnims`:
+   `dotnet run --project import_anims -- <WolvenKit dir> <pet.x.glb> <empty .anims> <out .anims>`.
+   - Set `WK_GAME_EXE=<Cyberpunk2077.exe>` so the rig is found in the game's archives (read-only).
+   - WolvenKit's `appsettings.json` must sit beside the built exe.
+6. **Write the device:** `py -I make_prod.py <json dir> base|exits|soft`, then
+   `WolvenKit.CLI convert deserialize <json dir>\astra\pet -o <bin dir>`. The three variants try different
+   ways to leave the workspot (see the script's header).
+7. **Pack:** put the files in `astra\pet\` under a folder, then run `WolvenKit.CLI pack <folder> -o <dir>`. The
+   archive goes to `archive\pc\mod`.
+
+Checks:
+
+- `blender -b -P bl_cmp.py -- <ours.glb> <read-back.glb>` exports the imported animset back and compares the
+  wrist, a fingertip and the head on every frame. It measured 0.0 mm.
+- `bl_sheet.py` tiles preview frames into one sheet.
+
+## Open
+
+- The exit clip is not played yet: the fast exit is a 0.2–0.5 s blend. `make_prod.py exits|soft` are the
+  next tries.
+- There is no `[F]` prompt yet. The core starts the pet from `[debug] PetLab`.
+- The female rig has no clip of its own yet.
