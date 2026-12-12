@@ -6,7 +6,7 @@
                                  auto-transition names the animset carries
   (astra\\pet\\astra_pet.anims comes from make_prod_animset.py + the import of bl_pet.py's clips)
 
-  py -I make_prod.py <json out dir> [base|exits|soft]
+  py -I make_prod.py <json out dir> [base|exits|soft|w]
                                         then: WolvenKit.CLI convert deserialize <dir> -o <bin dir>
 
 The exit (seen live: the fast exit is a 0.2-0.5 s blend, our 1 s exit clip is not played, a jump to it is ignored):
@@ -17,6 +17,11 @@ The exit (seen live: the fast exit is a 0.2-0.5 s blend, our 1 s exit clip is no
   soft   astra_pet_s.*  no exit entries, the forced and natural exit inertialization 1.0 s instead of 0.2/0.5
 All three name the same animset, so one archive carries them and the core's [debug] PetEnt picks one.
 
+V's hand on her head by the game's own hand IK (seen live: the wrist within 0.06 m of the core's target):
+  w      astra_pet_w.*  soft, on its OWN animset astra_pet_w.anims, imported from glb_ikjnt.py's output: the loop keys
+                        the rig's rightHandWorldSpace = 1 and holds the right-hand IK joints at one point C, and the
+                        core's [debug] PetIK aims the hand at a point on her crown that sweeps left and right
+
 Both rigs (male and female V) name the same animset: the clip is authored on the male rig; the female check is open."""
 import json
 import os
@@ -24,8 +29,8 @@ import sys
 
 OUT = sys.argv[1]
 VARIANT = sys.argv[2] if len(sys.argv) > 2 else 'base'
-SUFFIX = {'base': '', 'exits': '_x', 'soft': '_s'}[VARIANT]
-ANIMS = 'astra\\pet\\astra_pet.anims'
+SUFFIX = {'base': '', 'exits': '_x', 'soft': '_s', 'w': '_w'}[VARIANT]
+ANIMS = 'astra\\pet\\astra_pet_w.anims' if VARIANT == 'w' else 'astra\\pet\\astra_pet.anims'
 WORKSPOT = 'astra\\pet\\astra_pet%s.workspot' % SUFFIX
 ENT = 'astra\\pet\\astra_pet%s.ent' % SUFFIX
 IDLE = 'stand__astra_pet__01'
@@ -114,7 +119,7 @@ if VARIANT == 'exits':
                  'syncOffset': json.loads(json.dumps(NO_OFFSET))}
     root_list += [{'HandleId': '8', 'Data': fast_exit}, {'HandleId': '9', 'Data': exit_anim}]
     id_counter = 5
-exit_forced, exit_natural = (1.0, 1.0) if VARIANT == 'soft' else (0.2, 0.5)
+exit_forced, exit_natural = (1.0, 1.0) if VARIANT in ('soft', 'w') else (0.2, 0.5)
 root_seq = {'$type': 'workSequence', 'category': 'Any', 'disableAutoTransition': 0, 'flags': 0, 'id': entry_id(1),
             'idleAnim': cname('None'), 'list': root_list, 'loopInfinitely': 0,
             'previousLoopInfinitely': 0}

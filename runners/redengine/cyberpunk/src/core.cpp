@@ -2128,6 +2128,18 @@ struct PetHand
 	float r = 0.12f;
 	ULONGLONG until = 0, log_at = 0; // until 0: for as long as V is in the workspot
 	unsigned logged = 0, failed = 0;
+	// PetIK: V's hand held on her crown by the game's own hand IK, swept across her head. The graph takes playerIK's
+	// point only while the clip keys rightHandWorldSpace = 1, and adds the clip's IK joint (C) to it: tools/pet/README.md
+	int ik = 0; // 0 off, 1 playerIK + WorkspotIK (seen live: the wrist within 0.06 m), 2 playerIK only, 3 WorkspotIK only
+	bool ik_looked = false, ik_said = false, ik_gone = false;
+	CBaseFunction *apply = nullptr;
+	CClass *ik_cls = nullptr, *wik_cls = nullptr;
+	float up = 1.34f, back = 0.05f, side = 0.05f, hz = 0.6f;
+	float fx = 0, fy = 1, rx = 1, ry = 0; // V's forward and right when he began
+	float cx = 0.1347f, cy = 0.4827f, cz = 1.3064f; // the clip's IK joint in V's model space (right, forward, up)
+	double vz = 0; // V's feet when he began
+	ULONGLONG ik_t0 = 0;
+	double target[3] = {};
 } g_hand;
 
 // The pet's stroke said as cues, when her engine does not make it of the touch itself.
@@ -2150,10 +2162,126 @@ void pet_cue_end()
 	logf("pet: cue head_stroke_end");
 }
 
+// Set a property of an RTTI instance only when its type is the one expected (else logged once by the caller's look).
+bool put_prop(CClass *cls, IScriptable *inst, const char *name, const char *want, void *v)
+{
+	CProperty *pr = cls ? cls->GetProperty(name) : nullptr;
+	if (!pr || type_name(pr->type) != want)
+		return false;
+	pr->type->Assign(pr->GetValuePtr<uint8_t>(inst), v);
+	return true;
+}
+
+std::string class_props(CClass *cls)
+{
+	std::string line;
+	if (!cls)
+		return " (no class)";
+	DynArray<CProperty *> props;
+	cls->GetProperties(props);
+	for (CProperty *pr : props)
+		line += std::string(" ") + pr->name.ToString() + ":" + type_name(pr->type);
+	return line;
+}
+
+// AnimationControllerComponent.ApplyFeature(V, name, feature): one anim feature for his graph, now.
+bool pet_apply_feature(const Handle<IScriptable> &player, const char *input, const Handle<IScriptable> &feature)
+{
+	if (!g_hand.apply || !feature)
+		return false;
+	CName name(input);
+	Handle<IScriptable> who = player;
+	WeakHandle<IScriptable> weak = player;
+	StackArgs_t args;
+	std::vector<ArgBox> boxes;
+	const bool made = pet_args(g_hand.apply, args, boxes, [&](const std::string &tn, int nth) -> void * {
+		if (tn == "CName" && nth == 0)
+			return &name;
+		if (tn.find("AnimFeature") != std::string::npos)
+			return const_cast<Handle<IScriptable> *>(&feature);
+		if (tn.rfind("handle:", 0) == 0 && nth == 0)
+			return &who;
+		if (tn.rfind("whandle:", 0) == 0 && nth == 0)
+			return &weak;
+		return nullptr;
+	});
+	return made && ExecuteFunction(static_cast<IScriptable *>(nullptr), g_hand.apply, nullptr, args);
+}
+
+// The IK features for this frame: `on` false lets go of his hand (weight 0, not at a device).
+void pet_ik_apply(const Handle<IScriptable> &player, bool on, const double world[3])
+{
+	if (!g_hand.ik_looked)
+	{
+		g_hand.ik_looked = true;
+		g_hand.apply = find_class_static("entAnimationControllerComponent", "ApplyFeature");
+		if (!g_hand.apply) // a class's script-visible static is registered among the global functions
+			CRTTISystem::Get()->funcs.for_each([&](const CName &, CGlobalFunction *&fn) {
+				const char *sn = fn ? fn->shortName.ToString() : nullptr;
+				if (g_hand.apply || !sn || std::strcmp(sn, "ApplyFeature") != 0 || fn->params.size() < 3)
+					return;
+				if (type_name(fn->params[1]->type) == "CName" &&
+					type_name(fn->params[2]->type).find("AnimFeature") != std::string::npos)
+					g_hand.apply = fn;
+			});
+		g_hand.ik_cls = CRTTISystem::Get()->GetClass("animAnimFeature_IK");
+		g_hand.wik_cls = CRTTISystem::Get()->GetClass("AnimFeature_WorkspotIK");
+		logf("pet: ik: %s", fn_sig(g_hand.apply).c_str());
+		logf("pet: ik: animAnimFeature_IK%s", class_props(g_hand.ik_cls).c_str());
+		logf("pet: ik: AnimFeature_WorkspotIK%s", class_props(g_hand.wik_cls).c_str());
+	}
+	if (!g_hand.apply)
+		return;
+	Vector4 point{ static_cast<float>(world[0]), static_cast<float>(world[1]), static_cast<float>(world[2]), 1.0f };
+	if (g_hand.ik != 3 && g_hand.ik_cls)
+	{
+		Handle<IScriptable> f(static_cast<IScriptable *>(g_hand.ik_cls->CreateInstance(true)));
+		Vector4 normal{ 0, 0, 1, 0 };
+		float weight = on ? 1.0f : 0.0f;
+		const bool set = f && put_prop(g_hand.ik_cls, f.GetPtr(), "point", "Vector4", &point) &&
+			put_prop(g_hand.ik_cls, f.GetPtr(), "normal", "Vector4", &normal) &&
+			put_prop(g_hand.ik_cls, f.GetPtr(), "weight", "Float", &weight);
+		const bool ok = set && pet_apply_feature(player, "playerIK", f);
+		if (!g_hand.ik_said)
+			logf("pet: ik: playerIK set %d applied %d", set, ok);
+	}
+	if (g_hand.ik != 2 && g_hand.wik_cls)
+	{
+		Handle<IScriptable> f(static_cast<IScriptable *>(g_hand.wik_cls->CreateInstance(true)));
+		bool device = on;
+		const bool a = f && put_prop(g_hand.wik_cls, f.GetPtr(), "isInteractingWithDevice", "Bool", &device);
+		const bool b = f && put_prop(g_hand.wik_cls, f.GetPtr(), "rightHandPosition", "Vector4", &point);
+		const bool ok = (a || b) && pet_apply_feature(player, "WorkspotIK", f);
+		if (!g_hand.ik_said)
+			logf("pet: ik: WorkspotIK device %d hand %d applied %d", a, b, ok);
+	}
+	g_hand.ik_said = true;
+}
+
 // V starts petting her: the touch from the next frame on, and the stroke cued only if her engine reads no touch (a NULL
 // touch asks without saying anything).
-void pet_hand_begin(const std::wstring &path)
+void pet_hand_begin(const std::wstring &path, const Vector4 &ppos, const Quaternion &prot)
 {
+	g_hand.ik = static_cast<int>(ini_float(L"debug", L"PetIK", 0, path));
+	g_hand.up = ini_float(L"debug", L"PetIKUp", 1.34f, path);
+	g_hand.back = ini_float(L"debug", L"PetIKBack", 0.05f, path);
+	g_hand.side = std::clamp(ini_float(L"debug", L"PetIKSide", 0.05f, path), 0.0f, 0.15f);
+	g_hand.hz = std::clamp(ini_float(L"debug", L"PetIKHz", 0.6f, path), 0.0f, 3.0f);
+	{
+		const float x = prot.i, y = prot.j, z = prot.k, w = prot.r;
+		g_hand.fx = 2 * (x * y - w * z), g_hand.fy = 1 - 2 * (x * x + z * z);
+		g_hand.rx = 1 - 2 * (y * y + z * z), g_hand.ry = 2 * (x * y + w * z);
+	}
+	g_hand.cx = ini_float(L"debug", L"PetIKCx", 0.1347f, path);
+	g_hand.cy = ini_float(L"debug", L"PetIKCy", 0.4827f, path);
+	g_hand.cz = ini_float(L"debug", L"PetIKCz", 1.3064f, path);
+	g_hand.vz = ppos.Z;
+	g_hand.ik_t0 = GetTickCount64();
+	g_hand.ik_said = false;
+	g_hand.ik_gone = false;
+	if (g_hand.ik)
+		logf("pet: ik %d: up %.2f (from V's feet) back %.2f side %.2f at %.2f Hz, clip joint %.3f %.3f %.3f", g_hand.ik,
+			g_hand.up, g_hand.back, g_hand.side, g_hand.hz, g_hand.cx, g_hand.cy, g_hand.cz);
 	g_hand.on = ini_float(L"debug", L"PetTouch", 1, path) > 0;
 	g_hand.r = std::clamp(ini_float(L"debug", L"PetTouchR", 0.12f, path), 0.0f, 0.5f);
 	g_hand.cue_ok = ini_float(L"debug", L"PetCue", 1, path) > 0;
@@ -2371,7 +2499,7 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 			// her half: the touch of V's hand, from which her engine makes the stroke her desktop's pointer makes (her
 			// animation set's petted state answers it) - or, with an engine that reads no touch, the stroke cued
 			if (ok)
-				pet_hand_begin(path);
+				pet_hand_begin(path, ppos, prot);
 		}
 		if (g_pet.playing && anim[0])
 			pet_jump(ws, pl, anim, true);
@@ -2414,7 +2542,13 @@ void pet_hand(const Handle<IScriptable> &player)
 		return;
 	const ULONGLONG now = GetTickCount64();
 	// over: his hand is off her (`failed` false), or it cannot be read - then the stroke is cued while V still pets her
-	auto stop = [](const char *why, bool failed) {
+	auto stop = [&player](const char *why, bool failed) {
+		if (g_hand.ik && !g_hand.ik_gone)
+		{
+			g_hand.ik_gone = true;
+			pet_ik_apply(player, false, g_hand.target);
+			logf("pet: ik: let go (%s)", why);
+		}
 		g_hand.on = false;
 		g_hand.comp = Handle<IScriptable>();
 		if (g_hand.said && g_addon.touch)
@@ -2482,6 +2616,26 @@ void pet_hand(const Handle<IScriptable> &player)
 		return;
 	}
 	const double x = wt.Position.x.Bits / 131072.0, y = wt.Position.y.Bits / 131072.0, z = wt.Position.z.Bits / 131072.0;
+	double miss = -1;
+	if (g_hand.ik && !g_hand.ik_gone)
+	{
+		// his wrist over her crown: back toward V by `back` (the palm lies ahead of the wrist), across her head by a sine
+		// while V pets her; held where it is while he leaves (the exit clip, whose hand is not in world space, lifts it)
+		if (!g_hand.until)
+		{
+			const double t = (now - g_hand.ik_t0) / 1000.0;
+			const double across = g_hand.side * std::sin(2 * astra::follow::PI * g_hand.hz * t);
+			g_hand.target[0] = g_her.x - g_hand.fx * g_hand.back + g_hand.rx * across;
+			g_hand.target[1] = g_her.y - g_hand.fy * g_hand.back + g_hand.ry * across;
+			g_hand.target[2] = g_hand.vz + g_hand.up;
+		}
+		// the graph adds the clip's IK joint (C, V's model space) to the point
+		const double point[3] = { g_hand.target[0] - (g_hand.rx * g_hand.cx + g_hand.fx * g_hand.cy),
+			g_hand.target[1] - (g_hand.ry * g_hand.cx + g_hand.fy * g_hand.cy), g_hand.target[2] - g_hand.cz };
+		pet_ik_apply(player, true, point);
+		miss = std::sqrt((x - g_hand.target[0]) * (x - g_hand.target[0]) + (y - g_hand.target[1]) * (y - g_hand.target[1]) +
+			(z - g_hand.target[2]) * (z - g_hand.target[2]));
+	}
 	double at[3];
 	to_gl({ x, y, z }, at);
 	if (g_addon.touch(at, g_hand.r) != 1 && g_pet.playing)
@@ -2492,7 +2646,13 @@ void pet_hand(const Handle<IScriptable> &player)
 	{
 		g_hand.log_at = now + 250;
 		++g_hand.logged;
-		logf("pet: hand %.3f %.3f %.3f, from her feet %+.2f %+.2f %+.2f", x, y, z, x - g_her.x, y - g_her.y, z - g_her.z);
+		if (miss >= 0)
+			logf("pet: hand %.3f %.3f %.3f, from her feet %+.2f %+.2f %+.2f, from V's feet up %+.2f; wrist target from her "
+				 "feet %+.2f %+.2f, up %+.2f from V's feet; miss %.3f",
+				x, y, z, x - g_her.x, y - g_her.y, z - g_her.z, z - g_hand.vz, g_hand.target[0] - g_her.x,
+				g_hand.target[1] - g_her.y, g_hand.target[2] - g_hand.vz, miss);
+		else
+			logf("pet: hand %.3f %.3f %.3f, from her feet %+.2f %+.2f %+.2f", x, y, z, x - g_her.x, y - g_her.y, z - g_her.z);
 	}
 }
 
