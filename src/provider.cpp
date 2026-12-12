@@ -211,6 +211,29 @@ extern "C" void astra_provider_ground(const double left[6], const double right[6
 	s.ground.write(g);
 }
 
+extern "C" int astra_provider_touch(const double pos[3], float r)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	const int taken = s.touch_taken.load() ? 1 : 0;
+	if (!provider::touch_ok(pos, r))
+	{
+		++s.refused;
+		return taken;
+	}
+	provider::Touch t;
+	t.at_ms = provider::now_ms();
+	t.on = pos != nullptr;
+	if (t.on)
+	{
+		for (int i = 0; i < 3; ++i)
+			t.pos[i] = pos[i];
+		t.r = r;
+	}
+	s.touch.write(t);
+	return taken;
+}
+
 extern "C" void astra_provider_time(float scale)
 {
 	provider::State &s = provider::state();

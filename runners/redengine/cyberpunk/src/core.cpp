@@ -2111,6 +2111,73 @@ void pet_stop(const Handle<IScriptable> &ws, const Handle<IScriptable> &player, 
 		logf("pet: StopInDevice %d", ExecuteFunction(ws.GetPtr(), stop, nullptr, args));
 }
 
+// V's hand on her head, as the add-on's touch (provider API 9): every frame he is in the pet workspot and until the exit
+// clip has lifted his hand off her (PetExitMode 2: PetExitMs; else PetTouchTailMs after he leaves it), the world position
+// of the RightHand slot of his ItemAttachmentSlots - the slot his weapons hang on, so it follows the first-person arms - as
+// a sphere of PetTouchR metres (the wrist bone; the palm reaches ahead of it). A raw fact: whether it is on her head, and
+// how her head and hair give under it, is her engine's reading - and whether it is a STROKE: an engine that reads touches
+// raises head_stroke_start/end itself. Only when it does not (an older engine, an older add-on, PetTouch = 0, no hand
+// found) does the core cue them, as before the touch (PetCue = 0: never). The two natives are looked up once and their
+// signatures logged; a call that does not fit them is not made.
+struct PetHand
+{
+	bool looked = false, on = false, said = false, warned = false, cued = false, cue_ok = true;
+	CBaseFunction *find = nullptr, *slot = nullptr;
+	CClass *slot_class = nullptr;
+	Handle<IScriptable> comp;
+	float r = 0.12f;
+	ULONGLONG until = 0, log_at = 0; // until 0: for as long as V is in the workspot
+	unsigned logged = 0, failed = 0;
+} g_hand;
+
+// The pet's stroke said as cues, when her engine does not make it of the touch itself.
+void pet_cue_start(const char *why)
+{
+	if (g_hand.cued || !g_hand.cue_ok || !g_addon.cue)
+		return;
+	g_addon.cue("trigger", "head_stroke_start");
+	g_hand.cued = true;
+	logf("pet: cue head_stroke_start (%s)", why);
+}
+
+void pet_cue_end()
+{
+	if (!g_hand.cued)
+		return;
+	if (g_addon.cue)
+		g_addon.cue("trigger", "head_stroke_end");
+	g_hand.cued = false;
+	logf("pet: cue head_stroke_end");
+}
+
+// V starts petting her: the touch from the next frame on, and the stroke cued only if her engine reads no touch (a NULL
+// touch asks without saying anything).
+void pet_hand_begin(const std::wstring &path)
+{
+	g_hand.on = ini_float(L"debug", L"PetTouch", 1, path) > 0;
+	g_hand.r = std::clamp(ini_float(L"debug", L"PetTouchR", 0.12f, path), 0.0f, 0.5f);
+	g_hand.cue_ok = ini_float(L"debug", L"PetCue", 1, path) > 0;
+	g_hand.until = 0;
+	g_hand.logged = g_hand.failed = 0;
+	g_hand.comp = Handle<IScriptable>();
+	pet_cue_end();
+	if (!g_hand.on)
+		pet_cue_start("PetTouch = 0");
+	else if (!g_addon.touch)
+		pet_cue_start("the add-on has no touch");
+	else if (g_addon.touch(nullptr, 0.0f) != 1)
+		pet_cue_start("her engine reads no touch");
+	else
+		logf("pet: her engine reads the touch: its own stroke");
+}
+
+// V leaves the workspot: the touch goes on while the exit clip lifts his hand off her (`exit_at`: PetExitMode 2's end).
+void pet_hand_leave(const std::wstring &path, ULONGLONG now, ULONGLONG exit_at)
+{
+	if (g_hand.on && g_hand.until == 0)
+		g_hand.until = exit_at ? exit_at : now + static_cast<ULONGLONG>(ini_float(L"debug", L"PetTouchTailMs", 1000, path));
+}
+
 void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quaternion &prot)
 {
 	const ULONGLONG now = GetTickCount64();
@@ -2178,11 +2245,9 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 				}
 				else if (!natural)
 					pet_stop(ws, player, ini_float(L"debug", L"PetInstantExit", 0, path) > 0);
-				if (g_pet.playing && g_addon.cue && ini_float(L"debug", L"PetCue", 1, path) > 0)
-				{
-					g_addon.cue("trigger", "head_stroke_end");
-					logf("pet: cue head_stroke_end");
-				}
+				if (g_pet.playing)
+					pet_hand_leave(path, now, g_pet.exit_at);
+				pet_cue_end();
 				g_pet.playing = g_pet.pending = false;
 				g_pet.stop_at = (g_pet.exit_at ? g_pet.exit_at : now) + (natural ? 6000 : 3000);
 			}
@@ -2303,12 +2368,10 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 			const bool ok = ExecuteFunction(ws.GetPtr(), play, nullptr, args);
 			logf("pet: PlayInDevice(component %s, free camera %d) ok=%d", comp, free_cam, ok);
 			g_pet.playing = ok;
-			// her half: the same tokens her desktop stroke raises (her animation set's petted state answers them)
-			if (ok && g_addon.cue && ini_float(L"debug", L"PetCue", 1, path) > 0)
-			{
-				g_addon.cue("trigger", "head_stroke_start");
-				logf("pet: cue head_stroke_start");
-			}
+			// her half: the touch of V's hand, from which her engine makes the stroke her desktop's pointer makes (her
+			// animation set's petted state answers it) - or, with an engine that reads no touch, the stroke cued
+			if (ok)
+				pet_hand_begin(path);
 		}
 		if (g_pet.playing && anim[0])
 			pet_jump(ws, pl, anim, true);
@@ -2341,6 +2404,95 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 				logf("pet: Despawn ok=%d", ExecuteFunction(static_cast<IScriptable *>(nullptr), g_pet.despawn, nullptr, args));
 		}
 		g_pet.dev = Handle<IScriptable>();
+	}
+}
+
+// Each frame: V's hand to the add-on while it pets her (PetHand above), its end once.
+void pet_hand(const Handle<IScriptable> &player)
+{
+	if (!g_hand.on)
+		return;
+	const ULONGLONG now = GetTickCount64();
+	// over: his hand is off her (`failed` false), or it cannot be read - then the stroke is cued while V still pets her
+	auto stop = [](const char *why, bool failed) {
+		g_hand.on = false;
+		g_hand.comp = Handle<IScriptable>();
+		if (g_hand.said && g_addon.touch)
+			g_addon.touch(nullptr, 0.0f);
+		g_hand.said = false;
+		logf("pet: touch over (%s)", why);
+		if (failed && g_pet.playing)
+			pet_cue_start("no hand to send");
+	};
+	if (g_hand.until && now >= g_hand.until)
+		return stop("his hand is off her", false);
+	if (!g_addon.touch)
+	{
+		if (!g_hand.warned)
+			logf("pet: the add-on has no astra_provider_touch (older than provider API 9): no touch");
+		g_hand.warned = true;
+		g_hand.on = false;
+		return;
+	}
+	if (!g_hand.looked)
+	{
+		g_hand.looked = true;
+		g_hand.find = player->GetType()->GetFunction("FindComponentByName");
+		g_hand.slot_class = CRTTISystem::Get()->GetClass("entSlotComponent");
+		g_hand.slot = g_hand.slot_class ? g_hand.slot_class->GetFunction("GetSlotTransform") : nullptr;
+		logf("pet: hand: %s", fn_sig(g_hand.find).c_str());
+		logf("pet: hand: %s", fn_sig(g_hand.slot).c_str());
+		// only the shapes read here: FindComponentByName(CName) -> a handle, GetSlotTransform(CName, out WorldTransform) -> Bool
+		if (g_hand.find && (g_hand.find->params.size() != 1 || type_name(g_hand.find->params[0]->type) != "CName" ||
+							   !g_hand.find->returnType || type_name(g_hand.find->returnType->type).rfind("handle:", 0) != 0))
+			g_hand.find = nullptr;
+		if (g_hand.slot && (!g_hand.slot->returnType || type_name(g_hand.slot->returnType->type) != "Bool"))
+			g_hand.slot = nullptr;
+	}
+	if (!g_hand.find || !g_hand.slot)
+		return stop("no hand natives", true);
+	if (!g_hand.comp)
+	{
+		CName name("ItemAttachmentSlots");
+		Handle<IScriptable> c;
+		invoke(player.GetPtr(), g_hand.find, &c, { &name });
+		if (!c || !c->GetType()->IsA(g_hand.slot_class))
+			return stop(c ? "ItemAttachmentSlots is not a slot component" : "V has no ItemAttachmentSlots", true);
+		logf("pet: hand: V's ItemAttachmentSlots is a %s", c->GetType()->GetName().ToString());
+		g_hand.comp = c;
+	}
+	WorldTransform wt{};
+	CName bone("RightHand");
+	bool ok = false;
+	StackArgs_t args;
+	std::vector<ArgBox> boxes;
+	const bool made = pet_args(g_hand.slot, args, boxes, [&](const std::string &tn, int nth) -> void * {
+		if (tn == "CName" && nth == 0)
+			return &bone;
+		if (tn == "WorldTransform" && nth == 0)
+			return &wt;
+		return nullptr;
+	});
+	if (!made)
+		return stop("GetSlotTransform takes what is not given", true);
+	if (!ExecuteFunction(g_hand.comp.GetPtr(), g_hand.slot, &ok, args) || !ok)
+	{
+		if (g_hand.failed++ < 5)
+			logf("pet: hand: GetSlotTransform(RightHand) gave nothing");
+		return;
+	}
+	const double x = wt.Position.x.Bits / 131072.0, y = wt.Position.y.Bits / 131072.0, z = wt.Position.z.Bits / 131072.0;
+	double at[3];
+	to_gl({ x, y, z }, at);
+	if (g_addon.touch(at, g_hand.r) != 1 && g_pet.playing)
+		pet_cue_start("her engine reads no touch"); // an engine that came without touch mid-pet
+	g_hand.said = true;
+	// where the hand is against her feet: the stand's reading of whether it reaches her head (her engine says no more)
+	if (now >= g_hand.log_at && g_hand.logged < 40)
+	{
+		g_hand.log_at = now + 250;
+		++g_hand.logged;
+		logf("pet: hand %.3f %.3f %.3f, from her feet %+.2f %+.2f %+.2f", x, y, z, x - g_her.x, y - g_her.y, z - g_her.z);
 	}
 }
 
@@ -2491,7 +2643,10 @@ void tick()
 	if (have_player)
 		send_facts(player.GetPtr());
 	if (have_player)
+	{
 		pet_lab(player, ppos, prot);
+		pet_hand(player);
+	}
 	bool paused = false;
 	if (g_b.paused)
 		call(times, g_b.paused, &paused);

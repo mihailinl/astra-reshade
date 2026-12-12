@@ -69,6 +69,31 @@ namespace provider
 	/// Feet older than this are not handed out, ground older than this is not sent: a picture of her or a ray that stopped.
 	constexpr int64_t kFeetStaleMs = 250;
 
+	/// What touches her (astra_provider_touch): a point of it (glTF world, absolute) and its size, a sphere of `r` metres - the
+	/// player's hand on her head. `on` false: nothing touches her any more.
+	struct Touch
+	{
+		double pos[3] = {};
+		float r = 0.0f;
+		bool on = false;
+		int64_t at_ms = 0;
+	};
+	/// A touch older than this is not sent (the provider stopped calling: the touch is over). Her engine forgets one itself
+	/// after the same quarter of a second.
+	constexpr int64_t kTouchStaleMs = 250;
+	/// Her engine's bound on a touch's radius (MAX_TOUCH_RADIUS), metres.
+	constexpr float kMaxTouchRadius = 0.5f;
+	/// A touch the engine can take: a finite point and a radius from 0 to kMaxTouchRadius (an absent point is the end, always).
+	inline bool touch_ok(const double *pos, float r)
+	{
+		if (pos == nullptr)
+			return true;
+		for (int i = 0; i < 3; ++i)
+			if (!(pos[i] - pos[i] == 0.0))
+				return false;
+		return r >= 0.0f && r <= kMaxTouchRadius;
+	}
+
 	/// One value behind a seqlock: any number of writer threads (serialised by a spin flag, writes are a
 	/// copy), one or more readers that retry while a write is in flight.
 	template <class T>
@@ -265,6 +290,8 @@ namespace provider
 		SeqLocked<Light> light;
 		SeqLocked<Feet> feet;     // written by the present thread (layer.cpp), read by the provider
 		SeqLocked<Ground> ground; // written by the provider, read by the link
+		SeqLocked<Touch> touch;   // written by the provider, read by the link
+		std::atomic<bool> touch_taken{false}; // the link's engine reads touches (its caps list `touch`)
 		std::atomic<bool> visible{true};
 		std::atomic<uint64_t> calls{0}, refused{0};
 

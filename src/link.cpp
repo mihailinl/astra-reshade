@@ -45,11 +45,13 @@ namespace enginelink
 		std::string g_token;
 		int g_generation = -1;
 		bool g_answered = false; // the engine's hello came for this connection
-		bool g_capsLight = false, g_capsCues = false, g_capsTime = false, g_capsGround = false;
+		bool g_capsLight = false, g_capsCues = false, g_capsTime = false, g_capsGround = false, g_capsTouch = false;
 		// the revision of the bone list (her feet) the last hello reply streams: 0 - none, or no reply on this connection yet
 		std::atomic<int> g_bonesRev{0};
 		// the world's time scale this connection's engine was told (NaN: its own rate - what a new connection starts at)
 		float g_timeSaid = std::numeric_limits<float>::quiet_NaN();
+		// a touch was said and its end not yet (astra_provider_touch)
+		bool g_touchSaid = false;
 		double g_origin[3] = {};
 		bool g_originSet = false;
 		hello_rules::Asked g_asked; // this connection's hellos: the ring asked for and the ring made
@@ -202,6 +204,8 @@ namespace enginelink
 			g_capsCues = list.find("\"cues\"") != std::string::npos;
 			g_capsTime = list.find("\"time\"") != std::string::npos;
 			g_capsGround = list.find("\"ground\"") != std::string::npos;
+			g_capsTouch = list.find("\"touch\"") != std::string::npos;
+			provider::state().touch_taken = g_capsTouch;
 			const hello_rules::Reply reply = hello_rules::read_reply(m);
 			g_bonesRev = reply.bones_rev;
 			g_asked.answered(reply);
@@ -386,9 +390,11 @@ namespace enginelink
 			// a new connection: say who we are and how large her picture is; her pose follows with the next frame
 			g_generation = g_ws.generation();
 			g_answered = false;
-			g_capsLight = g_capsCues = g_capsTime = g_capsGround = false;
+			g_capsLight = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = false;
+			provider::state().touch_taken = false;
 			g_bonesRev = 0;
 			g_timeSaid = std::numeric_limits<float>::quiet_NaN();
+			g_touchSaid = false;
 			g_sentIndex = ~uint64_t(0);
 			g_camSaid = false;
 			g_cues.connected();
@@ -480,6 +486,28 @@ namespace enginelink
 				static unsigned said = 0;
 				if (said++ < 60)
 					logf(own ? "link: the world runs at its own rate again" : "link: the world runs at %.2f", double(scale));
+			}
+		}
+
+		// what touches her (the player's hand on her head), every frame while it does, to an engine that takes it: her head
+		// gives under it. Its end is said once - when the provider says so, or stops saying anything for a quarter second
+		if (g_answered && g_capsTouch)
+		{
+			provider::Touch touch;
+			const bool on = ps.touch.read(touch) && touch.on && now - touch.at_ms <= provider::kTouchStaleMs;
+			if (on)
+			{
+				sendf("{\"t\":\"touch\",\"pos\":[%.4f,%.4f,%.4f],\"r\":%.3f}", touch.pos[0] - g_origin[0], touch.pos[1] - g_origin[1],
+					touch.pos[2] - g_origin[2], double(touch.r));
+				if (!g_touchSaid)
+					logf("link: a touch on her (r %.2f)", double(touch.r));
+				g_touchSaid = true;
+			}
+			else if (g_touchSaid)
+			{
+				sendf("{\"t\":\"touch\"}");
+				logf("link: the touch is over");
+				g_touchSaid = false;
 			}
 		}
 

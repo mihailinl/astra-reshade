@@ -43,6 +43,9 @@ struct Addon
 	int (*link_take_call)(char *, int, char *, int, char *, int) = nullptr;
 	void (*link_result)(const char *, int, const char *) = nullptr;
 	void (*link_world)(int) = nullptr;
+	// what touches her (provider API 9): the player's hand on her head; NULL = nothing any more. Returns 1 when her engine
+	// reads touches (then it raises head_stroke_start/end itself), 0 when not
+	int (*touch)(const double *, float) = nullptr;
 	ULONGLONG next_try = 0;
 
 	/// True once the add-on is loaded and its two required functions are found.
@@ -73,6 +76,7 @@ struct Addon
 		get(time, "astra_provider_time");
 		get(feet, "astra_provider_feet");
 		get(ground, "astra_provider_ground");
+		get(touch, "astra_provider_touch");
 		get(log, "astra_provider_log");
 		get(on_present, "astra_provider_on_present");
 		get(link_context, "astra_provider_link_context");

@@ -33,6 +33,7 @@ namespace pipeserver
 			void carried(int on) override { astra_provider_carried(on); }
 			void param(const char *name, float value) override { astra_provider_param(name, value); }
 			void time(float scale) override { astra_provider_time(scale); }
+			void touch(const double *pos, float r) override { astra_provider_touch(pos, r); }
 			void visible(int on) override { astra_provider_visible(on); }
 			void light(const float toward[3], const float color[3], float intensity, float visible) override
 			{

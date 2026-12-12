@@ -98,6 +98,14 @@ struct Recorder : lines::Sink
 		calls.push_back("time");
 		value = s;
 	}
+	void touch(const double *at, float r) override
+	{
+		calls.push_back(at ? "touch" : "touch-end");
+		value = r;
+		if (at)
+			for (int i = 0; i < 3; ++i)
+				pos[i] = at[i];
+	}
 	void visible(int on) override { calls.push_back(on ? "visible1" : "visible0"); }
 	void light(const float t[3], const float c[3], float i, float v) override
 	{
@@ -168,6 +176,9 @@ static void test_lines()
 	CHECK(parse(r, "W 0.3") && r.calls.back() == "time" && near(r.value, 0.3));
 	CHECK(parse(r, "W null") && r.calls.back() == "time" && r.value != r.value); // NaN: the world's own rate again
 	CHECK(!parse(r, "W") && !parse(r, "W slow") && !parse(r, "W 0.3 1"));
+	CHECK(parse(r, "H 1.5 2 -3 0.08") && r.calls.back() == "touch" && near(r.value, 0.08) && r.pos[0] == 1.5 && r.pos[2] == -3.0);
+	CHECK(parse(r, "H") && r.calls.back() == "touch-end");
+	CHECK(!parse(r, "H 1 2 3") && !parse(r, "H 1 2 3 x") && !parse(r, "H 1 2 3 0.1 9"));
 	CHECK(parse(r, "V 0") && r.calls.back() == "visible0");
 	CHECK(parse(r, "V 1") && r.calls.back() == "visible1");
 	CHECK(parse(r, "L 0 1 0 1 0.9 0.8 1.0 0.5") && r.calls.back() == "light" && near(r.fwd[0], 0) && near(r.vel[0], 1) && near(r.scale, 0.5));
@@ -357,6 +368,12 @@ static void test_provider()
 	CHECK(!st.set_time(-0.1f) && !st.set_time(INFINITY) && st.time() == 0.3f);
 	CHECK(st.set_time(9.0f) && st.time() == provider::State::kMaxTime);
 	CHECK(st.set_time(NAN) && st.time() != st.time());
+	// a touch: a finite point and a radius within the engine's bound; no point is the end and always taken
+	{
+		const double at[3] = {1.0, 2.0, 3.0}, bad[3] = {1.0, NAN, 3.0};
+		CHECK(provider::touch_ok(at, 0.08f) && provider::touch_ok(at, 0.0f) && provider::touch_ok(nullptr, -1.0f));
+		CHECK(!provider::touch_ok(bad, 0.08f) && !provider::touch_ok(at, -0.01f) && !provider::touch_ok(at, 0.6f) && !provider::touch_ok(at, NAN));
+	}
 	// the present callback: one at a time, the last registration wins, NULL unregisters
 	static int called = 0;
 	struct Cb
