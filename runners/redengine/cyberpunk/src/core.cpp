@@ -2693,6 +2693,14 @@ void pet_hand(const Handle<IScriptable> &player)
 				g_hand.head[0] - g_her.x, g_hand.head[1] - g_her.y, g_hand.head[2] - g_her.z);
 		else
 			logf("pet: hand %.3f %.3f %.3f, from her feet %+.2f %+.2f %+.2f", x, y, z, x - g_her.x, y - g_her.y, z - g_her.z);
+		// the wrist against her head in V's frame: with PetIKHeadUp/Back/Side = 0 and C = the clip's head bone, the clip
+		// carries the stroke and these are the clip's own numbers (bl_pet3.py prints them per frame)
+		if (miss >= 0 && g_hand.head_known)
+		{
+			const double dx = x - g_hand.head[0], dy = y - g_hand.head[1];
+			logf("pet: wrist from her head: right %+.3f fwd %+.3f up %+.3f", dx * g_hand.rx + dy * g_hand.ry,
+				dx * g_hand.fx + dy * g_hand.fy, z - g_hand.head[2]);
+		}
 	}
 }
 

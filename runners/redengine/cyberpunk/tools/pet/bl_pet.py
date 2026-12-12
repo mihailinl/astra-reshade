@@ -7,15 +7,22 @@ the armature WolvenKit builds from the rig the glb names is used, in its rest po
 body from the T-pose, both arms posed here, the camera aimed here. Nothing of the clip's own motion is read.
 
 Clips (30 fps, the workspot's auto-transition names):
-  stand__astra_pet__01                                         the loop: palm on her head, stroke along the fingers,
-                                                               lift, return; fingers curl and uncurl, the pinky last
+  stand__astra_pet__01                                         the loop: the palm on top of her head slides left and
+                                                               right across it, the hand rolling with her head's curve
   stand__2h_on_sides__01__to__stand__astra_pet__01__turn0__01  entry
   stand__astra_pet__01__to__stand__2h_on_sides__01__turn0__01  exit
 
 The rig's helpers follow the pose (seen in the game's own clips): the hand IK joints (arm_*_ik,
 Torso_*Arm_Hand_IK_JNT) sit ON the hands, the pole joints 0.437 m from the elbow along its bend, and the FPP camera's
-Torso_fppCamera_Target_JNT is where V looks. Her head is a sphere (C, RR) in V's frame; the core puts her feet under
-it (PetHerRight/PetHerAhead)."""
+Torso_fppCamera_Target_JNT is where V looks.
+
+Her head: her head bone at K in V's frame, and the top of her hair as a height map over it, measured on her default
+body (vrm_dome.py --grid --span 9; drop_strands takes out the strand standing up from her crown: it bends under a
+hand). The hand: the rig's rest hand relaxed (relax_hand: the finger fan closed, the thumb beside the index), laid on
+the tangent of her hair under the palm, and fitted per frame: its height (knuckles KNUCKLE_GAP over her hair), each
+finger's curl (tips TIP_GAP over it; a sinking tip lifts at the knuckle only), the thumb's lift. The core puts her feet
+under K (PetHerRight/PetHerAhead), and with the loop's hand on the game's world-space hand IK it aims at her real head:
+point = her head bone - K (PetIKCx/Cy/Cz = K), so the palm lands on her as it lands on the map here."""
 import math
 import sys
 
@@ -33,9 +40,107 @@ IDLE = 'stand__astra_pet__01'
 ENTRY = 'stand__2h_on_sides__01__to__' + IDLE + '__turn0__01'
 EXIT = IDLE + '__to__stand__2h_on_sides__01__turn0__01'
 U, F, R = Vector((0, 0, 1)), Vector((0, 1, 0)), Vector((1, 0, 0))  # V's frame: up, forward, right
-C, RR = Vector((0.10, 0.59, 1.18)), 0.12  # her head
-SD = (F * 0.93 - R * 0.37).normalized()  # the stroke: forward and a little inward, the way the forearm heads
-LOOK = C + U * RR + F * 0.25  # V looks just past her crown
+K = Vector((0.10, 0.50, 1.15))  # her head bone (the core: point = her head bone - K)
+# the top of her hair, cm above her head bone, per 2 cm: rows her z from +18 (her face, towards V) to -18, columns her x
+# from -18 to +18 (her left = V's right); None: no hair there. vrm_dome.py --grid --span 9 on public/models/default.vrm.
+DOME = [
+    [None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None],
+    [None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None],
+    [None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None],
+    [None, None, None, None, None, None, None, None, 10.1, 11.8, 8.5, 13.5, None, None, None, None, None, None, None],
+    [None, None, None, None, None, None, 11.2, 12.9, 14.6, 14.9, 15.4, 16.4, None, None, None, None, None, None, None],
+    [None, None, None, None, None, None, 13.7, 16.0, 16.3, 16.4, 17.3, 16.3, 13.9, 10.3, None, None, None, None, None],
+    [None, None, None, None, 10.1, 13.3, 15.5, 16.5, 21.7, 22.6, 18.3, 16.3, 15.7, 13.3, 8.7, None, None, None, None],
+    [None, None, None, None, 14.6, 15.7, 17.3, 18.3, 23.4, 24.1, 24.5, 17.4, 15.6, 13.4, 9.1, None, None, None, None],
+    [None, None, None, 15.7, 15.5, 15.3, 16.4, 17.5, 19.6, 24.6, 24.9, 17.6, 16.7, 14.4, 9.3, None, None, None, None],
+    [None, None, None, None, 13.7, 16.7, 18.4, 19.6, 20.1, 19.8, 23.7, 24.0, 18.4, 16.6, 13.5, None, None, None, None],
+    [None, None, None, 10.4, 14.1, 17.4, 18.6, 19.7, 20.1, 20.0, 20.1, 19.7, 18.6, 17.4, 14.1, 10.7, None, None, None],
+    [None, None, 3.8, 7.4, 14.4, 17.5, 18.7, 19.5, 20.0, 20.1, 20.0, 19.5, 18.7, 16.3, 14.6, 11.8, None, None, None],
+    [None, None, None, 3.7, 12.8, 14.7, 17.8, 18.9, 19.0, 19.7, 19.0, 18.9, 17.8, 14.7, 13.6, 1.4, None, None, None],
+    [None, -23.2, -9.1, -4.2, 4.8, 15.0, 15.2, 16.8, 18.1, 18.0, 18.1, 16.8, 15.2, 15.0, 4.8, -4.2, -16.8, -23.2, None],
+    [-15.8, -13.4, -10.8, -8.8, 0.1, 11.4, 13.4, 15.4, 15.5, 16.9, 15.5, 15.4, 13.4, 11.4, 0.1, -8.8, -9.7, -13.5, -23.1],
+    [-18.4, -16.6, -14.4, -11.0, -4.6, 2.6, 0.2, 7.5, 11.8, 11.9, 11.8, 7.5, 0.2, 2.6, -4.6, -11.0, -14.4, -15.5, -18.0],
+    [-22.8, -23.7, -23.7, -9.1, -9.0, -6.4, -3.0, 0.3, 0.3, None, 0.3, -2.9, -3.0, -6.4, -9.0, -9.1, -23.7, -22.4, -22.5],
+    [None, -20.4, -16.7, -13.0, -12.4, -9.0, -8.8, -6.2, -6.1, -37.0, -6.2, -6.2, -8.8, -9.0, -12.4, -13.0, -16.7, -20.4, None],
+    [-23.2, -20.2, -20.0, -19.4, -19.3, -15.8, -12.1, -8.8, -8.8, -36.9, -12.3, -12.3, -12.1, -15.8, -19.3, -19.4, -20.0, -20.2, -23.2],
+]
+STRAND_CAP = 21.0  # cm: nothing above it is a surface (a safety net for the strand filter below)
+
+
+def drop_strands(grid, over=1.5, rounds=3):
+    """A strand standing up from her hair (her ahoge: up to 25 cm, 4-5 cm above the hair round it) bends under a hand;
+    it is not a surface to rest on. A cell more than `over` cm above the median of its neighbours takes that median."""
+    g = [row[:] for row in grid]
+    n = len(g)
+    for _ in range(rounds):
+        out = [row[:] for row in g]
+        for r in range(n):
+            for c in range(n):
+                v = g[r][c]
+                if v is None:
+                    continue
+                nb = sorted(g[rr][cc] for rr in range(max(r - 1, 0), min(r + 2, n))
+                            for cc in range(max(c - 1, 0), min(c + 2, n))
+                            if (rr, cc) != (r, c) and g[rr][cc] is not None)
+                if len(nb) >= 3 and v > nb[len(nb) // 2] + over:
+                    out[r][c] = nb[len(nb) // 2]
+        g = out
+    return g
+
+
+DOME = drop_strands(DOME)
+FLOOR = -40.0  # no hair in the cell: far below (a finger there is not on her)
+SPAN = 0.18  # the map's half width (m)
+
+
+def dome_cm(r, c):
+    r, c = min(max(r, 0), len(DOME) - 1), min(max(c, 0), len(DOME) - 1)
+    v = DOME[r][c]
+    return FLOOR if v is None else min(v, STRAND_CAP)
+
+
+def surface(hx, hz):
+    """The top of her hair (m above her head bone) at her (x, z), bilinear over the map."""
+    fr, fc = (SPAN - hz) / 0.02, (hx + SPAN) / 0.02
+    r0, c0 = int(math.floor(fr)), int(math.floor(fc))
+    tr, tc = fr - r0, fc - c0
+    v = (dome_cm(r0, c0) * (1 - tr) * (1 - tc) + dome_cm(r0, c0 + 1) * (1 - tr) * tc +
+         dome_cm(r0 + 1, c0) * tr * (1 - tc) + dome_cm(r0 + 1, c0 + 1) * tr * tc)
+    return v / 100.0
+
+
+def her(v):
+    """V's frame -> her (x, z) and the height above her head bone (she faces V: her front is -F, her left is R)."""
+    d = v - K
+    return d.x, -d.y, d.z
+
+
+def clear(v):
+    """How far above the top of her hair a point is (vertical, m; negative: in her hair). Beyond her head: 1 m."""
+    hx, hz, h = her(v)
+    if abs(hx) > SPAN or abs(hz) > SPAN:
+        return 1.0
+    return h - surface(hx, hz)
+
+
+def top_at(x, y):
+    """The point of her hair's top under V-frame (x, y), and its normal there (smoothed over a palm)."""
+    hx, hz = x - K.x, -(y - K.y)
+    # the slope under a palm (about 8 x 9 cm): central differences averaged over its area
+    gx = gz = 0.0
+    k = 0
+    for ox in (-0.02, 0.0, 0.02):
+        for oz in (-0.02, 0.0, 0.02):
+            gx += (surface(hx + ox + 0.02, hz + oz) - surface(hx + ox - 0.02, hz + oz)) / 0.04
+            gz += (surface(hx + ox, hz + oz + 0.02) - surface(hx + ox, hz + oz - 0.02)) / 0.04
+            k += 1
+    gx, gz = gx / k, gz / k
+    # her (x, z) -> V's (x, y): dS/dvx = dS/dhx, dS/dvy = -dS/dhz
+    return Vector((x, y, K.z + surface(hx, hz))), Vector((-gx, gz, 1.0)).normalized()
+
+
+SD = (F * 0.93 - R * 0.37).normalized()  # the fingers: forward and a little inward, the way the forearm heads
+LOOK = K + U * 0.20 + F * 0.25  # V looks just past her crown
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scn = bpy.context.scene
@@ -134,15 +239,73 @@ def calibrate_curl(side):
     CURL_SIGN[side] = 1 if moved.dot(pn) > 0 else -1  # a positive turn bends the finger into the palm
 
 
+FAN = {'Index': -3.0, 'Ring': 4.0, 'Pinky': 8.0}  # a relaxed hand: each finger's spread from the middle (deg, + towards the pinky)
+THUMB_OPEN, THUMB_DOWN = 28.0, 6.0
+THUMB_ROOT = 0.016  # the thumb's knuckle under the palm's plane (m)  # the thumb beside the index (deg from it, in the palm's plane) and a little under it
+
+
+def in_plane(v, n):
+    return (v - n * v.dot(n)).normalized()
+
+
+def relax_hand(side):
+    """The rig's rest hand spreads its fingers like a fan and holds the thumb out square: close the fan to a relaxed
+    hand's and lay the thumb along the index (a hand resting on a head, not a hand showing five)."""
+    pn = palm_normal(side)
+    h = side + 'Hand'
+    dm = in_plane(P[h + 'Middle2'].head - P[h + 'Middle1'].head, pn)
+    tp = in_plane(P[h + 'Pinky1'].head - P[h + 'Index1'].head, pn)
+    sg = 1 if pn.dot(dm.cross(tp)) > 0 else -1  # + about pn turns the middle's direction towards the pinky
+
+    def spread(d):
+        return sg * math.degrees(math.atan2(pn.dot(dm.cross(d)), dm.dot(d)))
+
+    for f, want in FAN.items():
+        b1 = P[h + f + '1']
+        d = in_plane(P[h + f + '2'].head - b1.head, pn)
+        cur = spread(d)
+        rotate_about(b1, b1.head.copy(), Quaternion(pn, math.radians(sg * (want - cur))))
+        print('PET hand: %s spread %+.1f -> %+.1f deg' % (f, cur, want))
+    # the thumb's root (its metacarpal) brings the thumb's knuckle up next to the palm's plane: a hand laid flat on
+    # something, whose thumb lies beside it, not under it
+    mc, t1 = P[side + 'InHandThumb'], P[h + 'Thumb1']
+    w = P[h].head
+    d0 = (t1.head - w).dot(pn)  # how far under the palm's plane (towards what the palm rests on)
+    rr = t1.head - mc.head
+    r = (rr - dm * rr.dot(dm)).length
+    ax = dm.copy()
+    if (Quaternion(ax, math.radians(5)) @ rr).dot(pn) > rr.dot(pn):
+        ax = -ax  # a positive turn about ax raises the thumb's knuckle out of the palm's side
+    turn = math.degrees(math.asin(min(d0 / r, 1.0)) - math.asin(min(THUMB_ROOT / r, 1.0)))
+    rotate_about(mc, mc.head.copy(), Quaternion(ax, math.radians(turn)))
+    print('PET hand: the thumb\'s knuckle %.1f cm under the palm\'s plane -> %.1f (its root turned %.0f deg)' % (
+        d0 * 100, (t1.head - w).dot(pn) * 100, turn))
+    t1, t2 = P[h + 'Thumb1'], P[h + 'Thumb2']
+    di = in_plane(P[h + 'Index2'].head - P[h + 'Index1'].head, pn)
+    cur = t2.head - t1.head
+    o, dn = math.radians(THUMB_OPEN), math.radians(THUMB_DOWN)
+    want = (di * math.cos(o) - tp * math.sin(o)) * math.cos(dn) + pn * math.sin(dn)
+    print('PET hand: thumb %.1f deg from the index, %+.1f deg out of the palm\'s plane -> %.0f, %+.0f' % (
+        math.degrees(in_plane(cur, pn).angle(di)), math.degrees(math.asin(cur.normalized().dot(pn))),
+        THUMB_OPEN, THUMB_DOWN))
+    rotate_about(t1, t1.head.copy(), cur.normalized().rotation_difference(want.normalized()))
+
+
 LAG = [0.0, 0.05, 0.10, 0.16]  # the pinky follows last
 
 
-def curl(side, base, amount_deg, phase, weight=1.0):
+SHARE = [0.45, 0.35, 0.20]  # how a finger's own extra curl spreads over its three joints
+
+
+def curl(side, base, amount_deg, phase, weight=1.0, extra=None):
     lat = lateral(side)
     for i, chain in enumerate(finger_chains(side)):
         wob = 1.5 * math.sin(2 * math.pi * (phase - LAG[i]))
         for j, name in enumerate(chain):
-            ang = (base[j] + amount_deg + wob * (1.0 if j else 0.5)) * weight
+            # a finger's own curl spreads over its joints; a NEGATIVE one (a tip that would sink into her hair) only
+            # lifts it at the knuckle, the way a hand laid flat on something bends back there and nowhere else
+            own = 0.0 if not extra else extra[i] * SHARE[j] if extra[i] >= 0 else extra[i] if j == 0 else 0.0
+            ang = (base[j] + amount_deg + wob * (1.0 if j else 0.5) + own) * weight
             rotate_about(P[name], P[name].head.copy(), Quaternion(lat, math.radians(ang)))
 
 
@@ -225,6 +388,7 @@ arm_down('Left')
 arm_down('Right')
 calibrate_curl('Left')
 curl('Left', [14, 18, 12], 0, 0)
+relax_hand('Right')
 calibrate_curl('Right')
 curl('Right', [10, 14, 9], 0, 0)
 base = snapshot()  # neutral: both arms down, hands relaxed
@@ -240,46 +404,37 @@ fb = (P['RightHandMiddle1'].head - P['RightHand'].head).normalized()
 nb = palm_normal('Right')
 nb = (nb - fb * nb.dot(fb)).normalized()
 src = Matrix((fb, nb, fb.cross(nb))).transposed()
-dst_n = -U - SD * (-U).dot(SD)
-dst_n.normalize()
-dst = Matrix((SD, dst_n, SD.cross(dst_n))).transposed()
-Q_FLAT = (dst @ src.transposed()).to_quaternion() @ Qb  # palm down, fingers along SD
-pitch_axis = SD.cross(U).normalized()
-if (Quaternion(pitch_axis, math.radians(10)) @ SD).dot(U) > SD.dot(U):
-    pitch_axis = -pitch_axis  # a positive pitch lowers the fingers
-PHI_A, PHI_B = -28.0, 22.0  # forehead side (towards V) .. crown/back
-PITCH0 = 8.0
-CURL_R = [4.0, 6.0, 4.0]  # on top of what the base hand has
 
 
-def hand_frame(pitch_deg):
-    qp = Quaternion(pitch_axis, math.radians(pitch_deg))
-    return qp @ Q_FLAT, qp @ SD, qp @ U
+def hand_q(fdir, up):
+    """The base hand turned so its fingers run along `fdir` and the back of the hand faces `up` (the palm -up)."""
+    fdir = (fdir - up * fdir.dot(up)).normalized()
+    dst_n = -up
+    dst = Matrix((fdir, dst_n, fdir.cross(dst_n))).transposed()
+    return (dst @ src.transposed()).to_quaternion() @ Qb, fdir
+
+
+SWEEP = 0.055  # half the stroke across her head (m): her hair's top falls 1.3 cm by then
+ALONG = -0.02  # the palm's line: this far behind her head bone (negative: in front of it, towards V); the fingers
+# then lie on her crown's flat top and only their tips reach the back of her head
+ROLL = 1.0  # how much of her head's curve the hand takes (1: the palm flat on the hair under it)
+PALM_GAP = 0.012  # the palm's centre above her hair (half its thickness)
+CURL_R = [6.0, 8.0, 6.0]  # on top of what the base hand has: the fingers lie on her hair, round with her head
 
 
 def stroke(u):
-    """u in [0,1): the loop's phase -> the palm's point on her head, the hand's orientation, the wrist that holds
-    them, the finger curl delta (deg) and the lift (m)."""
-    if u < 0.55:
-        v = smooth(u / 0.55)
-        phi = PHI_A + (PHI_B - PHI_A) * v
-        lift = 0.0
-        c = -2.0 * math.sin(math.pi * u / 0.55)
-    else:
-        v = smooth((u - 0.55) / 0.45)
-        phi = PHI_B + (PHI_A - PHI_B) * v
-        lift = 0.028 * math.sin(math.pi * (u - 0.55) / 0.45)
-        c = 6.0 * math.sin(math.pi * (u - 0.55) / 0.45)
-    side = 0.008 * math.sin(2 * math.pi * u + 0.6)
-    n = (U * math.cos(math.radians(phi)) + SD * math.sin(math.radians(phi))).normalized()
-    palm = C + n * (RR + 0.012 + lift) + pitch_axis * side
-    qh, d, bn = hand_frame(PITCH0 + phi)
-    wrist = palm - d * 0.075 + bn * 0.025
-    return wrist, qh, c, palm, lift
-
-
-def clear(v):
-    return (v - C).length - RR
+    """u in [0,1): the loop's phase -> the wrist, the hand's orientation, the finger curl delta (deg), the palm's
+    point, and a lift (0: the palm stays on her). One stroke across her head and back: a sine, so the hand slows at
+    each side and turns there; the fingers trail the way the hand moves."""
+    across = SWEEP * math.sin(2 * math.pi * u)
+    along = 0.004 * math.sin(4 * math.pi * u)  # a hair of the curve a real stroke has at the turns
+    top, n = top_at(K.x + across, K.y + ALONG + along)
+    up = (U + (n - U) * ROLL).normalized()
+    palm = top + up * PALM_GAP
+    qh, d = hand_q(SD, up)
+    wrist = palm - d * 0.075 + up * 0.025
+    c = 2.0 * math.cos(2 * math.pi * u)  # the fingers relax a little going one way, press a little going back
+    return wrist, qh, c, palm, 0.0
 
 
 def knuckles():
@@ -294,28 +449,75 @@ def fingertips():
     return out
 
 
-KNUCKLE_GAP, TIP_GAP = 0.020, 0.007  # joint centres above her hair: the palm and the finger pads rest on it
+def thumb_pts():
+    t1, t2 = P['RightHandThumb1'].head, P['RightHandThumb2'].head
+    return [t2, t2 + (t2 - t1).normalized() * 0.028]  # its last joint and its tip
+
+
+def lift_thumb(nrm, deg):
+    """Raise the thumb about its root, off her hair (deg > 0 lifts it along nrm)."""
+    t1 = P['RightHandThumb1']
+    d = (P['RightHandThumb2'].head - t1.head).normalized()
+    ax = d.cross(nrm).normalized()
+    if (Quaternion(ax, math.radians(10)) @ d).dot(nrm) < d.dot(nrm):
+        ax = -ax
+    rotate_about(t1, t1.head.copy(), Quaternion(ax, math.radians(deg)))
+
+
+KNUCKLE_GAP, TIP_GAP, WRIST_GAP = 0.020, 0.007, 0.030  # joint centres above her hair: the palm and the finger pads rest on it
 FIT = []
+
+
+# the hand lies on the tangent of her hair under the palm (its normal, averaged over a palm, sets pitch and roll); only
+# its height and each finger's curl are fitted. FIT_TURN: fit pitch and roll too (the hand then changes shape across her
+# head: tried 2026-12-13, rejected)
+FIT_TURN = False
+WARM = {'dh': 0.0, 'dp': 0.0, 'dr': 0.0, 'extra': [0.0] * 4, 'th': 0.0}
 
 
 def place(u, lean_s=1.0):
     """Pose the arm for loop phase u, fitted to her head: the hand's height sets the knuckles' gap, its pitch about
     the palm point sets the fingertips'. Returns the fitted wrist, orientation and curl."""
     w, q, c, palm, lift = stroke(u)
-    nrm = (palm - C).normalized()
-    dh = dp = 0.0
-    for it in range(8):
+    nrm = top_at(palm.x, palm.y)[1]
+    apply(base)
+    lean(lean_s)
+    pose_arm(w, q, pole_point())
+    fwd = (P['RightHandMiddle1'].head - P['RightHand'].head).normalized()
+    lat = fwd.cross(nrm).normalized()  # a positive turn about it lowers the fingers
+    if (Quaternion(lat, math.radians(10)) @ fwd).dot(nrm) > fwd.dot(nrm):
+        lat = -lat
+    across_v = (P['RightHandPinky1'].head - P['RightHandIndex1'].head).normalized()
+    rax = fwd.copy()  # a positive turn about it lowers the pinky's side
+    if (Quaternion(rax, math.radians(10)) @ across_v).dot(nrm) > across_v.dot(nrm):
+        rax = -rax
+    # warm: from the frame before's fit (the loop's frames follow each other, so the hand does not jump between them)
+    dh, dp, dr, extra, th = WARM['dh'], WARM['dp'], WARM['dr'], list(WARM['extra']), WARM['th']
+    for it in range(30):
         apply(base)
         lean(lean_s)
-        rot = Quaternion(pitch_axis, math.radians(dp))
+        rot = Quaternion(lat, math.radians(dp)) @ Quaternion(rax, math.radians(dr))
         wq, qq = palm + nrm * dh + rot @ (w - palm), rot @ q
         pose_arm(wq, qq, pole_point())
-        curl('Right', CURL_R, c, u)
-        kc, tc = min(clear(k) for k in knuckles()), min(clear(t) for t in fingertips())
-        dh += (KNUCKLE_GAP + lift) - kc
-        dp -= 0.8 * math.degrees(((TIP_GAP + 0.7 * lift) - tc) / 0.09)
-    FIT.append((u, kc, tc, dh, dp))
-    return wq, qq, c
+        curl('Right', CURL_R, c, u, extra=extra)
+        lift_thumb(nrm, th)
+        kn = [clear(k) for k in knuckles()]
+        tips = [clear(t) for t in fingertips()]
+        kc, tc = min(kn), min(tips)
+        dh += 0.7 * ((KNUCKLE_GAP + lift) - kc)
+        if FIT_TURN:
+            dr = min(max(dr + 0.35 * math.degrees((kn[3] - kn[0]) / 0.065), -25.0), 25.0)
+        # the palm lies along her hair: its heel (the wrist) as high over it as WRIST_GAP, the knuckles KNUCKLE_GAP
+        if FIT_TURN:
+            dp = min(max(dp - 0.45 * math.degrees((clear(P['RightHand'].head) - (WRIST_GAP + lift)) / 0.075), -30.0), 30.0)
+        for i in range(4):  # a tip in the air curls its finger down onto her hair (never past 25 degrees: a tip a little over her hair, not a hand gripping her head; never back past 15)
+            extra[i] = min(max(extra[i] + 0.4 * math.degrees((tips[i] - TIP_GAP) / 0.07), -15.0), 25.0)
+        # the thumb lies beside the hand: where her head falls away under it, it stays; where her hair rises into it, it
+        # lifts (up to 35 degrees), never sinking into her hair
+        th = min(max(th + 0.5 * math.degrees((TIP_GAP - min(clear(t) for t in thumb_pts())) / 0.05), 0.0), 35.0)
+    WARM.update(dh=dh, dp=dp, dr=dr, extra=list(extra), th=th)
+    FIT.append((u, kc, tc, dh, dp, dr, list(extra) + [th]))
+    return wq, qq, c, extra, (nrm, th)
 
 
 prev_q = {}
@@ -343,16 +545,24 @@ def new_action(name):
 CAMERA = True
 made = []
 act = new_action(IDLE)
+TIPS = []
 for f in range(LOOP_N + 1):
     u = (f % LOOP_N) / LOOP_N
     place(u)
     sync_helpers(CAMERA, 1.0)
+    TIPS.append((f, [clear(t) for t in fingertips()] + [min(clear(t) for t in thumb_pts())],
+                 [clear(k) for k in knuckles()], clear(P['RightHand'].head), P['RightHand'].head - K))
     key_all(f)
 made.append(act)
+for f, tips, kns, wr, rel in TIPS[::6]:
+    print('PET across f=%2d: tips (thumb last) %s, knuckles %s cm over her hair; wrist %+.1f cm over it, from her head bone '
+          '(right %+.3f fwd %+.3f up %+.3f)' % (f, ' '.join('%+.1f' % (t * 100) for t in tips),
+                                                ' '.join('%+.1f' % (k * 100) for k in kns), wr * 100, rel.x, rel.y, rel.z))
 
-w0, q0, c0 = place(0.0)
-for u, kc, tc, dh, dp in FIT[::11]:
-    print(f'PET fit u={u:.2f}: knuckles {kc:+.3f} tips {tc:+.3f} m (height {dh:+.3f} m, pitch {dp:+.1f} deg)')
+w0, q0, c0, x0, thumb0 = place(0.0)
+for u, kc, tc, dh, dp, dr, ex in FIT[::11]:
+    print(f'PET fit u={u:.2f}: knuckles {kc:+.3f} tips {tc:+.3f} m (height {dh:+.3f} m, pitch {dp:+.1f} deg, roll '
+          f'{dr:+.1f} deg, finger curl +{" +".join("%.0f" % e for e in ex)} deg)')
 
 
 def reach(p):
@@ -366,7 +576,8 @@ def reach(p):
     wt = P0 * (1 - e) ** 3 + P1 * 3 * (1 - e) ** 2 * e + P2 * 3 * (1 - e) * e * e + P3 * e ** 3
     qt = Q_DOWN.slerp(q0, smooth((p - 0.1) / 0.7))
     pose_arm(wt, qt, pole_point(), twist_share=0.5 * e)
-    curl('Right', CURL_R, c0, 0.0, weight=e)
+    curl('Right', CURL_R, c0, 0.0, weight=e, extra=x0)
+    lift_thumb(thumb0[0], thumb0[1] * e)
 
 
 act = new_action(ENTRY)
@@ -398,7 +609,7 @@ for act in made:
         E, W = P['RightForeArm'].head, P['RightHand'].head
         pts += [(E.lerp(W, k / 6), 'forearm%d' % k) for k in range(7)]
         for v, name in pts:
-            dd = (v - C).length - RR
+            dd = clear(v)
             if dd < worst[0]:
                 worst = (dd, f, name)
     print(f'PET clearance {act.name}: closest {worst[0]:+.3f} m at f={worst[1]} ({worst[2]})')
@@ -411,8 +622,8 @@ for f in (0, 18, 36, 48, 60):
     fa = (w - P['RightForeArm'].head).normalized()
     hd = (P['RightHandMiddle1'].head - w).normalized()
     ik = (P['arm_right_ik'].head - w).length
-    print(f'PET loop f={f:2d} knuckles {min((x - C).length - RR for x in kn):+.3f} tips '
-          f'{min((x - C).length - RR for x in tips):+.3f}..{max((x - C).length - RR for x in tips):+.3f} m; wrist bend '
+    print(f'PET loop f={f:2d} knuckles {min(clear(x) for x in kn):+.3f} tips '
+          f'{min(clear(x) for x in tips):+.3f}..{max(clear(x) for x in tips):+.3f} m; wrist bend '
           f'{math.degrees(fa.angle(hd)):.0f} deg; ik-helper off {ik:.4f} m; camera target '
           f'{tuple(round(x, 2) for x in P["Torso_fppCamera_Target_JNT"].head)}')
 use(made[1])
@@ -431,8 +642,20 @@ if PREVIEW:
     mv.diffuse_color = (0.55, 0.38, 0.3, 1)
     mh = bpy.data.materials.new('her')
     mh.diffuse_color = (0.92, 0.85, 0.65, 1)
-    bpy.ops.mesh.primitive_uv_sphere_add(radius=RR, location=arm.matrix_world @ C)
-    bpy.context.active_object.data.materials.append(mh)
+    # her hair's top as a mesh, from the map
+    vs, fs, N = [], [], 37
+    for i in range(N):
+        for k in range(N):
+            hx, hz = -SPAN + 2 * SPAN * k / (N - 1), SPAN - 2 * SPAN * i / (N - 1)
+            vs.append(arm.matrix_world @ (K + Vector((hx, -hz, surface(hx, hz)))))
+    for i in range(N - 1):
+        for k in range(N - 1):
+            fs.append((i * N + k, i * N + k + 1, (i + 1) * N + k + 1, (i + 1) * N + k))
+    me = bpy.data.meshes.new('her_hair')
+    me.from_pydata(vs, [], fs)
+    ob = bpy.data.objects.new('her_hair', me)
+    scn.collection.objects.link(ob)
+    me.materials.append(mh)
     names = ['RightArm', 'RightForeArm', 'RightHand', 'LeftArm', 'LeftForeArm', 'LeftHand', 'Head', 'Hips',
              'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot'] + [n for c in finger_chains('Right') for n in c]
     for name in names:

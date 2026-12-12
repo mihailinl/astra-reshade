@@ -8,7 +8,11 @@ playerIK.point (model space, via the extended bone right_hand_offset under Traje
 an offset (ParentConstraint, resaved against an identity reference). A clip whose IK joint sits on the hand adds the
 whole hand position (~1.3 m up) to the point. Pinned at C, the target is point + C: the core sends point = wanted - C.
 
-  py -I glb_ikjnt.py <in.glb> <out.glb> <clip> [<clip> ...]
+  py -I glb_ikjnt.py <in.glb> <out.glb> [--keep-joints] <clip> [<clip> ...]
+
+--keep-joints: only the track; the IK joints stay ON the hand, as in the game's own clips. The graph then puts the
+hand at point + the clip's hand, so the core sends point = her head bone - the clip's head bone (K) and the clip
+carries the stroke (the clip mode, 2026-12-13). The read back checks the joints sit on the hand.
 C is the clips' mean hand position (printed, glTF axes: x right, y up, z = -forward; the core's PetIKCx/Cy/Cz take it
 in game axes). Run it after glb_extras_rig.py, whose trackKeys it edits. Seen live 2026-12-13: wrist within 0.06 m of
 the core's target. Pure stdlib."""
@@ -19,8 +23,10 @@ import sys
 sys.path.insert(0, __file__.rsplit('\\', 1)[0] if '\\' in __file__ else '.')
 import glb_fk as fk  # noqa: E402
 
-src, out = sys.argv[1], sys.argv[2]
-clips = set(sys.argv[3:])
+args = [x for x in sys.argv[1:] if x != '--keep-joints']
+keep = '--keep-joints' in sys.argv[1:]
+src, out = args[0], args[1]
+clips = set(args[2:])
 raw = open(src, 'rb').read()
 j, b = fk.load(src)
 b = bytearray(b)
@@ -49,19 +55,20 @@ def write_vec(acc_i, k, vals):
 # C: the mean hand position over every frame of the named clips
 acc, count = [0.0, 0.0, 0.0], 0
 for an in j['animations']:
-    if an['name'] not in clips:
+    if an['name'] not in clips or keep:
         continue
     ch, frames = fk.channels(j, b, an)
     for f in range(frames):
         t = fk.pose(j, ch, rst, par, hand, f, root, {})[0]
         acc = [acc[i] + t[i] for i in range(3)]
         count += 1
-assert count, 'no such clip'
-C = tuple(v / count for v in acc)
-print('C (glTF, rel Root): %.4f %.4f %.4f   game (x right, y forward, z up): %.4f %.4f %.4f' % (C[0], C[1], C[2], C[0], -C[2], C[1]))
+assert not clips - {an['name'] for an in j['animations']}, 'no such clip'
+C = tuple(v / count for v in acc) if count else (0.0, 0.0, 0.0)
+if not keep:
+    print('C (glTF, rel Root): %.4f %.4f %.4f   game (x right, y forward, z up): %.4f %.4f %.4f' % (C[0], C[1], C[2], C[0], -C[2], C[1]))
 
 for an in j['animations']:
-    if an['name'] not in clips:
+    if an['name'] not in clips or keep:
         continue
     ch, frames = fk.channels(j, b, an)
     # the samplers of the joints' channels (their own accessors, one key per frame)
@@ -111,9 +118,11 @@ for an in j2['animations']:
     err = 0.0
     for f in range(frames):
         cache = {}
+        at = fk.pose(j2, ch, rst, par, hand, f, root, cache)[0] if keep else C
         for jn in joints:
             t = fk.pose(j2, ch, rst, par, jn, f, root, cache)[0]
-            err = max(err, max(abs(t[i] - C[i]) for i in range(3)))
+            err = max(err, max(abs(t[i] - at[i]) for i in range(3)))
     on = {k['value'] for k in an['extras']['trackKeys'] if k['trackIndex'] == TRACK}
-    print('read back', an['name'], 'joints off C by at most %.6f m, rightHandWorldSpace' % err, sorted(on))
+    print('read back', an['name'], 'joints off %s by at most %.6f m, rightHandWorldSpace' % (
+        'the hand' if keep else 'C', err), sorted(on))
 print('wrote', out)
