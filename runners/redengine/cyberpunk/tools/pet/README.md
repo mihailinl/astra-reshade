@@ -62,18 +62,22 @@ Checks:
 The game's player graph has a hand IK aimed at a world point. The core sets that point every frame through the
 `playerIK` AnimFeature. The graph uses the point only while the clip keys `rightHandWorldSpace = 1`. It aims the
 hand at the point PLUS the clip's IK joint. A game clip keeps that joint on the hand, which would add about 1.3 m.
-So `w`'s loop holds the joint at C, and the core sends "the wrist it wants minus C". The wanted wrist is over her
-crown, a little back toward V, and sweeps left and right across her head.
+So `w`'s loop holds the joint at C, and the core sends "the wrist it wants minus C". The wanted wrist is above her
+head bone, which the add-on hands out (`astra_provider_head`, provider API 10). It sits a little back toward V and
+sweeps left and right across her head. Her head is smoothed, so the hand follows her when she leans into it.
 
-Seen live: the wrist stayed within 0.06 m of the target. It followed the sweep at about 80 % of its width.
-The core's keys: `[debug] PetIK=1`, `PetIKUp` (the wrist's height above V's feet), `PetIKBack`, `PetIKSide` (half the
-sweep), `PetIKHz`, and `PetIKCx/Cy/Cz` (C, as glb_ikjnt.py prints it).
+Seen live: the wrist stayed within 0.03 m of the target (median; 0.065 m at worst), with her 0.50 m ahead of V.
+The core's keys:
+- `[debug] PetIK=1` turns it on.
+- `PetIKHeadUp` is the wrist's height above her head bone. `PetIKHeadTau` is the smoothing.
+- `PetIKBack` moves the wrist back toward V. `PetIKSide` is half the sweep, and `PetIKHz` its rate.
+- `PetIKCx/Cy/Cz` is C, as glb_ikjnt.py prints it.
+- Without a head (an older add-on, a 2D character) the core uses `PetIKUp`, the wrist's height above V's feet.
 
 ## Open
 
 - The exit clip is not played yet: the fast exit is a 0.2–0.5 s blend. `make_prod.py exits|soft` are the
   next tries.
-- The hand's target comes from her feet plus fixed offsets, not from her head bone. A taller or shorter model needs
-  `PetIKUp` changed by hand.
+- `PetIKHeadUp` was set on one body: a model whose crown sits much higher above its head bone needs it raised.
 - There is no `[F]` prompt yet. The core starts the pet from `[debug] PetLab`.
 - The female rig has no clip of its own yet.

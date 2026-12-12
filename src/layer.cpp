@@ -511,10 +511,10 @@ namespace layer
 			out.ok = true;
 		}
 
-		/// Her feet as the picture just taken shows them (its bone section), absolute world and moved along with her as the
-		/// picture is, for the provider's rays down (astra_provider_feet). A frame without them leaves the last feet to age
-		/// out (provider::kFeetStaleMs).
-		void publish_feet(const ring::Frame &f)
+		/// Her feet and head as the picture just taken shows them (its bone section), absolute world and moved along with her
+		/// as the picture is, for the provider's rays down (astra_provider_feet) and its player's touch (astra_provider_head).
+		/// A frame without them leaves the last ones to age out (provider::kFeetStaleMs).
+		void publish_bones(const ring::Frame &f)
 		{
 			view::Pose pose;
 			float aspect = 1.0f;
@@ -523,10 +523,17 @@ namespace layer
 				return;
 			enginelink::moved_since(f.host_frame, moved);
 			provider::Feet feet;
-			if (!feet_rules::feet_from(f.bones, enginelink::bones_rev(), origin, moved, feet))
-				return;
-			feet.at_ms = provider::now_ms();
-			provider::state().feet.write(feet);
+			if (feet_rules::feet_from(f.bones, enginelink::bones_rev(), origin, moved, feet))
+			{
+				feet.at_ms = provider::now_ms();
+				provider::state().feet.write(feet);
+			}
+			provider::Head head;
+			if (feet_rules::head_from(f.bones, enginelink::bones_rev(), origin, moved, head))
+			{
+				head.at_ms = provider::now_ms();
+				provider::state().head.write(head);
+			}
 		}
 
 		/// The fetched picture (if any) and the frame's values (when they changed) into their textures, in the command
@@ -576,7 +583,7 @@ namespace layer
 			{
 				g_lastPublish = next.frame.publish;
 				g_frame = next.frame;
-				publish_feet(next.frame);
+				publish_bones(next.frame);
 				g_hasFrame = true;
 				++g_frames;
 				++g_statPictures;

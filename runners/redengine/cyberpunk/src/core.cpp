@@ -2129,15 +2129,21 @@ struct PetHand
 	ULONGLONG until = 0, log_at = 0; // until 0: for as long as V is in the workspot
 	unsigned logged = 0, failed = 0;
 	// PetIK: V's hand held on her crown by the game's own hand IK, swept across her head. The graph takes playerIK's
-	// point only while the clip keys rightHandWorldSpace = 1, and adds the clip's IK joint (C) to it: tools/pet/README.md
-	int ik = 0; // 0 off, 1 playerIK + WorkspotIK (seen live: the wrist within 0.06 m), 2 playerIK only, 3 WorkspotIK only
+	// point only while the clip keys rightHandWorldSpace = 1, and adds the clip's IK joint (C) to it: tools/pet/README.md.
+	// The wrist's target is above her head bone (provider API 10), so it is on her crown whatever her body and size.
+	int ik = 0; // 0 off, 1 playerIK + WorkspotIK (seen live: the wrist within 0.03 m), 2 playerIK only, 3 WorkspotIK only
 	bool ik_looked = false, ik_said = false, ik_gone = false;
 	CBaseFunction *apply = nullptr;
 	CClass *ik_cls = nullptr, *wik_cls = nullptr;
-	float up = 1.34f, back = 0.05f, side = 0.05f, hz = 0.6f;
+	float up = 1.34f, back = 0.04f, side = 0.06f, hz = 0.6f;
 	float fx = 0, fy = 1, rx = 1, ry = 0; // V's forward and right when he began
 	float cx = 0.1347f, cy = 0.4827f, cz = 1.3064f; // the clip's IK joint in V's model space (right, forward, up)
 	double vz = 0; // V's feet when he began
+	// her head (provider API 10), smoothed: the wrist is held `head_up` above it; `head_on` false: from her feet as before
+	float head_up = 0.20f, head_tau = 0.25f;
+	bool head_on = true, head_known = false, head_said = false;
+	double head[3] = {};
+	ULONGLONG head_at = 0;
 	ULONGLONG ik_t0 = 0;
 	double target[3] = {};
 } g_hand;
@@ -2264,8 +2270,8 @@ void pet_hand_begin(const std::wstring &path, const Vector4 &ppos, const Quatern
 {
 	g_hand.ik = static_cast<int>(ini_float(L"debug", L"PetIK", 0, path));
 	g_hand.up = ini_float(L"debug", L"PetIKUp", 1.34f, path);
-	g_hand.back = ini_float(L"debug", L"PetIKBack", 0.05f, path);
-	g_hand.side = std::clamp(ini_float(L"debug", L"PetIKSide", 0.05f, path), 0.0f, 0.15f);
+	g_hand.back = ini_float(L"debug", L"PetIKBack", 0.04f, path);
+	g_hand.side = std::clamp(ini_float(L"debug", L"PetIKSide", 0.06f, path), 0.0f, 0.15f);
 	g_hand.hz = std::clamp(ini_float(L"debug", L"PetIKHz", 0.6f, path), 0.0f, 3.0f);
 	{
 		const float x = prot.i, y = prot.j, z = prot.k, w = prot.r;
@@ -2276,12 +2282,21 @@ void pet_hand_begin(const std::wstring &path, const Vector4 &ppos, const Quatern
 	g_hand.cy = ini_float(L"debug", L"PetIKCy", 0.4827f, path);
 	g_hand.cz = ini_float(L"debug", L"PetIKCz", 1.3064f, path);
 	g_hand.vz = ppos.Z;
+	g_hand.head_on = ini_float(L"debug", L"PetIKHead", 1, path) > 0;
+	g_hand.head_up = std::clamp(ini_float(L"debug", L"PetIKHeadUp", 0.20f, path), -0.2f, 0.6f);
+	g_hand.head_tau = std::clamp(ini_float(L"debug", L"PetIKHeadTau", 0.25f, path), 0.0f, 2.0f);
+	g_hand.head_known = false;
+	g_hand.head_said = false;
 	g_hand.ik_t0 = GetTickCount64();
 	g_hand.ik_said = false;
 	g_hand.ik_gone = false;
 	if (g_hand.ik)
-		logf("pet: ik %d: up %.2f (from V's feet) back %.2f side %.2f at %.2f Hz, clip joint %.3f %.3f %.3f", g_hand.ik,
-			g_hand.up, g_hand.back, g_hand.side, g_hand.hz, g_hand.cx, g_hand.cy, g_hand.cz);
+		logf("pet: ik %d: %s; back %.2f side %.2f at %.2f Hz, clip joint %.3f %.3f %.3f", g_hand.ik,
+			g_hand.head_on ? "the wrist above her head bone (PetIKHeadUp), from her feet if none" : "from her feet (PetIKHead=0)",
+			g_hand.back, g_hand.side, g_hand.hz, g_hand.cx, g_hand.cy, g_hand.cz);
+	if (g_hand.ik)
+		logf("pet: ik: head up %.2f, smoothed over %.2f s; without a head up %.2f from V's feet", g_hand.head_up, g_hand.head_tau,
+			g_hand.up);
 	g_hand.on = ini_float(L"debug", L"PetTouch", 1, path) > 0;
 	g_hand.r = std::clamp(ini_float(L"debug", L"PetTouchR", 0.12f, path), 0.0f, 0.5f);
 	g_hand.cue_ok = ini_float(L"debug", L"PetCue", 1, path) > 0;
@@ -2623,11 +2638,35 @@ void pet_hand(const Handle<IScriptable> &player)
 		// while V pets her; held where it is while he leaves (the exit clip, whose hand is not in world space, lifts it)
 		if (!g_hand.until)
 		{
+			// her head as her picture last showed it (glTF world), smoothed: she leans into the palm and it follows her, the
+			// quick sway of her head under it is not chased (it is the hand's own doing)
+			double gl[3];
+			if (g_hand.head_on && g_addon.head && g_addon.head(gl) == 1)
+			{
+				const astra::feet::Game h = astra::feet::from_gl(gl);
+				const double k = g_hand.head_known && g_hand.head_tau > 0
+					? 1.0 - std::exp(-double(now - g_hand.head_at) / 1000.0 / g_hand.head_tau)
+					: 1.0;
+				g_hand.head[0] += (h.x - g_hand.head[0]) * k;
+				g_hand.head[1] += (h.y - g_hand.head[1]) * k;
+				g_hand.head[2] += (h.z - g_hand.head[2]) * k;
+				g_hand.head_known = true;
+				g_hand.head_at = now;
+			}
+			if (!g_hand.head_said)
+			{
+				g_hand.head_said = true;
+				logf("pet: ik: %s", g_hand.head_known ? "her head from her picture"
+					: !g_hand.head_on ? "her head not asked for (PetIKHead=0): from her feet"
+					: g_addon.head ? "no head in her picture yet: from her feet until there is"
+					: "the add-on has no astra_provider_head (older than provider API 10): from her feet");
+			}
 			const double t = (now - g_hand.ik_t0) / 1000.0;
 			const double across = g_hand.side * std::sin(2 * astra::follow::PI * g_hand.hz * t);
-			g_hand.target[0] = g_her.x - g_hand.fx * g_hand.back + g_hand.rx * across;
-			g_hand.target[1] = g_her.y - g_hand.fy * g_hand.back + g_hand.ry * across;
-			g_hand.target[2] = g_hand.vz + g_hand.up;
+			const double bx = g_hand.head_known ? g_hand.head[0] : g_her.x, by = g_hand.head_known ? g_hand.head[1] : g_her.y;
+			g_hand.target[0] = bx - g_hand.fx * g_hand.back + g_hand.rx * across;
+			g_hand.target[1] = by - g_hand.fy * g_hand.back + g_hand.ry * across;
+			g_hand.target[2] = g_hand.head_known ? g_hand.head[2] + g_hand.head_up : g_hand.vz + g_hand.up;
 		}
 		// the graph adds the clip's IK joint (C, V's model space) to the point
 		const double point[3] = { g_hand.target[0] - (g_hand.rx * g_hand.cx + g_hand.fx * g_hand.cy),
@@ -2648,9 +2687,10 @@ void pet_hand(const Handle<IScriptable> &player)
 		++g_hand.logged;
 		if (miss >= 0)
 			logf("pet: hand %.3f %.3f %.3f, from her feet %+.2f %+.2f %+.2f, from V's feet up %+.2f; wrist target from her "
-				 "feet %+.2f %+.2f, up %+.2f from V's feet; miss %.3f",
+				 "feet %+.2f %+.2f, up %+.2f from V's feet; miss %.3f; her head %s %+.2f %+.2f %+.2f from her feet",
 				x, y, z, x - g_her.x, y - g_her.y, z - g_her.z, z - g_hand.vz, g_hand.target[0] - g_her.x,
-				g_hand.target[1] - g_her.y, g_hand.target[2] - g_hand.vz, miss);
+				g_hand.target[1] - g_her.y, g_hand.target[2] - g_hand.vz, miss, g_hand.head_known ? "at" : "(none)",
+				g_hand.head[0] - g_her.x, g_hand.head[1] - g_her.y, g_hand.head[2] - g_her.z);
 		else
 			logf("pet: hand %.3f %.3f %.3f, from her feet %+.2f %+.2f %+.2f", x, y, z, x - g_her.x, y - g_her.y, z - g_her.z);
 	}

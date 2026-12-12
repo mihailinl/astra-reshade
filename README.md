@@ -160,6 +160,13 @@ astra_provider_touch(hand, 0.08f);     // what touches her this frame (the playe
                                        // head_stroke_start/end itself), 0 when not (then cue them, if you know)
 ```
 
+Version 10:
+
+```c
+astra_provider_head(head);             // her head (the bone `head`) as her picture last showed it: where a hand that
+                                       // pets her is held. 1 = written, 0 = not known (no picture of her, a 2D character)
+```
+
 A game whose integration needs more of the compositor (the game's UI laid back over her, another mod's world in front
 of her) ships its own `AstraGame.fxh` beside `AstraPassthrough.fx`, in place of the foundation's empty one: the hooks
 are listed at the top of the effect.

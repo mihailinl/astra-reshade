@@ -57,6 +57,14 @@ namespace provider
 		int64_t at_ms = 0;
 	};
 
+	/// Her head (the bone `head`) as the picture the add-on composited last showed it: glTF world, absolute, moved along
+	/// with her as the picture is. For a provider whose player touches it (the hand held on her crown).
+	struct Head
+	{
+		double pos[3] = {};
+		int64_t at_ms = 0;
+	};
+
 	/// The ground a provider found under her feet (astra_provider_ground): per foot a point of it (glTF world,
 	/// absolute) and its up there (any length).
 	struct Ground
@@ -66,7 +74,8 @@ namespace provider
 		int mask = 0; // 1: left given, 2: right; 0: none (she is in the air, nothing found)
 		int64_t at_ms = 0;
 	};
-	/// Feet older than this are not handed out, ground older than this is not sent: a picture of her or a ray that stopped.
+	/// Feet (and a head) older than this are not handed out, ground older than this is not sent: a picture of her or a ray
+	/// that stopped.
 	constexpr int64_t kFeetStaleMs = 250;
 
 	/// What touches her (astra_provider_touch): a point of it (glTF world, absolute) and its size, a sphere of `r` metres - the
@@ -289,6 +298,7 @@ namespace provider
 		SeqLocked<Avatar> avatar;
 		SeqLocked<Light> light;
 		SeqLocked<Feet> feet;     // written by the present thread (layer.cpp), read by the provider
+		SeqLocked<Head> head;     // written by the present thread (layer.cpp), read by the provider
 		SeqLocked<Ground> ground; // written by the provider, read by the link
 		SeqLocked<Touch> touch;   // written by the provider, read by the link
 		std::atomic<bool> touch_taken{false}; // the link's engine reads touches (its caps list `touch`)

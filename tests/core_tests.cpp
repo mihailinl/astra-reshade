@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -744,7 +745,7 @@ static void test_feet_rules()
 	b.origin[0] = 1, b.origin[1] = 2, b.origin[2] = 3;
 	b.bone[0] = { hello_rules::kRightFoot, true, { 0.1f, 0.08f, 0.2f }, { 0, 0, 0, 1 } };
 	b.bone[1] = { hello_rules::kLeftFoot, true, { -0.1f, 0.09f, -0.2f }, { 0, 0, 0, 1 } };
-	b.bone[2] = { 7, true, { 9, 9, 9 }, { 0, 0, 0, 1 } }; // no foot
+	b.bone[2] = { 7, true, { 9, 9, 9 }, { 0, 0, 0, 1 } }; // no foot, no head
 	const double origin[3] = { 1000, 0, -2000 }, moved[3] = { 0.5, 0, 0 };
 	provider::Feet f;
 	// absolute: the floating origin + the section's origin + the bone, moved along with her as the picture is
@@ -760,6 +761,23 @@ static void test_feet_rules()
 	b.valid = false;
 	b.bone[0].valid = b.bone[1].valid = true;
 	CHECK(!feet_rules::feet_from(b, 3, origin, moved, f));
+
+	// her head, the same way; a section without it, of another revision, or not valid: not known
+	provider::Head h;
+	b.valid = true;
+	CHECK(!feet_rules::head_from(b, 3, origin, moved, h));
+	b.bone[2] = { hello_rules::kHead, true, { 0.02f, 1.18f, 0.05f }, { 0, 0, 0, 1 } };
+	CHECK(feet_rules::head_from(b, 3, origin, moved, h));
+	CHECK(near(h.pos[0], 1001.52) && near(h.pos[1], 3.18) && near(h.pos[2], -1996.95));
+	CHECK(feet_rules::feet_from(b, 3, origin, moved, f) && f.mask == 3); // the feet beside it are read as before
+	CHECK(!feet_rules::head_from(b, 4, origin, moved, h));
+	b.bone[2].valid = false;
+	CHECK(!feet_rules::head_from(b, 3, origin, moved, h));
+	b.bone[2].pos[1] = std::numeric_limits<float>::infinity();
+	b.bone[2].valid = true;
+	CHECK(!feet_rules::head_from(b, 3, origin, moved, h));
+	b.valid = false;
+	CHECK(!feet_rules::head_from(b, 3, origin, moved, h));
 
 	// what a provider gives: its up made a unit vector, a zero or unusable one straight up (the engine refuses a zero up
 	// and with it her whole placement); a side whose point is not finite is dropped
@@ -1377,16 +1395,17 @@ static void test_hello_rules()
 			CHECK(p.w >= 16 && p.h >= 16 && p.w <= hello_rules::kMaxW && p.h <= hello_rules::kMaxH && p.w <= std::max(w, 16) && p.h <= std::max(h, 16));
 		}
 
-	// the hello's bytes: her feet's bones and `want` after `crop`, the token last; no `want` before the back buffer is known
+	// the hello's bytes: her feet's and head's bones and `want` after `crop`, the token last; no `want` before the back buffer
+	// is known
 	CHECK(hello_rules::hello("ScarletSkips", "0.2.0", "astra.unreal", "", Size{ 2560, 1440 }) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/ScarletSkips\",\"game\":\"ScarletSkips\",\"foundation\":\"0.2.0\",\"integration\":"
-		"\"astra.unreal\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\"],\"want\":[2560,1440]}");
+		"\"astra.unreal\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"want\":[2560,1440]}");
 	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "t0k", Size{ 3840, 1080 }) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
-		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\"],\"want\":[3840,1080],\"token\":\"t0k\"}");
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"want\":[3840,1080],\"token\":\"t0k\"}");
 	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "", Size{}) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
-		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\"]}");
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"]}");
 
 	// the reply (BRIDGE.md's own example), an engine before `want`, and `want` outside caps is not the word
 	hello_rules::Reply r = hello_rules::read_reply("{\"t\":\"hello\",\"v\":1,\"engine\":\"astra-avatar-engine\",\"ver\":\"0.2.0\",\"shm\":\"/dev/shm/astra-frame\","

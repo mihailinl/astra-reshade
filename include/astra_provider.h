@@ -37,7 +37,7 @@
  *   M <text>                                                                              astra_provider_log
  * A frame's lines may come in one write ("A ...\nC ...\n"); send the avatar BEFORE the camera.
  * astra_provider_on_present has no line: a pipe cannot call back. Nor have astra_provider_feet and astra_provider_ground:
- * a pipe cannot read her feet back to cast its rays from.
+ * a pipe cannot read her feet back to cast its rays from; nor astra_provider_head.
  */
 #ifndef ASTRA_PROVIDER_H
 #define ASTRA_PROVIDER_H
@@ -54,8 +54,9 @@ extern "C" {
  * 6: + feet, ground.
  * 7: + link_context, link_event, link_quiet, link_state.
  * 8: + link_tools, link_take_call, link_result, link_world.
- * 9: + touch. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
-#define ASTRA_PROVIDER_VERSION 9
+ * 9: + touch.
+ * 10: + head. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
+#define ASTRA_PROVIDER_VERSION 10
 
 #ifdef ASTRA_PROVIDER_EXPORTS
 #define ASTRA_PROVIDER_API __declspec(dllexport)
@@ -115,6 +116,12 @@ ASTRA_PROVIDER_API void astra_provider_time(float scale);
  * (astra_provider_ground). Returns which it wrote: 1 = left, 2 = right, 3 = both; 0 = none known (no picture of her for a
  * quarter of a second, a 2D character, an engine that streams no bones). Either pointer may be NULL. Version 6. */
 ASTRA_PROVIDER_API int astra_provider_feet(double left[3], double right[3]);
+
+/* Her head - the bone `head`, where her neck meets her skull - where the picture of her the add-on composited last shows it
+ * (absolute world, glTF metres; moved along with her as that picture is): for a player that touches it, say a hand held on
+ * her crown. Her crown is above it by her head's own height, which her body and size set. Returns 1 when it wrote pos; 0
+ * when not known (no picture of her for a quarter of a second, a 2D character, an engine that streams no bones). Version 10. */
+ASTRA_PROVIDER_API int astra_provider_head(double pos[3]);
 
 /* The ground under her feet, as the game found it - a ray down from a little above each foot (astra_provider_feet),
  * through the game's static world, never her own collider. Per foot six numbers: a point of the ground under it
