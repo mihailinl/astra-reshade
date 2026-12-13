@@ -105,7 +105,8 @@ velocity, for her picture coming back a few frames late.
 
 - The exit clip is not played yet: the fast exit is a 0.2–0.5 s blend. `make_prod.py exits|soft` are the
   next tries.
-- `PetIKHeadUp` was set on one body: a model whose crown sits much higher above its head bone needs it raised.
-  In the clip mode the same goes for the hair map: it is her default body's.
 - There is no `[F]` prompt yet. The core starts the pet from `[debug] PetLab`.
-- The female rig has no clip of its own yet: a female V would play the male rig's clip.
+- The female rig has no clip of its own: a female V plays the male rig's clip, as the game's own q116 handshake does
+  for her; the hand IK still aims her hand at Astra's head. Not seen live (no female V save on the test machine).
+- The hand lies on her default body's crown (the hair map, `PetIKCx/Cy/Cz`). A body whose crown sits higher or lower
+  above its head bone needs those keys moved; her engine could report the crown instead of the head bone.
