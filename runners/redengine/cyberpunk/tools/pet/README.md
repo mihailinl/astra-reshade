@@ -101,6 +101,31 @@ her engine moves it by where the palm is on her crown, not by how fast it goes, 
 his hand, which follows her head. `PetTouchLead` (lab key, seconds) sends the touch that far ahead along the hand's
 velocity, for her picture coming back a few frames late.
 
+## The release archive
+
+`astra_pet.archive` holds the hand-on-her-head device and nothing else: `astra\pet\astra_pet_w.anims` (our three
+clips on V's rig), `astra_pet_w.ent` (one workspot component) and `astra_pet_w.workspot`. It is our work, MIT. Build it
+only with `build_release.ps1`:
+
+    .\build_release.ps1 -Rig <V's male rig .glb> -RigJson <player_man_skeleton.rig.json> -Out <new empty folder>
+
+The script runs steps 2 to 7 in an empty folder from this folder's scripts as committed. It refuses to run on
+uncommitted changes. `check_release.py` gates the files before packing and the unbundled archive after. It fails on:
+
+- a file off the list;
+- a clip that is not one of our three;
+- the game's fallback animation data;
+- embedded files;
+- an entity with more than its workspot component;
+- a resource outside `astra\pet\` (V's two rigs aside).
+
+`RELEASE.txt` beside the archive names the commit and every file's md5. Nothing from the lab archive goes in: the lab
+pack also carried the game's handshake clips, which an import keeps from its input animset.
+
+The current release was built from `bc16914` (2026-12-13): `astra_pet.archive` md5 `24CBA2AE84D36A11AB654F815D3D057D`.
+When it goes into `astra-gi.toml` (a `[[game_files]]` row to `archive/pc/mod/`), the manifest's description of what
+ships names it as ours: the animation and the device, MIT.
+
 ## Open
 
 - The exit clip is not played yet: the fast exit is a 0.2–0.5 s blend. `make_prod.py exits|soft` are the
