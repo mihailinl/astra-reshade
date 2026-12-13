@@ -35,7 +35,7 @@ WORKSPOT = 'astra\\pet\\astra_pet%s.workspot' % SUFFIX
 ENT = 'astra\\pet\\astra_pet%s.ent' % SUFFIX
 IDLE = 'stand__astra_pet__01'
 EXIT = IDLE + '__to__stand__2h_on_sides__01__turn0__01'
-CYCLE = 2.2  # the loop's length, s
+CYCLE = 1.1 if VARIANT == 'w' else 2.2  # the loop's length, s (w: bl_pet.py's calm stroke; the others: the first loop)
 RIGS = ('base\\characters\\entities\\player\\player_man_skeleton.rig',
         'base\\characters\\entities\\player\\player_woman_skeleton.rig')
 
