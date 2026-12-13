@@ -81,7 +81,9 @@ The core's keys:
 - `PetIKCx/Cy/Cz` is C, as glb_ikjnt.py prints it.
 - Without a head (an older add-on, a 2D character) the core uses `PetIKUp`, the wrist's height above V's feet.
 
-**The clip mode** (2026-12-13, not yet seen live). The core-swept mode moves only the wrist: the hand keeps whatever
+**The clip mode** (2026-12-13, seen live; the core's defaults since then: `PetIK=1`, `PetIKHeadUp=0`, `PetIKBack=0`,
+`PetIKSide=0`, `PetIKCx/Cy/Cz` = 0.10/0.50/1.15, `PetIKHeadTau=0.5`, `PetTouchLead=0.06`, `PetSeconds=3.6`,
+`PetExitMode=1`, `PetHerRight/Ahead` = 0.10/0.50, `PetEnt=astra\pet\astra_pet_w.ent`; each key still overrides). The core-swept mode moves only the wrist: the hand keeps whatever
 turn the clip has, and the palm leaves her head at the sweep's ends. In the clip mode the clip carries the whole stroke,
 and the core only aims it at her real head. The loop keeps its IK joints on the hand, so the graph puts the hand at
 point + the clip's hand. With `PetIKHeadUp=0`, `PetIKBack=0`, `PetIKSide=0` and `PetIKCx/Cy/Cz` = the clip's head bone
@@ -105,6 +107,5 @@ velocity, for her picture coming back a few frames late.
   next tries.
 - `PetIKHeadUp` was set on one body: a model whose crown sits much higher above its head bone needs it raised.
   In the clip mode the same goes for the hair map: it is her default body's.
-- The clip mode is not seen live yet.
 - There is no `[F]` prompt yet. The core starts the pet from `[debug] PetLab`.
-- The female rig has no clip of its own yet.
+- The female rig has no clip of its own yet: a female V would play the male rig's clip.

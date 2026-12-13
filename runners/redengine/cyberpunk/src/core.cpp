@@ -2142,10 +2142,10 @@ struct PetHand
 	CClass *ik_cls = nullptr, *wik_cls = nullptr;
 	float up = 1.34f, back = 0.04f, side = 0.06f, hz = 0.6f;
 	float fx = 0, fy = 1, rx = 1, ry = 0; // V's forward and right when he began
-	float cx = 0.1347f, cy = 0.4827f, cz = 1.3064f; // the clip's IK joint in V's model space (right, forward, up)
+	float cx = 0.10f, cy = 0.50f, cz = 1.15f; // the clip's IK joint in V's model space (right, forward, up)
 	double vz = 0; // V's feet when he began
 	// her head (provider API 10), smoothed: the wrist is held `head_up` above it; `head_on` false: from her feet as before
-	float head_up = 0.20f, head_tau = 0.25f;
+	float head_up = 0.0f, head_tau = 0.5f;
 	bool head_on = true, head_known = false, head_said = false;
 	double head[3] = {};
 	ULONGLONG head_at = 0;
@@ -2289,23 +2289,23 @@ void pet_ik_apply(const Handle<IScriptable> &player, bool on, const double world
 // touch asks without saying anything).
 void pet_hand_begin(const std::wstring &path, const Vector4 &ppos, const Quaternion &prot)
 {
-	g_hand.ik = static_cast<int>(ini_float(L"debug", L"PetIK", 0, path));
+	g_hand.ik = static_cast<int>(ini_float(L"debug", L"PetIK", 1, path));
 	g_hand.up = ini_float(L"debug", L"PetIKUp", 1.34f, path);
-	g_hand.back = ini_float(L"debug", L"PetIKBack", 0.04f, path);
-	g_hand.side = std::clamp(ini_float(L"debug", L"PetIKSide", 0.06f, path), 0.0f, 0.15f);
+	g_hand.back = ini_float(L"debug", L"PetIKBack", 0.0f, path);
+	g_hand.side = std::clamp(ini_float(L"debug", L"PetIKSide", 0.0f, path), 0.0f, 0.15f);
 	g_hand.hz = std::clamp(ini_float(L"debug", L"PetIKHz", 0.6f, path), 0.0f, 3.0f);
 	{
 		const float x = prot.i, y = prot.j, z = prot.k, w = prot.r;
 		g_hand.fx = 2 * (x * y - w * z), g_hand.fy = 1 - 2 * (x * x + z * z);
 		g_hand.rx = 1 - 2 * (y * y + z * z), g_hand.ry = 2 * (x * y + w * z);
 	}
-	g_hand.cx = ini_float(L"debug", L"PetIKCx", 0.1347f, path);
-	g_hand.cy = ini_float(L"debug", L"PetIKCy", 0.4827f, path);
-	g_hand.cz = ini_float(L"debug", L"PetIKCz", 1.3064f, path);
+	g_hand.cx = ini_float(L"debug", L"PetIKCx", 0.10f, path);
+	g_hand.cy = ini_float(L"debug", L"PetIKCy", 0.50f, path);
+	g_hand.cz = ini_float(L"debug", L"PetIKCz", 1.15f, path);
 	g_hand.vz = ppos.Z;
 	g_hand.head_on = ini_float(L"debug", L"PetIKHead", 1, path) > 0;
-	g_hand.head_up = std::clamp(ini_float(L"debug", L"PetIKHeadUp", 0.20f, path), -0.2f, 0.6f);
-	g_hand.head_tau = std::clamp(ini_float(L"debug", L"PetIKHeadTau", 0.25f, path), 0.0f, 2.0f);
+	g_hand.head_up = std::clamp(ini_float(L"debug", L"PetIKHeadUp", 0.0f, path), -0.2f, 0.6f);
+	g_hand.head_tau = std::clamp(ini_float(L"debug", L"PetIKHeadTau", 0.5f, path), 0.0f, 2.0f);
 	g_hand.head_known = false;
 	g_hand.head_said = false;
 	g_hand.ik_t0 = GetTickCount64();
@@ -2320,7 +2320,7 @@ void pet_hand_begin(const std::wstring &path, const Vector4 &ppos, const Quatern
 			g_hand.up);
 	g_hand.on = ini_float(L"debug", L"PetTouch", 1, path) > 0;
 	g_hand.r = std::clamp(ini_float(L"debug", L"PetTouchR", 0.12f, path), 0.0f, 0.5f);
-	g_hand.lead = std::clamp(ini_float(L"debug", L"PetTouchLead", 0, path), 0.0f, 0.25f);
+	g_hand.lead = std::clamp(ini_float(L"debug", L"PetTouchLead", 0.06f, path), 0.0f, 0.25f);
 	g_hand.last_at = 0;
 	for (double &v : g_hand.vel)
 		v = 0;
@@ -2398,7 +2398,7 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 				// out of the workspot, the device despawned a moment later. PetExitMode 1: the workspot's own exit
 				// (SendFastExitSignal, the slow exit when the fast one fails; seen live: a 0.2-0.5 s blend, the exit clip not
 				// played); 2: the exit CLIP (PetExitAnim), then out when it has played (PetExitMs); 0: StopInDevice, a cut.
-				const int mode = static_cast<int>(ini_float(L"debug", L"PetExitMode", 0, path));
+				const int mode = static_cast<int>(ini_float(L"debug", L"PetExitMode", 1, path));
 				const bool natural = mode == 1;
 				g_pet.exit_at = 0;
 				CBaseFunction *fast = ws ? ws->GetType()->GetFunction("SendFastExitSignal") : nullptr;
@@ -2442,7 +2442,7 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 			{
 				wchar_t wb[512];
 				char ent_path[512];
-				GetPrivateProfileStringW(L"debug", L"PetEnt", L"astra\\pet\\handshake_device.ent", wb, 512, path.c_str());
+				GetPrivateProfileStringW(L"debug", L"PetEnt", L"astra\\pet\\astra_pet_w.ent", wb, 512, path.c_str());
 				WideCharToMultiByte(CP_UTF8, 0, wb, -1, ent_path, sizeof ent_path, nullptr, nullptr);
 				const float ahead = ini_float(L"debug", L"PetAhead", 0, path);
 				// V's forward is local +Y
@@ -2455,7 +2455,7 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 				wt.Orientation = prot;
 				// her under the palm: PetHerRight/PetHerAhead (m, in V's frame from the device) put her feet under the clip's
 				// head sphere; she faces V and stays (halted). 0/0: she stays where she is.
-				const float her_r = ini_float(L"debug", L"PetHerRight", 0, path), her_a = ini_float(L"debug", L"PetHerAhead", 0, path);
+				const float her_r = ini_float(L"debug", L"PetHerRight", 0.10f, path), her_a = ini_float(L"debug", L"PetHerAhead", 0.50f, path);
 				if ((her_r != 0 || her_a != 0) && g_her.placed)
 				{
 					const float rx = 1 - 2 * (y * y + z * z), ry = 2 * (x * y + w * z); // V's right is local +X
@@ -2558,7 +2558,7 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 			if (ok)
 			{
 				pet_petting(true);
-				const float secs = std::clamp(ini_float(L"debug", L"PetSeconds", 0, path), 0.0f, 60.0f);
+				const float secs = std::clamp(ini_float(L"debug", L"PetSeconds", 3.6f, path), 0.0f, 60.0f);
 				g_pet.end_at = secs > 0 ? now + static_cast<ULONGLONG>(secs * 1000) : 0;
 				if (secs > 0)
 					logf("pet: V leaves by himself in %.1f s (PetSeconds)", secs);
