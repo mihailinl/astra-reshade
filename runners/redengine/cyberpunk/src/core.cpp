@@ -2151,6 +2151,10 @@ struct PetHand
 	ULONGLONG head_at = 0;
 	ULONGLONG ik_t0 = 0;
 	double target[3] = {};
+	// PetTouchLead: the touch sent `lead` seconds ahead along the hand's (low-passed) velocity
+	float lead = 0;
+	double last[3] = {}, vel[3] = {};
+	ULONGLONG last_at = 0;
 } g_hand;
 
 // The pet's stroke said as cues, when her engine does not make it of the touch itself.
@@ -2316,6 +2320,12 @@ void pet_hand_begin(const std::wstring &path, const Vector4 &ppos, const Quatern
 			g_hand.up);
 	g_hand.on = ini_float(L"debug", L"PetTouch", 1, path) > 0;
 	g_hand.r = std::clamp(ini_float(L"debug", L"PetTouchR", 0.12f, path), 0.0f, 0.5f);
+	g_hand.lead = std::clamp(ini_float(L"debug", L"PetTouchLead", 0, path), 0.0f, 0.25f);
+	g_hand.last_at = 0;
+	for (double &v : g_hand.vel)
+		v = 0;
+	if (g_hand.lead > 0)
+		logf("pet: the touch %.3f s ahead of the hand (PetTouchLead)", g_hand.lead);
 	g_hand.cue_ok = ini_float(L"debug", L"PetCue", 1, path) > 0;
 	g_hand.until = 0;
 	g_hand.logged = g_hand.failed = 0;
@@ -2720,7 +2730,32 @@ void pet_hand(const Handle<IScriptable> &player)
 			(z - g_hand.target[2]) * (z - g_hand.target[2]));
 	}
 	double at[3];
-	to_gl({ x, y, z }, at);
+	{
+		const double p[3] = { x, y, z };
+		double ahead[3] = { x, y, z };
+		if (g_hand.lead > 0)
+		{
+			const double dt = g_hand.last_at ? double(now - g_hand.last_at) / 1000.0 : 0;
+			if (dt > 0 && dt < 0.25)
+			{
+				const double k = 1.0 - std::exp(-dt / 0.06);
+				for (int i = 0; i < 3; ++i)
+					g_hand.vel[i] += ((p[i] - g_hand.last[i]) / dt - g_hand.vel[i]) * k;
+			}
+			else if (dt >= 0.25)
+				for (double &v : g_hand.vel)
+					v = 0;
+			if (dt > 0 || !g_hand.last_at)
+			{
+				for (int i = 0; i < 3; ++i)
+					g_hand.last[i] = p[i];
+				g_hand.last_at = now;
+			}
+			for (int i = 0; i < 3; ++i)
+				ahead[i] = p[i] + g_hand.vel[i] * g_hand.lead;
+		}
+		to_gl({ ahead[0], ahead[1], ahead[2] }, at);
+	}
 	if (g_addon.touch(at, g_hand.r) != 1 && g_pet.playing)
 		pet_cue_start("her engine reads no touch"); // an engine that came without touch mid-pet
 	g_hand.said = true;

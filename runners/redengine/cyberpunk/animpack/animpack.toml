@@ -26,7 +26,8 @@
 # (0.6.0) crouching when V crouches and flinching when he is hurt (`clips/ual1.glb`, CC0,
 # `clips/ual1.LICENSE.txt`); and (0.7.0) a trail of her own pictures while a Sandevistan slows the
 # world, poses in the photo mode (`clips/ual2.glb`, CC0, `clips/ual2.LICENSE.txt`), and V down: she
-# glitches hard and crouches by him; and (0.8.0) she stands still while V pets her.
+# glitches hard and crouches by him; and (0.8.0) she stands still while V pets her, (0.9.0) her head going with
+# his palm.
 #
 # Install: the release carries it (`tools/astrapack.py` packs this folder as a content bundle, Astra's launcher puts
 # it into the companion's inbox, `${astra_pack_inbox}`); by hand, the same file dropped into
@@ -36,7 +37,7 @@
 name    = "Cyberpunk 2077: glitches"
 kind    = "vrm"
 uid     = "astra.cyberpunk2077/glitch"
-version = "0.8.0"
+version = "0.9.0"
 owner   = "integration:astra.cyberpunk2077"
 games   = ["astra.cyberpunk2077"]
 
@@ -492,6 +493,54 @@ fade = 0.25
 [[states.cp_petted.transitions]]
 when = ["!petting"]
 to   = "@default"
+
+# Her head under V's hand (0.9.0): it goes WITH his palm - where the palm is on her crown, not how fast it moves
+# (`touch_follow`). Her desktop's petted head gives to the pointer's speed and rings on each reversal; under a game's
+# hand that rides on her head that read as her head rocking out of step with the hand (the owner after the 2026-12-13
+# show): her head moved, the hand following it moved, and that read as more stroke. Laid whole over the base set's
+# `petted` (a game pack lays an effect by name): the same hearts and face, a head that follows, quick and unringing.
+[effects.petted]
+kind = "emit"
+prop = "heart"
+fade_in = 0.25
+fade_out = 0.9
+
+[effects.petted.emit]
+bone = "head"
+offset = [0.0, 0.1, 0.02]
+radius = 0.15
+arc = [15.0, 165.0]
+depth = 0.04
+rate = [2.5, 4.0]
+burst = 2
+max = 24
+life = [1.1, 1.7]
+speed = [0.04, 0.09]
+rise = 0.1
+drag = 1.2
+size = [0.035, 0.055]
+pop = 0.18
+fade = 0.45
+tilt = [-18.0, 18.0]
+sway = 10.0
+sway_hz = 1.3
+bright = 1.0
+
+[effects.petted.face]
+preset = "happy"
+weight = 0.9
+
+[effects.petted.recoil]
+gain = 1.0
+max = 4.0
+rate = 3.5
+damp = 1.0
+nod = 0.5
+lean = 1.5
+# degrees per head radius the palm sways about where it rests: +-3.5 cm across her crown (about 0.22 of her head's
+# radius) rolls her crown about 3 degrees with it
+touch_follow = 14.0
+touch_max = 4.0
 
 [[any]]
 id     = "cp-petted"

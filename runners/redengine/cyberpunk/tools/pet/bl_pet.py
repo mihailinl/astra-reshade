@@ -35,9 +35,9 @@ PREVIEW = a[2] if len(a) > 2 else None
 FPS = 30
 # A quick rub, not a long stroke (the owner after the 2026-12-13 show: a couple of seconds over her crown, the way a
 # father ruffles his son's hair; the core leaves after PetSeconds): one stroke there and back in 0.6 s, a quick entry.
-LOOP_N = 18  # 0.6 s
-INTRO_N = 14  # the entry, 0.47 s
-EXIT_N = 12
+LOOP_N = 33  # 1.1 s: a calm stroke there and back (0.6 s looked too quick, 2.2 s too slow)
+INTRO_N = 16  # the entry, 0.53 s
+EXIT_N = 14
 IDLE = 'stand__astra_pet__01'
 ENTRY = 'stand__2h_on_sides__01__to__' + IDLE + '__turn0__01'
 EXIT = IDLE + '__to__stand__2h_on_sides__01__turn0__01'
@@ -416,8 +416,8 @@ def hand_q(fdir, up):
     return (dst @ src.transposed()).to_quaternion() @ Qb, fdir
 
 
-SWEEP = 0.045  # half the stroke across her head (m)
-YAW = 10.0  # the hand turns about her hair's normal as it goes (deg): the wrist leads, the fingers trail
+SWEEP = 0.035  # half the stroke across her head (m)
+YAW = 5.0  # the hand turns about her hair's normal as it goes (deg): the wrist leads, the fingers trail
 ALONG = -0.02  # the palm's line: this far behind her head bone (negative: in front of it, towards V); the fingers
 # then lie on her crown's flat top and only their tips reach the back of her head
 ROLL = 1.0  # how much of her head's curve the hand takes (1: the palm flat on the hair under it)
@@ -619,7 +619,7 @@ for act in made:
                 worst = (dd, f, name)
     print(f'PET clearance {act.name}: closest {worst[0]:+.3f} m at f={worst[1]} ({worst[2]})')
 use(made[0])
-for f in (0, 18, 36, 48, 60):
+for f in sorted({0, LOOP_N // 4, LOOP_N // 2, 3 * LOOP_N // 4}):
     scn.frame_set(f)
     w = P['RightHand'].head
     tips = fingertips()
