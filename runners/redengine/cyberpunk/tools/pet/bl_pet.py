@@ -33,9 +33,11 @@ a = sys.argv[sys.argv.index('--') + 1:]
 SRC, DST = a[0], a[1]
 PREVIEW = a[2] if len(a) > 2 else None
 FPS = 30
-LOOP_N = 66  # 2.2 s
-INTRO_N = 36  # the entry, 1.2 s
-EXIT_N = 30
+# A quick rub, not a long stroke (the owner after the 2026-12-13 show: a couple of seconds over her crown, the way a
+# father ruffles his son's hair; the core leaves after PetSeconds): one stroke there and back in 0.6 s, a quick entry.
+LOOP_N = 18  # 0.6 s
+INTRO_N = 14  # the entry, 0.47 s
+EXIT_N = 12
 IDLE = 'stand__astra_pet__01'
 ENTRY = 'stand__2h_on_sides__01__to__' + IDLE + '__turn0__01'
 EXIT = IDLE + '__to__stand__2h_on_sides__01__turn0__01'
@@ -414,7 +416,8 @@ def hand_q(fdir, up):
     return (dst @ src.transposed()).to_quaternion() @ Qb, fdir
 
 
-SWEEP = 0.055  # half the stroke across her head (m): her hair's top falls 1.3 cm by then
+SWEEP = 0.045  # half the stroke across her head (m)
+YAW = 10.0  # the hand turns about her hair's normal as it goes (deg): the wrist leads, the fingers trail
 ALONG = -0.02  # the palm's line: this far behind her head bone (negative: in front of it, towards V); the fingers
 # then lie on her crown's flat top and only their tips reach the back of her head
 ROLL = 1.0  # how much of her head's curve the hand takes (1: the palm flat on the hair under it)
@@ -431,7 +434,9 @@ def stroke(u):
     top, n = top_at(K.x + across, K.y + ALONG + along)
     up = (U + (n - U) * ROLL).normalized()
     palm = top + up * PALM_GAP
-    qh, d = hand_q(SD, up)
+    # moving towards V's right (cos > 0) the fingertips trail to his left: a positive turn about up takes forward to -R
+    yaw = Quaternion(up, math.radians(YAW * math.cos(2 * math.pi * u)))
+    qh, d = hand_q(yaw @ SD, up)
     wrist = palm - d * 0.075 + up * 0.025
     c = 2.0 * math.cos(2 * math.pi * u)  # the fingers relax a little going one way, press a little going back
     return wrist, qh, c, palm, 0.0

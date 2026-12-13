@@ -27,8 +27,9 @@ scratch folder outside the repo.
 2. **Key the clips:**
    `blender -b --factory-startup -P bl_pet.py -- <rig.glb> <pet.glb> [preview_dir]`.
    It writes three clips at 30 fps under the workspot's auto-transition names: the loop
-   `stand__astra_pet__01` (2.2 s), the entry (1.2 s) and the exit (1 s). In the loop the palm slides left and
-   right across her crown and rolls with her head's curve. The hand is the rig's rest hand relaxed (fingers
+   `stand__astra_pet__01` (0.6 s), the entry (0.47 s) and the exit (0.4 s). In the loop the palm rubs left and
+   right across her crown, rolls with her head's curve and turns a little with the motion. It is a quick rub, a couple
+   of seconds over her crown: the core's `PetSeconds` ends the pet. The hand is the rig's rest hand relaxed (fingers
    together, the thumb beside the index). Her head is a height map of her default body's hair, measured by
    `py -I vrm_dome.py <model.vrm> --grid --span 9` and kept in the script. It prints the fit to her head on
    every frame (knuckles about 2 cm above her hair, fingertips about 0.7 cm, the thumb off it).
@@ -87,6 +88,11 @@ point + the clip's hand. With `PetIKHeadUp=0`, `PetIKBack=0`, `PetIKSide=0` and 
 K = (0.10, 0.50, 1.15), the core sends point = her head bone - K. The hand then lies on her as it lies on the map in
 `bl_pet.py`. The core logs `wrist from her head: right/fwd/up`; compare it with the clip's numbers that `bl_pet.py`
 prints. A constant offset there goes into `PetIKCx/Cy/Cz`.
+
+**Her side.** From V's first frame in the workspot to his hand off her, the core sends the parameter `petting` = 1.
+The game pack (`../../animpack/animpack.toml`, 0.8.0) then holds her in a still state (`cp_petted`), so her own idles
+do not turn her head out from under his palm. `PetSeconds` (lab key; 0 = no limit) makes V leave by himself after
+that long; the same `PetLab` value does not start him again until it changes.
 
 ## Open
 

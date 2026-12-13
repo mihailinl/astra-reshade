@@ -1913,6 +1913,11 @@ struct PetLab
 	Handle<IScriptable> dev;
 	bool pending = false, playing = false, looked = false, codeware = false;
 	ULONGLONG spawned_at = 0, read_at = 0, stop_at = 0, exit_at = 0;
+	// PetSeconds: V leaves by himself this long after he began (0: when PetLab goes 0). `ended`: the PetLab value that
+	// ran out does not start again until PetLab changes.
+	ULONGLONG end_at = 0;
+	int asked = 0;
+	bool ended = false;
 	CBaseFunction *spawn = nullptr, *despawn = nullptr, *find = nullptr, *get_ws = nullptr;
 } g_pet;
 
@@ -2168,6 +2173,18 @@ void pet_cue_end()
 	logf("pet: cue head_stroke_end");
 }
 
+// The raw fact `petting` (V's hand is on her, from his first frame in the workspot to his hand off her): her game
+// pack holds her still on it, so her own idles do not move her head from under his hand. Said when it changes.
+void pet_petting(bool on)
+{
+	static int said = -1;
+	if (int(on) == said || !g_addon.param)
+		return;
+	said = int(on);
+	g_addon.param("petting", on ? 1.0f : 0.0f);
+	logf("pet: petting %d", int(on));
+}
+
 // Set a property of an RTTI instance only when its type is the one expected (else logged once by the caller's look).
 bool put_prop(CClass *cls, IScriptable *inst, const char *name, const char *want, void *v)
 {
@@ -2324,11 +2341,25 @@ void pet_hand_leave(const std::wstring &path, ULONGLONG now, ULONGLONG exit_at)
 void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quaternion &prot)
 {
 	const ULONGLONG now = GetTickCount64();
+	if (g_pet.end_at && now >= g_pet.end_at)
+		g_pet.read_at = now; // a timed pet ends on time, not at the next read
 	if (now >= g_pet.read_at)
 	{
 		g_pet.read_at = now + 300;
 		const std::wstring path = g_dir + L"AstraRED4.ini";
-		const int want = static_cast<int>(ini_float(L"debug", L"PetLab", 0, path));
+		const int asked = static_cast<int>(ini_float(L"debug", L"PetLab", 0, path));
+		if (asked != g_pet.asked)
+		{
+			g_pet.asked = asked;
+			g_pet.ended = false;
+		}
+		if (g_pet.end_at && now >= g_pet.end_at)
+		{
+			g_pet.end_at = 0;
+			g_pet.ended = true;
+			logf("pet: PetSeconds over: V leaves");
+		}
+		const int want = g_pet.ended ? 0 : asked;
 		if (want != g_pet.said)
 		{
 			const int was = g_pet.said;
@@ -2390,6 +2421,9 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 					pet_stop(ws, player, ini_float(L"debug", L"PetInstantExit", 0, path) > 0);
 				if (g_pet.playing)
 					pet_hand_leave(path, now, g_pet.exit_at);
+				if (!g_hand.on)
+					pet_petting(false); // no touch tail to wait for
+				g_pet.end_at = 0;
 				pet_cue_end();
 				g_pet.playing = g_pet.pending = false;
 				g_pet.stop_at = (g_pet.exit_at ? g_pet.exit_at : now) + (natural ? 6000 : 3000);
@@ -2511,6 +2545,14 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 			const bool ok = ExecuteFunction(ws.GetPtr(), play, nullptr, args);
 			logf("pet: PlayInDevice(component %s, free camera %d) ok=%d", comp, free_cam, ok);
 			g_pet.playing = ok;
+			if (ok)
+			{
+				pet_petting(true);
+				const float secs = std::clamp(ini_float(L"debug", L"PetSeconds", 0, path), 0.0f, 60.0f);
+				g_pet.end_at = secs > 0 ? now + static_cast<ULONGLONG>(secs * 1000) : 0;
+				if (secs > 0)
+					logf("pet: V leaves by himself in %.1f s (PetSeconds)", secs);
+			}
 			// her half: the touch of V's hand, from which her engine makes the stroke her desktop's pointer makes (her
 			// animation set's petted state answers it) - or, with an engine that reads no touch, the stroke cued
 			if (ok)
@@ -2570,6 +2612,8 @@ void pet_hand(const Handle<IScriptable> &player)
 			g_addon.touch(nullptr, 0.0f);
 		g_hand.said = false;
 		logf("pet: touch over (%s)", why);
+		if (!failed)
+			pet_petting(false);
 		if (failed && g_pet.playing)
 			pet_cue_start("no hand to send");
 	};

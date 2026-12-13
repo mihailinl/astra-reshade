@@ -26,7 +26,7 @@
 # (0.6.0) crouching when V crouches and flinching when he is hurt (`clips/ual1.glb`, CC0,
 # `clips/ual1.LICENSE.txt`); and (0.7.0) a trail of her own pictures while a Sandevistan slows the
 # world, poses in the photo mode (`clips/ual2.glb`, CC0, `clips/ual2.LICENSE.txt`), and V down: she
-# glitches hard and crouches by him.
+# glitches hard and crouches by him; and (0.8.0) she stands still while V pets her.
 #
 # Install: the release carries it (`tools/astrapack.py` packs this folder as a content bundle, Astra's launcher puts
 # it into the companion's inbox, `${astra_pack_inbox}`); by hand, the same file dropped into
@@ -36,7 +36,7 @@
 name    = "Cyberpunk 2077: glitches"
 kind    = "vrm"
 uid     = "astra.cyberpunk2077/glitch"
-version = "0.7.0"
+version = "0.8.0"
 owner   = "integration:astra.cyberpunk2077"
 games   = ["astra.cyberpunk2077"]
 
@@ -313,6 +313,9 @@ health     = { type = "float", default = 1.0 }
 # (astra-companion `config::params::WORLD_RATE`), from the provider's world time.
 world_rate = { type = "float", default = 1.0 }
 photo      = { type = "bool", default = false }
+# The provider's own fact: V's hand is on her (he is in the pet workspot, until his hand is off her; core.cpp
+# pet_petting).
+petting    = { type = "bool", default = false }
 
 # The engine's compiled-in GAME MOVES (`builtin:nayu-anims/<file>`, astra-companion
 # src/config/builtin/animations/game-moves.LICENSE.txt): the pack carries no bytes of them, so the
@@ -477,6 +480,24 @@ id     = "cp-crouch"
 when   = ["locomotion == 1", "speed < 0.08", "!airborne"]
 to     = "cp_crouch"
 except = ["seat", "cp_hurt"]
+
+# V pets her (0.8.0): she stands still under his hand - the plain idle of a scene, not her desktop idles, which turn
+# and tilt her head out from under his palm (the owner after the 2026-12-13 show). Her head still gives under the hand
+# (the base's `petted` interaction), and she is happy.
+[states.cp_petted]
+clip = "cp_still"
+loop = true
+calm = true
+fade = 0.25
+[[states.cp_petted.transitions]]
+when = ["!petting"]
+to   = "@default"
+
+[[any]]
+id     = "cp-petted"
+when   = ["petting"]
+to     = "cp_petted"
+except = ["seat"]
 
 [[any]]
 id     = "cp-alert"
