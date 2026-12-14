@@ -1,4 +1,4 @@
-# V pets Astra: the clip and device pipeline (stage D, lab)
+# V pets Astra: the prompt, the clip and the device (stage D)
 
 V stands by Astra and rests his right hand on her head. She stands under the palm and plays her own petted
 reaction (`head_stroke_start` / `head_stroke_end`). The game plays the clip through a **workspot** on a small
@@ -9,7 +9,7 @@ It is ONE clip: V reaches out, strokes her three times, takes his hand back (5.3
 the game's auto-transition names the game played the loop only: his hand was on her and off her within 0.25 s.
 
 The clip keeps V's camera at his own standing camera and turns it down to her and back. The game takes a workspot
-clip's camera with no blend, so the clip starts and ends at exactly the standing view. `PetCamera=freeCamera`
+clip's camera with no blend, so the clip starts and ends at exactly the standing view. The device's `freeCamera`
 leaves the player his own look on top, no lower than 12.5 degrees down; the clip's 22 degrees go with that limit as it
 sets in (the doors' `lockedCamera` takes his pitch to level: the view nodded up by 20 degrees and down again). The
 camera's control joint sits 0.20 m behind the camera, as in the game's clips: at 0 the game lifted the picture by
@@ -75,6 +75,25 @@ Checks:
 - `py -I glb_fk.py <glb> RightHand Torso_World_RightArm_Hand_IK_JNT` prints where the IK joint sits against the hand.
   In every game clip it sits on the hand, as in `w`'s loop in the clip mode; in the core-swept mode it sits at C.
 
+## The prompt
+
+`[F] Погладить` is the game's own widget. The core writes our hub into the blackboard the widget reads
+(`UIInteractions`: `InteractionChoiceHub`, `VisualizersInfo`), so the key drawn is the player's own binding.
+
+- **When** (`../../../common/pet_prompt.hpp`): V stands within 1.6 m of her and looks at her. He is on foot, not
+  crouched, not in a fight, a car, a menu or a scene, his right hand is empty, and the game shows no choice of its own.
+  It is not offered without Codeware or without `archive\pc\mod\astra_pet*.archive`.
+- **Where:** beside her. The widget's own place is where she is when V looks at her from so near. The core moves the
+  widget's root aside and puts it back when the prompt goes.
+- **The key** comes from Codeware's callback `Input/Key`, to the one function of `AstraPetInput`, a class the plugin
+  registers. The game's `RegisterInputListener` is closed to a native class: the game runs the listener's script
+  bytecode only (2.5).
+- **The word** is ours, in the game's on-screen language (`choice()`); the game has no line of its own for it.
+- `[her] Petting=0` turns it off. `[debug] PetLab=1` starts the pet without the prompt.
+
+After the press she comes under his palm. The device is made when she is there, so V waits for nothing. V walking off, a
+fight or a load cancels it.
+
 ## The hand on her head
 
 The game's player graph has a hand IK aimed at a world point. The core sends that point every frame through the
@@ -97,7 +116,6 @@ The core's keys (`[debug]`):
   `bl_pet.py` prints.
 - `PetTouchLead` (0.06 s) sends the touch that far ahead along the hand's velocity, for her picture coming back a few
   frames late.
-- `PetHerRight/Ahead` = 0.10/0.50 is where she stands, `PetEnt=astra\pet\astra_pet.ent` the device.
 - `PetCamTrace=<s>` logs V's camera every frame: no step of it may be a jump.
 
 **Her side.** From V's first frame in the workspot to his hand off her, the core sends the parameter `petting` = 1.
@@ -135,7 +153,8 @@ ships names it as ours: the animation and the device, MIT.
 
 ## Open
 
-- There is no `[F]` prompt yet. The core starts the pet from `[debug] PetLab`.
+- The upscaler built into the game (FSR 2.1) and no upscaler: she is drawn over the game's interface, so the prompt only
+  stands beside her. Drawn under the interface she needs her pass before the game's HUD compute pass.
 - The female rig has no clip of its own: a female V plays the male rig's clip, as the game's own q116 handshake does
   for her; the hand IK still aims her hand at Astra's head. Not seen live (no female V save on the test machine).
 - The hand lies on her default body's crown (the hair map, `PetIKCx/Cy/Cz`). A body whose crown sits higher or lower

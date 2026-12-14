@@ -19,8 +19,16 @@
 
 #define _CRT_SECURE_NO_WARNINGS
 #include <RED4ext/RED4ext.hpp>
+#include <RED4ext/Scripting/Natives/Generated/EInputAction.hpp>
+#include <RED4ext/Scripting/Natives/Generated/EInputKey.hpp>
 #include <RED4ext/Scripting/Natives/Generated/ent/EntityID.hpp>
 #include <RED4ext/Scripting/Natives/Generated/game/StatsObjectID.hpp>
+#include <RED4ext/Scripting/Natives/Generated/game/interactions/ChoiceCaptionPart.hpp>
+#include <RED4ext/Scripting/Natives/Generated/game/interactions/vis/IVisualizerTimeProvider.hpp>
+#include <RED4ext/Scripting/Natives/Generated/game/interactions/vis/DialogChoiceHubs.hpp>
+#include <RED4ext/Scripting/Natives/Generated/game/interactions/vis/InteractionChoiceHubData.hpp>
+#include <RED4ext/Scripting/Natives/Generated/game/interactions/vis/LootData.hpp>
+#include <RED4ext/Scripting/Natives/Generated/game/interactions/vis/VisualizersInfo.hpp>
 #include <RED4ext/Scripting/Natives/ScriptGameInstance.hpp>
 #include <RED4ext/Scripting/Natives/Transform.hpp>
 #include <RED4ext/Scripting/Natives/Generated/WorldTransform.hpp>
@@ -37,6 +45,7 @@
 #include "../../common/link_tools.hpp"
 #include "../../common/pet_approach.hpp"
 #include "../../common/pet_clip.hpp"
+#include "../../common/pet_prompt.hpp"
 #include "../../common/sun.hpp"
 #include "../../common/world_rate.hpp"
 
@@ -93,6 +102,7 @@ struct Settings
 	int ground = 1;         // trace the ground under her
 	int foot_ground = 1;    // a ray under each of her feet, for her legs (stairs, a kerb, a slope; 0: she stands on one floor)
 	int ride = 1;           // in V's car she sits in the passenger seat (0: hidden while he drives)
+	int petting = 1;        // the game's prompt over her, by which V pets her on the head (0: never offered)
 	int world_time = 1;     // her body slows with the world (a Sandevistan, the scanner): world_rate.hpp (0: never)
 	int photo_mode = 1;     // in the photo mode she stays on screen, standing still (0: hidden). The game's own photo
 	                        // never has her (it is taken from its render, before ReShade); a Steam or Game Bar shot has
@@ -189,6 +199,7 @@ void read_settings()
 	g_set.sun_lit = static_cast<int>(ini_float(L"sun", L"Lit", 0, p));
 	g_set.photo_mode = static_cast<int>(ini_float(L"her", L"PhotoMode", 1, p));
 	g_set.world_time = static_cast<int>(ini_float(L"her", L"WorldTime", 1, p));
+	g_set.petting = static_cast<int>(ini_float(L"her", L"Petting", 1, p));
 }
 
 // ---- RTTI helpers ----
@@ -1931,41 +1942,71 @@ double tick_clock(uint64_t sim_ticks, bool &sim)
 	return sim ? double(sim_ticks) / 1e7 : qpc_seconds();
 }
 
-// ---- stage D lab: a workspot on V (the [debug] Pet* keys of AstraRED4.ini; nothing happens without them) ----
-// PetLab = <n>: a NEW non-zero n spawns PetEnt (an entity template holding a workWorkspotResourceComponent) at V's feet,
-// facing his way, and plays its PetComponent workspot on V under the PetCamera flavour. The workspot is one clip
-// (common/pet_clip.hpp) and lets V go at its end; PetLab = 0 before that takes him out. Every signature it calls is
-// logged; a parameter of a type it cannot fill stops it with a log line (no guessing at a native's ABI).
-struct PetLab
+// ---- V pets her (stage D) ----
+// One pet: she walks to the spot under his palm (common/pet_approach.hpp), our device (astra_pet.ent, a workspot of one
+// clip: common/pet_clip.hpp) is made at his feet, the game's workspot system plays it on him, his hand aimed at her
+// real head (pet_hand); its end lets him go, and the device is taken out of the world a moment later.
+// The player starts it by the game's own prompt over her (pet_prompt_step); [debug] PetLab = <a new non-zero n> starts
+// it for a stand, PetLab = 0 ends it early. Every signature it calls is logged; a parameter of a type it cannot fill
+// stops it with a log line (no guessing at a native's ABI).
+constexpr const char *kPetEnt = "astra\\pet\\astra_pet.ent";
+constexpr double kPetRight = 0.10, kPetAhead = 0.50; // m, in V's frame: her feet under the clip's head
+constexpr double kPetWalkOff = 1.0;                  // m: he walked off while she came: no pet
+constexpr double kPetNearEnough = 0.15;              // m: she has not got there in time, but his hand's aim covers it
+struct Pet
 {
-	int said = 0;
-	ent::EntityID id{};
+	enum class Phase
+	{
+		None,
+		Coming,  // she walks to the spot, which follows him as he turns or steps
+		Making,  // the device is on its way into the world
+		Playing, // his clip
+	} phase = Phase::None;
+	bool there = false;              // Coming: she stands under his palm
+	bool late = false;               // Coming: she did not get there
+	const IScriptable *who = nullptr; // V as it began (compared, never used: a load makes another)
+	double spot_x = 0, spot_y = 0, v_x = 0, v_y = 0; // her spot and V now
+	double from_x = 0, from_y = 0;                   // V as it began
+	ULONGLONG come_until = 0;
+	ent::EntityID id{}; // the device
 	Handle<IScriptable> dev;
-	bool pending = false, playing = false, looked = false, codeware = false;
-	ULONGLONG spawned_at = 0, read_at = 0, stop_at = 0;
-	double clip_t0 = 0; // when V began the clip (clock_s)
-	// The clip is over: V leaves. `ended`: the PetLab value that ran out does not start again until PetLab changes.
-	int asked = 0;
-	bool ended = false;
-	// PetApproach (default 1): she walks to the spot under the palm (common/pet_approach.hpp) and V's workspot waits for
-	// her; PetApproachMs after the start she is put there if she has not got there. 0: she is put there at once.
-	bool approaching = false;
-	double spot_x = 0, spot_y = 0, v_x = 0, v_y = 0;
-	ULONGLONG approach_until = 0;
-	CBaseFunction *spawn = nullptr, *despawn = nullptr, *find = nullptr, *get_ws = nullptr;
+	ULONGLONG made_at = 0, drop_at = 0, seen_at = 0;
+	double clip_t0 = 0; // when his clip began (clock_s)
+	int lab = 0;        // [debug] PetLab as last read
+	ULONGLONG lab_at = 0;
+	bool looked = false;
+	CBaseFunction *find = nullptr, *get_ws = nullptr;
 } g_pet;
 
-// Seconds on the fine clock (GetTickCount64 steps by 15 ms, more than a frame).
+// The game's own prompt over her, «[F] Погладить» (common/pet_prompt.hpp: when): the hub its interaction widget draws
+// for a door (the UIInteractions blackboard's InteractionChoiceHub), so the key shown and pressed is the player's own
+// binding, on the keyboard or the gamepad. The key comes to the plugin's listener by Codeware (plugin.cpp, AstraPetInput).
+struct PetPrompt
+{
+	astra::pet_prompt::Prompt when;
+	bool looked = false;
+	bool able = false;   // every part of it is there: Codeware, our archive, the listener's class, the game's types
+	bool up = false;     // our hub is in the game's blackboard
+	std::atomic<bool> up_now{ false }, pressed{ false }; // the keys come on the game's input thread
+	std::atomic<int> key{ 0 };                           // his key for the first choice (EInputKey)
+	int down = 0;                                        // the key he holds since the prompt is up (that thread's)
+	CClass *hub = nullptr, *info = nullptr, *dialogs = nullptr, *loot = nullptr;
+	CBaseFunction *event_key = nullptr, *event_action = nullptr, *hear = nullptr, *unhear = nullptr; // Codeware's
+	Handle<IScriptable> listener;
+	WeakHandle<IScriptable> widget; // the game's, that draws it
+	CBaseFunction *move = nullptr;
+	float aside = 0; // how far it is moved off its own place, half-heights of the screen (pet_prompt.hpp)
+	ULONGLONG at = 0, widget_at = 0, covered_at = 0;
+	unsigned said = 0, puts = 0; // log lines; times it was put there and not found the next time
+} g_prompt;
+constexpr int32_t kPromptId = -77041; // no hub of the game's has it
+constexpr int32_t kInCombat = 1, kLocomotionDefault = 0, kSceneTier1 = 1, kVisionFocus = 1; // gamePSM*, game 2.5
+
+// The clock his clip is timed by (seconds): the world's, as the last frame read it (tick_clock), so a menu over the pet
+// holds it with his clip; the performance counter where the game's own is not read.
 double clock_s()
 {
-	static const double per = [] {
-		LARGE_INTEGER f;
-		QueryPerformanceFrequency(&f);
-		return 1.0 / double(f.QuadPart);
-	}();
-	LARGE_INTEGER c;
-	QueryPerformanceCounter(&c);
-	return double(c.QuadPart) * per;
+	return g_last_clock >= 0 ? g_last_clock : qpc_seconds();
 }
 
 std::string fn_sig(CBaseFunction *fn)
@@ -2156,8 +2197,8 @@ void pet_fast_exit(const Handle<IScriptable> &ws, const Handle<IScriptable> &pla
 		logf("pet: SendFastExitSignal %d", ExecuteFunction(ws.GetPtr(), fast, nullptr, args));
 }
 
-// V's hand on her head, as the add-on's touch (provider API 9): every frame he is in the pet workspot and until the exit
-// clip has lifted his hand off her (PetExitMode 2: PetExitMs; else PetTouchTailMs after he leaves it), the world position
+// V's hand on her head, as the add-on's touch (provider API 9): every frame from his clip's start until his palm is off
+// her (pet_clip::touching), the world position
 // of the RightHand slot of his ItemAttachmentSlots - the slot his weapons hang on, so it follows the first-person arms - as
 // a sphere of PetTouchR metres (the wrist bone; the palm reaches ahead of it). A raw fact: whether it is on her head, and
 // how her head and hair give under it, is her engine's reading - and whether it is a STROKE: an engine that reads touches
@@ -2397,11 +2438,11 @@ void pet_hand_end(const Handle<IScriptable> &player, const char *why)
 	g_hand.comp = Handle<IScriptable>();
 }
 
-// One frame of her walk to the spot under the palm (PetApproach), in place of her follow step; true while she walks.
-// Got there: she stands (halted) facing V. Not there by PetApproachMs: she is put there.
+// One frame of her walk to the spot under the palm, in place of her follow step; true while she walks. Got there (or
+// nearly, when her time is up): she stands facing V. Too far still: Pet::late, and there is no pet.
 bool pet_approach_step(double dt)
 {
-	if (!g_pet.approaching)
+	if (g_pet.phase != Pet::Phase::Coming || g_pet.there || g_pet.late)
 		return false;
 	astra::pet_approach::Her h;
 	h.x = g_her.x, h.y = g_her.y, h.yaw = g_her.yaw, h.speed = g_her.speed;
@@ -2409,256 +2450,616 @@ bool pet_approach_step(double dt)
 	if (dt > 0)
 		g_her.vx = (h.x - g_her.x) / dt, g_her.vy = (h.y - g_her.y) / dt;
 	g_her.x = h.x, g_her.y = h.y, g_her.yaw = h.yaw, g_her.speed = h.speed;
-	const bool late = !there && GetTickCount64() >= g_pet.approach_until;
-	if (there || late)
+	const bool over = !there && GetTickCount64() >= g_pet.come_until;
+	if (there || over)
 	{
-		if (late)
-		{
-			g_her.x = g_pet.spot_x, g_her.y = g_pet.spot_y;
-			g_her.yaw = std::atan2(g_pet.v_y - g_her.y, g_pet.v_x - g_her.x) * 180.0 / astra::follow::PI;
-		}
+		const double left = std::hypot(g_pet.spot_x - g_her.x, g_pet.spot_y - g_her.y);
 		astra::follow::halt(g_her);
-		g_pet.approaching = false;
-		logf(late ? "pet: she did not get under the palm in time: put there" : "pet: she stands under the palm");
+		(there || left <= kPetNearEnough ? g_pet.there : g_pet.late) = true;
+		logf("pet: she stands %.2f m from the spot under his palm%s", left, there ? "" : " (her time is up)");
 	}
 	return true;
 }
 
-void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quaternion &prot)
+Handle<IScriptable> pet_workspots()
+{
+	ScriptGameInstance gi;
+	Handle<IScriptable> ws;
+	if (g_pet.get_ws)
+		invoke(nullptr, g_pet.get_ws, &ws, { &gi });
+	return ws;
+}
+
+// Her spot under his palm, from where he stands and faces now.
+void pet_spot(const Vector4 &ppos, const Quaternion &prot)
+{
+	const V3 fwd = rotate(prot, { 0, 1, 0 }), right = rotate(prot, { 1, 0, 0 });
+	g_pet.v_x = ppos.X, g_pet.v_y = ppos.Y;
+	g_pet.spot_x = ppos.X + fwd.x * kPetAhead + right.x * kPetRight;
+	g_pet.spot_y = ppos.Y + fwd.y * kPetAhead + right.y * kPetRight;
+}
+
+void pet_drop_device()
+{
+	g_pet.drop_at = 0;
+	if (g_pet.id.hash)
+		pet_despawn_codeware(g_pet.id);
+	g_pet.id = ent::EntityID{};
+	g_pet.dev = Handle<IScriptable>();
+}
+
+void pet_begin(const Handle<IScriptable> &player, const Vector4 &ppos, const Quaternion &prot, const char *why)
+{
+	if (g_pet.phase != Pet::Phase::None || !player || !g_her.placed)
+		return;
+	if (!g_pet.looked)
+	{
+		g_pet.looked = true;
+		g_pet.find = find_class_static("ScriptGameInstance", "FindEntityByID");
+		g_pet.get_ws = find_class_static("ScriptGameInstance", "GetWorkspotSystem");
+		const Handle<IScriptable> ws = pet_workspots();
+		logf("pet: %s", fn_sig(g_pet.find).c_str());
+		for (const char *n : { "PlayInDevice", "SendFastExitSignal", "IsActorInWorkspot" })
+			logf("pet: workspot %s", fn_sig(ws ? ws->GetType()->GetFunction(n) : nullptr).c_str());
+	}
+	if (g_pet.drop_at)
+		pet_drop_device(); // the last one's, still standing
+	const ULONGLONG now = GetTickCount64();
+	g_pet.phase = Pet::Phase::Coming;
+	g_pet.there = g_pet.late = false;
+	g_pet.who = player.GetPtr();
+	g_pet.from_x = ppos.X, g_pet.from_y = ppos.Y;
+	g_pet.come_until = now + 3500;
+	pet_spot(ppos, prot);
+	logf("pet: %s: she comes under his palm, %.2f m", why, std::hypot(g_pet.spot_x - g_her.x, g_pet.spot_y - g_her.y));
+}
+
+void pet_end(const Handle<IScriptable> &player, const char *why)
+{
+	const Pet::Phase was = g_pet.phase;
+	if (was == Pet::Phase::None)
+		return;
+	g_pet.phase = Pet::Phase::None;
+	logf("pet: over: %s", why);
+	if (was == Pet::Phase::Playing)
+	{
+		// the clip's end lets him go by itself; before it, or with the game still holding him, the workspot's fast exit
+		const Handle<IScriptable> ws = pet_workspots();
+		const bool in = pet_in_workspot(ws, player);
+		logf("pet: V is %s the workspot %.2f s into the clip", in ? "still in" : "out of", clock_s() - g_pet.clip_t0);
+		if (in)
+			pet_fast_exit(ws, player);
+		pet_hand_end(player, "V left the clip");
+		cam_trace_start("exit");
+	}
+	if (g_pet.id.hash)
+		g_pet.drop_at = GetTickCount64() + 3000; // he is well out of it by then
+}
+
+// V into the device's workspot
+bool pet_play(const Handle<IScriptable> &player)
+{
+	const Handle<IScriptable> ws = pet_workspots();
+	CBaseFunction *play = ws ? ws->GetType()->GetFunction("PlayInDevice") : nullptr;
+	if (!play)
+		return false;
+	// the workspot's camera "flavour" (the game's scripts name freeCamera, lockedCamera, unlockedCamera): freeCamera
+	// leaves the player his own look, no lower than 12.5 degrees down; the clip looks down by the rest
+	CName flavour("freeCamera"), comp("playerWorkspot");
+	Handle<IScriptable> pl = player;
+	StackArgs_t args;
+	std::vector<ArgBox> boxes;
+	return pet_args(play, args, boxes, [&](const std::string &tn, int nth) -> void * {
+		if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
+			return nth == 0 ? &g_pet.dev : nth == 1 ? &pl : nullptr;
+		if (tn == "CName") // workspotStateFlavourName, actorDataCompName (then deviceDataCompName, syncSlotName: none)
+			return nth == 0 ? &flavour : nth == 1 ? &comp : nullptr;
+		return nullptr;
+	}) && ExecuteFunction(ws.GetPtr(), play, nullptr, args);
+}
+
+void pet_step(const Handle<IScriptable> &player, const Vector4 &ppos, const Quaternion &prot)
 {
 	const ULONGLONG now = GetTickCount64();
-	// the clip is over (a few frames on top: it starts a frame or two after PlayInDevice)
-	const bool over = g_pet.playing && clock_s() - g_pet.clip_t0 >= astra::pet_clip::kLength + 0.1;
-	if (over)
-		g_pet.read_at = now; // on time, not at the next read
-	if (now >= g_pet.read_at)
+	if (g_pet.who != player.GetPtr() && (g_pet.phase != Pet::Phase::None || g_pet.drop_at))
 	{
-		g_pet.read_at = now + 300;
-		const std::wstring path = g_dir + L"AstraRED4.ini";
-		const int asked = static_cast<int>(ini_float(L"debug", L"PetLab", 0, path));
-		if (asked != g_pet.asked)
+		// a load, another session: the device and his workspot went with the old one
+		logf("pet: V is another: let go");
+		g_pet.phase = Pet::Phase::None;
+		g_pet.id = ent::EntityID{};
+		g_pet.dev = Handle<IScriptable>();
+		g_pet.drop_at = 0;
+		pet_hand_end(player, "another V");
+	}
+	if (now >= g_pet.lab_at)
+	{
+		g_pet.lab_at = now + 300;
+		const int lab = static_cast<int>(ini_float(L"debug", L"PetLab", 0, g_dir + L"AstraRED4.ini"));
+		if (lab != g_pet.lab)
 		{
-			g_pet.asked = asked;
-			g_pet.ended = false;
-		}
-		if (over)
-		{
-			g_pet.ended = true;
-			logf("pet: the clip is over: V leaves");
-		}
-		const int want = g_pet.ended ? 0 : asked;
-		if (want != g_pet.said)
-		{
-			const int was = g_pet.said;
-			g_pet.said = want;
-			if (!g_pet.looked)
-			{
-				g_pet.looked = true;
-				g_pet.spawn = find_class_static("exEntitySpawner", "Spawn");
-				g_pet.despawn = find_class_static("exEntitySpawner", "Despawn");
-				g_pet.find = find_class_static("ScriptGameInstance", "FindEntityByID");
-				g_pet.get_ws = find_class_static("ScriptGameInstance", "GetWorkspotSystem");
-				logf("pet: spawn %s", fn_sig(g_pet.spawn).c_str());
-				logf("pet: despawn %s", fn_sig(g_pet.despawn).c_str());
-				logf("pet: find %s", fn_sig(g_pet.find).c_str());
-				logf("pet: workspot system %s", fn_sig(g_pet.get_ws).c_str());
-			}
-			Handle<IScriptable> ws;
-			ScriptGameInstance gi;
-			if (g_pet.get_ws)
-				invoke(nullptr, g_pet.get_ws, &ws, { &gi });
-			if (ws && was == 0)
-				for (const char *n : { "PlayInDevice", "SendFastExitSignal", "IsActorInWorkspot" })
-					logf("pet: workspot %s", fn_sig(ws->GetType()->GetFunction(n)).c_str());
-			if (want == 0)
-			{
-				// V out of the workspot, the device despawned a moment later. The clip's end lets him go by itself; before
-				// it, or with the game still holding him, the workspot's fast exit.
-				if (g_pet.playing)
-				{
-					const bool in = pet_in_workspot(ws, player);
-					logf("pet: V is %s the workspot %.2f s into the clip", in ? "still in" : "out of", clock_s() - g_pet.clip_t0);
-					if (in)
-						pet_fast_exit(ws, player);
-					pet_hand_end(player, "V left the clip");
-				}
-				g_pet.playing = g_pet.pending = false;
-				g_pet.stop_at = now + 3000;
-			}
-			else if (player)
-			{
-				wchar_t wb[512];
-				char ent_path[512];
-				GetPrivateProfileStringW(L"debug", L"PetEnt", L"astra\\pet\\astra_pet.ent", wb, 512, path.c_str());
-				WideCharToMultiByte(CP_UTF8, 0, wb, -1, ent_path, sizeof ent_path, nullptr, nullptr);
-				const float ahead = ini_float(L"debug", L"PetAhead", 0, path);
-				// V's forward is local +Y
-				const float x = prot.i, y = prot.j, z = prot.k, w = prot.r;
-				const float fx = 2 * (x * y - w * z), fy = 1 - 2 * (x * x + z * z);
-				WorldTransform wt{};
-				wt.Position.x.Bits = static_cast<int32_t>((ppos.X + fx * ahead) * 131072.0f);
-				wt.Position.y.Bits = static_cast<int32_t>((ppos.Y + fy * ahead) * 131072.0f);
-				wt.Position.z.Bits = static_cast<int32_t>(ppos.Z * 131072.0f);
-				wt.Orientation = prot;
-				// her under the palm: PetHerRight/PetHerAhead (m, in V's frame from the device) put her feet under the clip's
-				// head sphere; she faces V and stays (halted). 0/0: she stays where she is. PetApproach (default 1): she walks
-				// there and V's workspot waits for her (below); 0: she is put there at once.
-				const float her_r = ini_float(L"debug", L"PetHerRight", 0.10f, path), her_a = ini_float(L"debug", L"PetHerAhead", 0.50f, path);
-				g_pet.approaching = false;
-				if ((her_r != 0 || her_a != 0) && g_her.placed)
-				{
-					const float rx = 1 - 2 * (y * y + z * z), ry = 2 * (x * y + w * z); // V's right is local +X
-					const double sx = ppos.X + fx * (ahead + her_a) + rx * her_r, sy = ppos.Y + fy * (ahead + her_a) + ry * her_r;
-					if (ini_float(L"debug", L"PetApproach", 1, path) > 0)
-					{
-						g_pet.approaching = true;
-						g_pet.spot_x = sx, g_pet.spot_y = sy, g_pet.v_x = ppos.X, g_pet.v_y = ppos.Y;
-						g_pet.approach_until =
-							now + static_cast<ULONGLONG>(std::clamp(ini_float(L"debug", L"PetApproachMs", 3000, path), 0.0f, 10000.0f));
-						logf("pet: she steps under the palm (%.2f m right, %.2f m ahead): %.2f m to (%.2f %.2f)", her_r, ahead + her_a,
-							std::hypot(sx - g_her.x, sy - g_her.y), sx, sy);
-					}
-					else
-					{
-						g_her.x = sx, g_her.y = sy;
-						g_her.z = ppos.Z;
-						g_her.yaw = std::atan2(-fy, -fx) * 180.0 / astra::follow::PI;
-						astra::follow::halt(g_her);
-						logf("pet: her under the palm: %.2f m right, %.2f m ahead -> (%.2f %.2f %.2f)", her_r, ahead + her_a, g_her.x,
-							g_her.y, g_her.z);
-					}
-				}
-				if (!g_pet.spawn)
-				{
-					Vector4 at{ ppos.X + fx * ahead, ppos.Y + fy * ahead, ppos.Z, 1 };
-					g_pet.codeware = true;
-					g_pet.pending = pet_spawn_codeware(ent_path, at, prot, g_pet.id);
-					g_pet.playing = false;
-					g_pet.spawned_at = now;
-					return;
-				}
-				red::ResourceReferenceScriptToken tok{};
-				tok.resource = RaRef<CResource>(ResourcePath(ent_path));
-				StackArgs_t args;
-				std::vector<ArgBox> boxes;
-				const std::string ret = g_pet.spawn->returnType ? type_name(g_pet.spawn->returnType->type) : "void";
-				if (ret == "entEntityID" &&
-					pet_args(g_pet.spawn, args, boxes, [&](const std::string &tn, int nth) -> void * {
-						if (tn == "redResourceReferenceScriptToken" && nth == 0)
-							return &tok;
-						if (tn == "WorldTransform" && nth == 0)
-							return &wt;
-						return nullptr;
-					}))
-				{
-					g_pet.id = ent::EntityID{};
-					const bool ok = ExecuteFunction(static_cast<IScriptable *>(nullptr), g_pet.spawn, &g_pet.id, args);
-					logf("pet: Spawn(%s at %.2f %.2f %.2f) ok=%d id=%llu", ent_path, ppos.X, ppos.Y, ppos.Z, ok,
-						static_cast<unsigned long long>(g_pet.id.hash));
-					g_pet.pending = ok && g_pet.id.hash;
-					g_pet.playing = false;
-					g_pet.spawned_at = now;
-				}
-				else
-					logf("pet: Spawn returns %s - not called", ret.c_str());
-			}
+			g_pet.lab = lab;
+			lab ? pet_begin(player, ppos, prot, "PetLab") : pet_end(player, "PetLab = 0");
 		}
 	}
-	// the device, once it is in the world: V goes into its workspot
-	if (g_pet.pending && g_pet.find && player)
+	if (g_prompt.pressed.exchange(false))
+		pet_begin(player, ppos, prot, "the player's press");
+	switch (g_pet.phase)
+	{
+	case Pet::Phase::None:
+		break;
+	case Pet::Phase::Coming:
+		pet_spot(ppos, prot);
+		if (g_pet.late)
+			pet_end(player, "she could not get to him in time");
+		else if (std::hypot(ppos.X - g_pet.from_x, ppos.Y - g_pet.from_y) > kPetWalkOff)
+			pet_end(player, "he walked off");
+		else if (g_pet.there)
+		{
+			g_pet.phase = Pet::Phase::Making;
+			g_pet.made_at = now;
+			if (!pet_spawn_codeware(kPetEnt, ppos, prot, g_pet.id))
+			{
+				g_prompt.able = false;
+				pet_end(player, "no device");
+			}
+		}
+		break;
+	case Pet::Phase::Making:
 	{
 		ScriptGameInstance gi;
 		Handle<IScriptable> dev;
-		invoke(nullptr, g_pet.find, &dev, { &gi, &g_pet.id });
+		if (g_pet.find)
+			invoke(nullptr, g_pet.find, &dev, { &gi, &g_pet.id });
 		if (!dev)
 		{
-			if (now - g_pet.spawned_at > 8000)
+			if (now - g_pet.made_at > 3000)
 			{
-				logf("pet: the device did not appear in 8 s");
-				g_pet.pending = false;
+				g_prompt.able = false; // astra_pet.archive is not there, or the game refused it: offer it no more
+				pet_end(player, "the device did not appear in 3 s");
 			}
-			return;
+			break;
 		}
-		if (g_pet.approaching)
-			return; // V's workspot waits until she stands under the palm (pet_approach_step)
-		g_pet.pending = false;
 		g_pet.dev = dev;
-		logf("pet: device %s after %llu ms", dev->GetType()->name.ToString(), now - g_pet.spawned_at);
-		Handle<IScriptable> ws;
-		if (g_pet.get_ws)
-			invoke(nullptr, g_pet.get_ws, &ws, { &gi });
-		CBaseFunction *play = ws ? ws->GetType()->GetFunction("PlayInDevice") : nullptr;
-		if (!play)
+		logf("pet: device %s after %llu ms", dev->GetType()->name.ToString(), now - g_pet.made_at);
+		if (!pet_play(player))
 		{
-			logf("pet: no PlayInDevice");
+			g_prompt.able = false;
+			pet_end(player, "PlayInDevice was not made");
+			break;
+		}
+		g_pet.phase = Pet::Phase::Playing;
+		g_pet.clip_t0 = clock_s();
+		g_pet.seen_at = now + 500;
+		cam_trace_start("pet");
+		pet_petting(true);
+		// her half: the touch of V's hand, from which her engine makes the stroke her desktop's pointer makes (her
+		// animation set's petted state answers it) - or, with an engine that reads no touch, the stroke cued
+		pet_hand_begin(g_dir + L"AstraRED4.ini", ppos, prot);
+		break;
+	}
+	case Pet::Phase::Playing:
+		// a few frames on top: the clip starts a frame or two after PlayInDevice
+		if (clock_s() - g_pet.clip_t0 >= astra::pet_clip::kLength + 0.1)
+			pet_end(player, "the clip is over");
+		else if (g_facts.ok[0] && g_facts.value[0] == kInCombat)
+			pet_end(player, "a fight");
+		else if (now >= g_pet.seen_at)
+		{
+			g_pet.seen_at = now + 100;
+			if (!pet_in_workspot(pet_workspots(), player))
+				pet_end(player, "the game took him out");
+		}
+		break;
+	}
+	if (g_pet.drop_at && now >= g_pet.drop_at)
+		pet_drop_device();
+}
+
+// A struct of the game's is read and written by the SDK's layout only when the game's own says the same.
+bool laid_as(CClass *cls, size_t size, std::initializer_list<std::pair<const char *, size_t>> fields)
+{
+	if (!cls || cls->GetSize() != size)
+		return false;
+	for (const auto &[name, at] : fields)
+	{
+		CProperty *p = cls->GetProperty(name);
+		if (!p || p->valueOffset != at)
+			return false;
+	}
+	return true;
+}
+
+using HubData = game::interactions::vis::InteractionChoiceHubData;
+using ChoiceData = game::interactions::vis::InteractionChoiceData;
+using InfoData = game::interactions::vis::VisualizersInfo;
+using DialogData = game::interactions::vis::DialogChoiceHubs;
+using LootData = game::interactions::vis::LootData;
+
+// Our archive, where the launcher lays it. Without it the device would never come, so there is no prompt either.
+bool pet_archive_there()
+{
+	WIN32_FIND_DATAW f{};
+	const HANDLE h = FindFirstFileW((g_dir + L"..\\..\\..\\archive\\pc\\mod\\astra_pet*.archive").c_str(), &f);
+	if (h == INVALID_HANDLE_VALUE)
+		return false;
+	FindClose(h);
+	return true;
+}
+
+IScriptable *codeware_callbacks()
+{
+	static const char *const kCallbacks[] = { "CallbackSystem", nullptr };
+	return game_system(kCallbacks);
+}
+
+// Once, for good ("sticky": Codeware drops the others with the world): telling it the keys costs nothing while the
+// prompt is down, and every change of its list may put its hook into the game's input or take it out.
+void pet_prompt_listen(bool on)
+{
+	IScriptable *keys = codeware_callbacks();
+	CName what("Input/Key"), how("OnKey");
+	if (!on)
+	{
+		if (keys && g_prompt.listener && g_prompt.unhear)
+			invoke(keys, g_prompt.unhear, nullptr, { &what, &g_prompt.listener, &how });
+		g_prompt.listener = Handle<IScriptable>();
+		return;
+	}
+	g_prompt.listener = Handle<IScriptable>(static_cast<IScriptable *>(find_class("AstraPetInput")->CreateInstance(true)));
+	Handle<IScriptable> handler;
+	bool sticky = true;
+	if (!keys || !g_prompt.listener || !invoke(keys, g_prompt.hear, &handler, { &what, &g_prompt.listener, &how, &sticky }) || !handler)
+		g_prompt.able = false;
+	logf("prompt: listening to the keys %d", g_prompt.able);
+}
+
+void pet_prompt_look()
+{
+	g_prompt.looked = true;
+	g_prompt.hub = find_class(HubData::NAME);
+	g_prompt.info = find_class(InfoData::NAME);
+	g_prompt.dialogs = find_class(DialogData::NAME);
+	g_prompt.loot = find_class(LootData::NAME);
+	const bool types =
+		laid_as(g_prompt.hub, sizeof(HubData),
+			{ { "id", offsetof(HubData, id) }, { "active", offsetof(HubData, active) }, { "title", offsetof(HubData, title) },
+				{ "choices", offsetof(HubData, choices) } }) &&
+		laid_as(find_class(ChoiceData::NAME), sizeof(ChoiceData),
+			{ { "inputAction", offsetof(ChoiceData, inputAction) }, { "localizedName", offsetof(ChoiceData, localizedName) } }) &&
+		laid_as(g_prompt.info, sizeof(InfoData),
+			{ { "activeVisId", offsetof(InfoData, activeVisId) }, { "visIds", offsetof(InfoData, visIds) } }) &&
+		laid_as(g_prompt.dialogs, sizeof(DialogData), { { "choiceHubs", offsetof(DialogData, choiceHubs) } }) &&
+		laid_as(g_prompt.loot, sizeof(LootData), { { "isActive", offsetof(LootData, isActive) } });
+	// Codeware's callback system tells our listener of the keys
+	CClass *listener = find_class("AstraPetInput"), *event = find_class("KeyInputEvent");
+	IScriptable *keys = codeware_callbacks();
+	CClass *sys = keys ? keys->GetType() : nullptr;
+	g_prompt.event_key = fn_of(event, "GetKey", {}, "EInputKey");
+	g_prompt.event_action = fn_of(event, "GetAction", {}, "EInputAction");
+	g_prompt.hear = fn_of(sys, "RegisterCallback", { "CName", "handle:IScriptable", "CName", "Bool" }, "handle:CallbackSystemHandler");
+	g_prompt.unhear = fn_of(sys, "UnregisterCallback", { "CName", "handle:IScriptable", "CName" }, nullptr);
+	const bool hears = listener && listener->GetFunction("OnKey") && g_prompt.event_key && g_prompt.event_action && g_prompt.hear && g_prompt.unhear;
+	if (!hears && sys)
+		logf("prompt: Codeware's %s, %s; %s, %s", fn_sig(sys->GetFunction("RegisterCallback")).c_str(), fn_sig(sys->GetFunction("UnregisterCallback")).c_str(),
+			fn_sig(event ? event->GetFunction("GetKey") : nullptr).c_str(), fn_sig(event ? event->GetFunction("GetAction") : nullptr).c_str());
+	const bool codeware = find_class("DynamicEntitySpec") && codeware_des(), archive = pet_archive_there();
+	g_prompt.able = types && hears && codeware && archive;
+	logf("prompt: %s (the game's types %d, the listener %d, Codeware %d, astra_pet.archive %d)",
+		g_prompt.able ? "V can pet her" : "not offered", types, hears, codeware, archive);
+	if (g_prompt.able)
+		pet_prompt_listen(true);
+}
+
+// The UIInteractions blackboard and its definition.
+struct UiBoard
+{
+	Handle<IScriptable> all, board;
+	Handle<IScriptable> *def = nullptr;
+
+	bool open()
+	{
+		static const char *const kBb[] = { "gameBlackboardSystem", nullptr };
+		IScriptable *bbs = game_system(kBb);
+		if (!bbs || !bb_field_id(all, "UIInteractions", "InteractionChoiceHub", &def))
+			return false;
+		return invoke(bbs, bbs->GetType()->GetFunction("Get"), &board, { def }) && board;
+	}
+	void *id(const char *field)
+	{
+		CProperty *p = (*def)->GetType()->GetProperty(field);
+		return p ? p->GetValuePtr<uint8_t>(def->GetPtr()) : nullptr;
+	}
+	// `field`'s value, when it holds a T (nothing was ever written there: an empty Variant)
+	template <class T, class Read>
+	void read(const char *field, CClass *cls, Read use)
+	{
+		void *at = id(field);
+		Variant v;
+		if (at && invoke(board.GetPtr(), board->GetType()->GetFunction("GetVariant"), &v, { at }) && !v.IsEmpty() && v.GetType() == cls)
+			use(*static_cast<const T *>(v.GetDataPtr()));
+	}
+	// `field` set to a T made by the game's own constructor, then filled
+	template <class T, class Fill>
+	bool write(const char *field, CClass *cls, Fill fill)
+	{
+		void *at = id(field);
+		Variant v(cls);
+		if (!at || v.IsEmpty())
+			return false;
+		fill(*static_cast<T *>(v.GetDataPtr()));
+		bool fire = true;
+		return invoke(board.GetPtr(), board->GetType()->GetFunction("SetVariant"), nullptr, { at, &v, &fire });
+	}
+};
+
+// A setting of the game's that is a name: "ru-ru", "IK_F". Empty: not read.
+std::string game_setting(const char *group_path, const char *var_name)
+{
+	ScriptGameInstance gi;
+	Handle<IScriptable> settings, var;
+	CName group(group_path), name(var_name), value;
+	if (!invoke(nullptr, find_class_static("ScriptGameInstance", "GetSettingsSystem"), &settings, { &gi }) || !settings)
+		return {};
+	if (!invoke(settings.GetPtr(), settings->GetType()->GetFunction("GetVar"), &var, { &group, &name }) || !var)
+		return {};
+	if (!call(var.GetPtr(), getter(var->GetType(), "GetValue", "CName"), &value))
+		return {};
+	return value.ToString() ? value.ToString() : "";
+}
+
+// The key the player has given the game's first choice (Choice1 in its inputUserMappings.xml), which is the key its
+// widget draws. On a gamepad it is always X / square.
+int choice_key()
+{
+	const std::string key = game_setting("/key_bindings/SettingsLocomotion", "selectChoice");
+	const CName name(key.c_str());
+	if (const CEnum *keys = CRTTISystem::Get()->GetEnum("EInputKey"); keys && !key.empty())
+		for (uint32_t i = 0; i < keys->hashList.size() && i < keys->valueList.size(); i++)
+			if (keys->hashList[i] == name)
+				return static_cast<int>(keys->valueList[i]);
+	return static_cast<int>(EInputKey::IK_F);
+}
+
+// Is a thing in his right hand - a weapon, a tool? She is petted with an empty one.
+bool hand_full(const Handle<IScriptable> &player)
+{
+	IScriptable *tx = transactions();
+	CBaseFunction *get = tx ? fn_of(tx->GetType(), "GetItemInSlot", { "handle:gameObject", "TweakDBID" }, "handle:gameItemObject") : nullptr;
+	Handle<IScriptable> pl = player, item;
+	TweakDBID slot("AttachmentSlots.WeaponRight");
+	return !get || !invoke(tx, get, &item, { &pl, &slot }) || item;
+}
+
+// Our hub into the game's widget, or out of it. What the game has put there itself is never touched.
+void pet_prompt_put(UiBoard &b, bool on)
+{
+	const std::string lang = on ? game_setting("/language", "OnScreen") : std::string();
+	const char *text = astra::pet_prompt::choice(lang);
+	bool hub_ours = on, info_ours = on;
+	if (!on)
+	{
+		b.read<HubData>("InteractionChoiceHub", g_prompt.hub, [&](const HubData &h) { hub_ours = h.id == kPromptId; });
+		b.read<InfoData>("VisualizersInfo", g_prompt.info, [&](const InfoData &i) { info_ours = i.activeVisId == kPromptId; });
+	}
+	bool ok = true;
+	if (hub_ours)
+		ok = b.write<HubData>("InteractionChoiceHub", g_prompt.hub, [&](HubData &h) {
+			h.id = kPromptId;
+			h.active = on;
+			if (!on)
+				return;
+			h.title = CString("Astra");
+			ChoiceData c{};
+			c.inputAction = CName("Choice1");
+			c.localizedName = CString(text);
+			h.choices.PushBack(c);
+		});
+	if (info_ours)
+		ok = b.write<InfoData>("VisualizersInfo", g_prompt.info, [&](InfoData &i) {
+			i.activeVisId = on ? kPromptId : -1;
+			if (on)
+				i.visIds.PushBack(kPromptId);
+		}) && ok;
+	g_prompt.up = on && ok;
+	if (g_prompt.up)
+		g_prompt.key = choice_key();
+	g_prompt.up_now = g_prompt.up;
+	if (g_prompt.said++ < 40)
+		logf("prompt: %s %d (%s: %s, key %d)", on ? "shown" : "taken away", ok, lang.c_str(), on ? text : "", g_prompt.key.load());
+}
+
+// The root of the game's widget that draws the prompt, found through Codeware (the HUD layer's controllers).
+Handle<IScriptable> pet_prompt_widget()
+{
+	if (Handle<IScriptable> w(g_prompt.widget); w)
+		return w;
+	const ULONGLONG now = GetTickCount64();
+	if (now < g_prompt.widget_at)
+		return {};
+	g_prompt.widget_at = now + 5000;
+	static const char *const kInk[] = { "inkSystem", nullptr };
+	IScriptable *ink = game_system(kInk);
+	CName hud("inkHUDLayer");
+	Handle<IScriptable> layer;
+	DynArray<WeakHandle<IScriptable>> all;
+	if (!ink || !invoke(ink, fn_of(ink->GetType(), "GetLayer", { "CName" }, "handle:inkLayerWrapper"), &layer, { &hud }) || !layer ||
+		!call(layer.GetPtr(), getter(layer->GetType(), "GetGameControllers", "array:whandle:"), &all))
+	{
+		logf("prompt: the game's HUD is not read (Codeware's inkSystem %p; %s; %s): it stands at its own place", ink,
+			fn_sig(ink ? ink->GetType()->GetFunction("GetLayer") : nullptr).c_str(),
+			fn_sig(layer ? layer->GetType()->GetFunction("GetGameControllers") : nullptr).c_str());
+		return {};
+	}
+	for (auto &one : all)
+	{
+		const Handle<IScriptable> c(one);
+		if (!c || c->GetType()->name != CName("interactionWidgetGameController"))
+			continue;
+		WeakHandle<IScriptable> root;
+		if (!call(c.GetPtr(), getter(c->GetType(), "GetRootWidget", "whandle:inkWidget"), &root))
+		{
+			logf("prompt: its widget is not read (%s): it stands at its own place", fn_sig(c->GetType()->GetFunction("GetRootWidget")).c_str());
+			return {};
+		}
+		Handle<IScriptable> w(root);
+		g_prompt.move = nullptr;
+		for (CClass *cls = w ? w->GetType() : nullptr; cls && !g_prompt.move; cls = cls->parent)
+			for (CClassFunction *fn : cls->funcs)
+				if (fn->shortName == CName("SetTranslation") && fn->params.size() == 1 && type_name(fn->params[0]->type) == "Vector2")
+					g_prompt.move = fn;
+		logf("prompt: its widget %s, SetTranslation %p", w ? w->GetType()->name.ToString() : "none", g_prompt.move);
+		if (g_prompt.move)
+			g_prompt.widget = root;
+		return w;
+	}
+	logf("prompt: its widget is not among the HUD's %u: it stands at its own place", all.size());
+	return {};
+}
+
+// Beside her, not under her (common/pet_prompt.hpp, aside); 0 is its own place, where the game's own prompts stand.
+void pet_prompt_move(float to)
+{
+	const Handle<IScriptable> w = pet_prompt_widget();
+	if (!w || !g_prompt.move)
+		return;
+	Vector2 by{ to * 1080.0f, 0.0f }; // the HUD is laid out 2160 units high
+	if (invoke(w.GetPtr(), g_prompt.move, nullptr, { &by }) && to != g_prompt.aside && g_prompt.said++ < 60)
+		logf("prompt: moved %.2f half-heights aside", to);
+	g_prompt.aside = to;
+}
+
+// Her span across the picture of the game's camera.
+astra::pet_prompt::Span pet_prompt_her(const Transform &cam, float fov)
+{
+	const V3 f = rotate(cam.orientation, { 0, 1, 0 }), r = rotate(cam.orientation, { 1, 0, 0 });
+	const V3 to{ g_her.x - cam.position.X, g_her.y - cam.position.Y, g_her.z + 0.95 - cam.position.Z }; // her chest
+	return astra::pet_prompt::span_of_her(static_cast<float>(to.x * r.x + to.y * r.y + to.z * r.z),
+		static_cast<float>(to.x * f.x + to.y * f.y + to.z * f.z), fov);
+}
+
+// Ten times a second while she is near: may the prompt show now, and is it there.
+void pet_prompt_step(const Handle<IScriptable> &player, const Vector4 &ppos, const Transform &cam, float fov, bool world)
+{
+	const V3 look = rotate(cam.orientation, { 0, 1, 0 });
+	const ULONGLONG now = GetTickCount64();
+	if (now < g_prompt.at)
+		return;
+	g_prompt.at = now + 100;
+	if (!g_prompt.up && (!g_set.petting || !player || !g_her.placed ||
+							std::hypot(g_her.x - ppos.X, g_her.y - ppos.Y) > astra::pet_prompt::Prompt::kFar))
+		return;
+	if (!g_prompt.looked && player)
+		pet_prompt_look();
+	if (!g_prompt.able && !g_prompt.up)
+		return;
+	UiBoard b;
+	if (!b.open())
+		return;
+	astra::pet_prompt::Facts f;
+	f.to_her_x = static_cast<float>(g_her.x - ppos.X), f.to_her_y = static_cast<float>(g_her.y - ppos.Y);
+	f.rise = static_cast<float>(g_her.z - ppos.Z);
+	f.look_x = static_cast<float>(look.x), f.look_y = static_cast<float>(look.y);
+	f.petting = g_pet.phase != Pet::Phase::None;
+	const auto &v = g_facts.value;
+	const auto &ok = g_facts.ok;
+	const bool full = player && hand_full(player);
+	f.free = world && g_set.petting && g_prompt.able && player && g_her.placed && ok[0] && ok[1] && ok[2] && v[0] != kInCombat &&
+		v[1] == kLocomotionDefault && v[2] <= kSceneTier1 && !(ok[3] && v[3] == kVisionFocus) && !full;
+	// the same widgets show the game's own: a door's hub, a dialogue's list, the loot's
+	bool ours = false;
+	int hubs = 0, loot = 0, theirs = 0;
+	b.read<HubData>("InteractionChoiceHub", g_prompt.hub, [&](const HubData &h) {
+		ours = h.active && h.id == kPromptId;
+		theirs = h.active && h.id != kPromptId && h.choices.Size() > 0;
+	});
+	b.read<DialogData>("DialogChoiceHubs", g_prompt.dialogs, [&](const DialogData &d) { hubs = static_cast<int>(d.choiceHubs.Size()); });
+	b.read<LootData>("LootData", g_prompt.loot, [&](const LootData &l) { loot = l.isActive; });
+	f.game_choices = theirs || hubs || loot;
+	const bool show = g_prompt.when.step(now, f);
+	// what decides it, when that changes: the one line to read when the prompt does not come
+	static unsigned was = ~0u;
+	const unsigned is = (show ? 1u : 0u) | (f.free ? 2u : 0u) | (theirs ? 4u : 0u) | (hubs ? 8u : 0u) | (loot ? 16u : 0u) |
+		(f.petting ? 32u : 0u) | (full ? 64u : 0u);
+	if (is != was && g_prompt.said < 60)
+	{
+		was = is, ++g_prompt.said;
+		logf("prompt: show %d: her %.2f m, free %d (world %d, combat %d, locomotion %d, high level %d, vision %d, hand full %d), "
+			 "the game's own: hub %d, dialogues %d, loot %d; petting %d",
+			show, std::hypot(f.to_her_x, f.to_her_y), f.free, world, v[0], v[1], v[2], v[3], full, theirs, hubs, loot, f.petting);
+	}
+	if (ours)
+		g_prompt.puts = 0;
+	if (show && (!g_prompt.up || !ours))
+	{
+		if (++g_prompt.puts > 20) // it never stays there: not a widget of this game's shape
+		{
+			logf("prompt: it does not stay in the game's widget: offered no more");
+			g_prompt.able = false;
 			return;
 		}
-		const std::wstring path = g_dir + L"AstraRED4.ini";
-		wchar_t wb[128];
-		char comp[128];
-		GetPrivateProfileStringW(L"debug", L"PetComponent", L"playerWorkspot", wb, 128, path.c_str());
-		WideCharToMultiByte(CP_UTF8, 0, wb, -1, comp, sizeof comp, nullptr, nullptr);
-		// the workspot's camera "flavour" (the game's scripts name freeCamera, lockedCamera, unlockedCamera): freeCamera leaves
-		// the player his own look, no lower than 12.5 degrees down; the clip looks down by the rest. lockedCamera takes his
-		// look to level and leaves the view to the clip, as at the game's doors. PetSlide (s): V slides to the device's place over this long.
-		char flavour[64];
-		GetPrivateProfileStringW(L"debug", L"PetCamera", L"freeCamera", wb, 128, path.c_str());
-		WideCharToMultiByte(CP_UTF8, 0, wb, -1, flavour, sizeof flavour, nullptr, nullptr);
-		float slide = std::clamp(ini_float(L"debug", L"PetSlide", 0.0f, path), 0.0f, 3.0f);
-		CName comp_name(comp), flavour_name(flavour);
-		Handle<IScriptable> pl = player;
-		StackArgs_t args;
-		std::vector<ArgBox> boxes;
-		if (pet_args(play, args, boxes, [&](const std::string &tn, int nth) -> void * {
-				if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
-					return nth == 0 ? &g_pet.dev : nth == 1 ? &pl : nullptr;
-				if (tn == "CName") // workspotStateFlavourName, actorDataCompName (then deviceDataCompName, syncSlotName: none)
-					return nth == 0 ? &flavour_name : nth == 1 ? &comp_name : nullptr;
-				if (tn == "Float" && nth == 0)
-					return &slide;
-				return nullptr;
-			}))
-		{
-			const bool ok = ExecuteFunction(ws.GetPtr(), play, nullptr, args);
-			logf("pet: PlayInDevice(camera %s, component %s, slide %.2f s) ok=%d", flavour, comp, slide, ok);
-			g_pet.playing = ok;
-			if (ok)
-			{
-				g_pet.clip_t0 = clock_s();
-				cam_trace_start("pet");
-				pet_petting(true);
-			}
-			// her half: the touch of V's hand, from which her engine makes the stroke her desktop's pointer makes (her
-			// animation set's petted state answers it) - or, with an engine that reads no touch, the stroke cued
-			if (ok)
-				pet_hand_begin(path, ppos, prot);
-		}
+		pet_prompt_move(astra::pet_prompt::aside(pet_prompt_her(cam, fov), g_prompt.aside));
+		g_prompt.covered_at = now;
+		pet_prompt_put(b, true);
 	}
-	// a stopped device goes 3 s after V left it
-	if (g_pet.stop_at && now >= g_pet.stop_at)
+	else if (!show && g_prompt.up)
 	{
-		g_pet.stop_at = 0;
-		if (g_pet.codeware && g_pet.id.hash)
-			pet_despawn_codeware(g_pet.id);
-		else if (g_pet.dev && g_pet.despawn)
-		{
-			StackArgs_t args;
-			std::vector<ArgBox> boxes;
-			if (pet_args(g_pet.despawn, args, boxes, [&](const std::string &tn, int nth) -> void * {
-					if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
-						return nth == 0 ? &g_pet.dev : nullptr;
-					return nullptr;
-				}))
-				logf("pet: Despawn ok=%d", ExecuteFunction(static_cast<IScriptable *>(nullptr), g_pet.despawn, nullptr, args));
-		}
-		g_pet.dev = Handle<IScriptable>();
+		pet_prompt_put(b, false);
+		pet_prompt_move(0);
+	}
+	else if (show)
+	{
+		// she walked over it: it steps out from under her, once she has stood there a moment
+		const float to = astra::pet_prompt::aside(pet_prompt_her(cam, fov), g_prompt.aside);
+		if (to == g_prompt.aside)
+			g_prompt.covered_at = now;
+		else if (now - g_prompt.covered_at >= 300)
+			pet_prompt_move(to);
 	}
 }
 
-// Each frame of the clip: V's hand aimed at her head, and told to the add-on while it touches her (PetHand above).
+// Codeware told the listener of a key. The game takes a choice when its button comes up, and so does this: down and up
+// while the prompt is there.
+void pet_prompt_key(void *event)
+{
+	if (!g_prompt.up_now || !g_prompt.event_key || !g_prompt.event_action)
+	{
+		g_prompt.down = 0;
+		return;
+	}
+	IScriptable *ev = static_cast<Handle<IScriptable> *>(event)->GetPtr();
+	auto key = EInputKey::IK_None;
+	auto action = EInputAction::IACT_None;
+	if (!invoke(ev, g_prompt.event_key, &key, {}) || !invoke(ev, g_prompt.event_action, &action, {}))
+		return;
+	static std::atomic<bool> came{ false };
+	if (!came.exchange(true))
+		logf("prompt: the keys come"); // once, and never which: they are the player's
+	const int k = static_cast<int>(key);
+	if (k != g_prompt.key && key != EInputKey::IK_Pad_X_SQUARE)
+		return;
+	if (action == EInputAction::IACT_Press)
+		g_prompt.down = k;
+	else if (action == EInputAction::IACT_Release && g_prompt.down == k)
+		g_prompt.down = 0, g_prompt.pressed = true;
+}
+
+// The core goes (the game's end, a dev build's swap): nothing of ours stays in the game's widget or among its listeners.
+void pet_prompt_gone()
+{
+	if (g_prompt.up)
+	{
+		UiBoard b;
+		if (b.open())
+			pet_prompt_put(b, false);
+		pet_prompt_move(0);
+	}
+	if (g_prompt.listener)
+		pet_prompt_listen(false);
+}
+
 void pet_hand(const Handle<IScriptable> &player)
 {
-	if (!g_hand.on || !g_pet.playing)
+	if (!g_hand.on || g_pet.phase != Pet::Phase::Playing)
 		return;
 	const double t = clock_s() - g_pet.clip_t0;
 	if (!astra::pet_clip::touching(t))
@@ -2959,7 +3360,7 @@ void tick()
 		send_facts(player.GetPtr());
 	if (have_player)
 	{
-		pet_lab(player, ppos, prot);
+		pet_step(player, ppos, prot);
 		pet_hand(player);
 	}
 	bool paused = false;
@@ -3145,6 +3546,8 @@ void tick()
 		g_addon.param("photo", photo_shown ? 1.0f : 0.0f);
 	}
 	const bool hidden = !have_cam || !have_player || ((paused || in_menu || world_still || settling) && !photo_shown) || (mounted && !seated);
+	pet_prompt_step(have_player ? player : Handle<IScriptable>(), ppos, cam, fov * g_set.fov_scale,
+		!hidden && !photo && !popup && !mounted);
 	// the photo mode holds the world still: her own time there (she poses)
 	say_world_rate(!hidden && !photo, sim_ticks);
 	// Astra Link: she does not speak on her own over a menu, a load, the photo mode or a cinematic scene, and her AI
@@ -3388,7 +3791,7 @@ void tick()
 	// the pet: she walks under the palm (pet_approach_step), then stands still until V has left her
 	if (!pet_approach_step(dt))
 	{
-		if (g_her.placed && (g_pet.pending || g_pet.playing))
+		if (g_her.placed && g_pet.phase != Pet::Phase::None)
 			g_her.vx = g_her.vy = g_her.speed = 0;
 		else if (!g_her.placed || (g_set.follow && !photo))
 			astra::follow::step(g_her, p, g_motion, dt, g_ground);
@@ -3471,8 +3874,14 @@ ASTRA_CORE_API void astra_core_tick()
 	tick();
 }
 
+ASTRA_CORE_API void astra_core_key(void *event)
+{
+	pet_prompt_key(event);
+}
+
 ASTRA_CORE_API void astra_core_exit()
 {
+	pet_prompt_gone();
 	if (g_present_on && g_addon.on_present)
 	{
 		g_addon.on_present(nullptr, nullptr);

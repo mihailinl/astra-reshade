@@ -23,7 +23,7 @@ body (vrm_dome.py --grid --span 9; drop_strands takes out the strand standing up
 hand). The hand: the rig's rest hand relaxed (relax_hand: the finger fan closed, the thumb beside the index), laid on
 the tangent of her hair under the palm, and fitted per frame: its height (knuckles KNUCKLE_GAP over her hair), each
 finger's curl (tips TIP_GAP over it; a sinking tip lifts at the knuckle only), the thumb's lift. The core puts her feet
-under K (PetHerRight/PetHerAhead), and with the loop's hand on the game's world-space hand IK it aims at her real head:
+under K (the core's kPetRight/kPetAhead), and with the loop's hand on the game's world-space hand IK it aims at her real head:
 point = her head bone - K (PetIKCx/Cy/Cz = K), so the palm lands on her as it lands on the map here."""
 import math
 import sys

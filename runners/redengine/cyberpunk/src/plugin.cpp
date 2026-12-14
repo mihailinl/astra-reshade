@@ -48,6 +48,7 @@ struct Hot
 	void (*init)(const wchar_t *, int, int, int) = nullptr;
 	void (*tick)() = nullptr;
 	void (*exit)() = nullptr;
+	void (*key)(void *) = nullptr;
 	FILETIME stamp{};
 	ULONGLONG next_check = 0;
 	int generation = 0;
@@ -60,7 +61,7 @@ struct Hot
 				exit();
 			FreeLibrary(mod);
 		}
-		mod = nullptr, init = nullptr, tick = nullptr, exit = nullptr;
+		mod = nullptr, init = nullptr, tick = nullptr, exit = nullptr, key = nullptr;
 	}
 
 	void poll()
@@ -86,6 +87,7 @@ struct Hot
 		init = reinterpret_cast<decltype(init)>(GetProcAddress(mod, "astra_core_init"));
 		tick = reinterpret_cast<decltype(tick)>(GetProcAddress(mod, "astra_core_tick"));
 		exit = reinterpret_cast<decltype(exit)>(GetProcAddress(mod, "astra_core_exit"));
+		key = reinterpret_cast<decltype(key)>(GetProcAddress(mod, "astra_core_key"));
 		if (!init || !tick || !exit)
 		{
 			FreeLibrary(mod);
@@ -107,6 +109,11 @@ void core_exit()
 {
 	g_hot.unload();
 }
+void core_key(void *event)
+{
+	if (g_hot.key)
+		g_hot.key(event);
+}
 #else
 void core_tick()
 {
@@ -122,7 +129,64 @@ void core_exit()
 {
 	astra_core_exit();
 }
+void core_key(void *event)
+{
+	astra_core_key(event);
+}
 #endif
+
+// ---- the player's key for the prompt over her («[F] Погладить») ----
+// Codeware's callback system ("Input/Key") tells an object of every key by calling a function of its class, so the
+// listener is an object of a class the game knows: this one, with nothing but that function. The game's own way -
+// RegisterInputListener and OnAction - is closed to a native class: the game runs the function's script bytecode and
+// never a native body (2.5: read in its code, and no call came in the game on 2026-12-15). The class is registered once,
+// with the game's own types as it starts - a type cannot be taken back, so never by the core, which a dev build swaps
+// live. The core makes the listener and registers it; what a key means is the core's.
+struct AstraPetInput : RED4ext::IScriptable
+{
+	RED4ext::CClass *GetNativeType() override;
+};
+RED4ext::TTypedClass<AstraPetInput> g_input_cls("AstraPetInput");
+RED4ext::CClass *AstraPetInput::GetNativeType()
+{
+	return &g_input_cls;
+}
+
+void guarded_key(void *event)
+{
+	__try
+	{
+		core_key(event);
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER)
+	{
+		OutputDebugStringW(L"AstraRED4: a fault in the core's key\n");
+	}
+}
+
+void on_key(RED4ext::IScriptable *, RED4ext::CStackFrame *frame, void *, int64_t)
+{
+	RED4ext::Handle<RED4ext::IScriptable> event;
+	RED4ext::GetParameter(frame, &event);
+	frame->code++; // the parameters' end
+	if (event)
+		guarded_key(&event);
+}
+
+void register_types()
+{
+	RED4ext::CNamePool::Add("AstraPetInput");
+	g_input_cls.flags = { .isNative = true };
+	RED4ext::CRTTISystem::Get()->RegisterType(&g_input_cls);
+}
+
+void register_function()
+{
+	g_input_cls.parent = RED4ext::CRTTISystem::Get()->GetClass("IScriptable");
+	auto *fn = RED4ext::CClassFunction::Create(&g_input_cls, "OnKey", "OnKey", &on_key, { .isNative = true });
+	if (fn && fn->AddParam("handle:IScriptable", "event")) // else the core finds none and offers no prompt
+		g_input_cls.RegisterFunction(fn);
+}
 
 bool on_enter(RED4ext::CGameApplication *)
 {
@@ -167,6 +231,8 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle aHandle, RED4e
 			break; // nothing registered: the core never runs in this start
 		static RED4ext::v1::GameState state{ &on_enter, &on_update, &on_exit };
 		aSdk->gameStates->Add(aHandle, RED4ext::EGameStateType::Running, &state);
+		RED4ext::CRTTISystem::Get()->AddRegisterCallback(&register_types);
+		RED4ext::CRTTISystem::Get()->AddPostRegisterCallback(&register_function);
 		break;
 	}
 	case RED4ext::v1::EMainReason::Unload:

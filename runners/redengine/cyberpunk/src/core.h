@@ -12,3 +12,5 @@
 ASTRA_CORE_API void astra_core_init(const wchar_t *dir, int runtime_major, int runtime_minor, int runtime_patch);
 ASTRA_CORE_API void astra_core_tick();
 ASTRA_CORE_API void astra_core_exit();
+// A key Codeware told the plugin's listener of (a Handle of its KeyInputEvent, valid for this call only).
+ASTRA_CORE_API void astra_core_key(void *event);
