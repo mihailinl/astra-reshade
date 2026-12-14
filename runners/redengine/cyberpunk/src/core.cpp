@@ -36,6 +36,7 @@
 #include "../../common/link_facts.hpp"
 #include "../../common/link_tools.hpp"
 #include "../../common/pet_approach.hpp"
+#include "../../common/pet_clip.hpp"
 #include "../../common/sun.hpp"
 #include "../../common/world_rate.hpp"
 
@@ -1854,7 +1855,7 @@ const char *g_cam_trace_what = "";
 
 void cam_trace_start(const char *what)
 {
-	const float secs = std::clamp(ini_float(L"debug", L"PetCamTrace", 0.0f, g_dir + L"AstraRED4.ini"), 0.0f, 5.0f);
+	const float secs = std::clamp(ini_float(L"debug", L"PetCamTrace", 0.0f, g_dir + L"AstraRED4.ini"), 0.0f, 10.0f);
 	if (secs <= 0)
 		return;
 	g_cam_trace_t0 = GetTickCount64();
@@ -1931,20 +1932,18 @@ double tick_clock(uint64_t sim_ticks, bool &sim)
 
 // ---- stage D lab: a workspot on V (the [debug] Pet* keys of AstraRED4.ini; nothing happens without them) ----
 // PetLab = <n>: a NEW non-zero n spawns PetEnt (an entity template holding a workWorkspotResourceComponent) at V's feet,
-// facing his way, and plays its PetComponent workspot on V under the PetCamera flavour (freeCamera: the player may look
-// around); PetAnim, if set, then jumps to that animation of the workspot. PetLab = 0 takes V out and despawns the device.
-// Every signature it calls is logged; a parameter of a type it cannot fill stops it with a log line (no guessing at a
-// native's ABI).
+// facing his way, and plays its PetComponent workspot on V under the PetCamera flavour. The workspot is one clip
+// (common/pet_clip.hpp) and lets V go at its end; PetLab = 0 before that takes him out. Every signature it calls is
+// logged; a parameter of a type it cannot fill stops it with a log line (no guessing at a native's ABI).
 struct PetLab
 {
 	int said = 0;
 	ent::EntityID id{};
 	Handle<IScriptable> dev;
 	bool pending = false, playing = false, looked = false, codeware = false;
-	ULONGLONG spawned_at = 0, read_at = 0, stop_at = 0, exit_at = 0;
-	// PetSeconds: V leaves by himself this long after he began (0: when PetLab goes 0). `ended`: the PetLab value that
-	// ran out does not start again until PetLab changes.
-	ULONGLONG end_at = 0;
+	ULONGLONG spawned_at = 0, read_at = 0, stop_at = 0;
+	double clip_t0 = 0; // when V began the clip (clock_s)
+	// The clip is over: V leaves. `ended`: the PetLab value that ran out does not start again until PetLab changes.
 	int asked = 0;
 	bool ended = false;
 	// PetApproach (default 1): she walks to the spot under the palm (common/pet_approach.hpp) and V's workspot waits for
@@ -1954,6 +1953,19 @@ struct PetLab
 	ULONGLONG approach_until = 0;
 	CBaseFunction *spawn = nullptr, *despawn = nullptr, *find = nullptr, *get_ws = nullptr;
 } g_pet;
+
+// Seconds on the fine clock (GetTickCount64 steps by 15 ms, more than a frame).
+double clock_s()
+{
+	static const double per = [] {
+		LARGE_INTEGER f;
+		QueryPerformanceFrequency(&f);
+		return 1.0 / double(f.QuadPart);
+	}();
+	LARGE_INTEGER c;
+	QueryPerformanceCounter(&c);
+	return double(c.QuadPart) * per;
+}
 
 std::string fn_sig(CBaseFunction *fn)
 {
@@ -2108,46 +2120,39 @@ void pet_despawn_codeware(ent::EntityID id)
 	logf("pet: Codeware DeleteEntity ran=%d ok=%d", ran, ok);
 }
 
-// SendJumpToAnimEnt(V, anim, instant): the workspot plays <anim> of its animsets next (PetAnim after PlayInDevice; the
-// exit clip for PetExitMode 2)
-void pet_jump(const Handle<IScriptable> &ws, const Handle<IScriptable> &player, const char *anim, bool instant)
+// WorkspotGameSystem.IsActorInWorkspot(V)
+bool pet_in_workspot(const Handle<IScriptable> &ws, const Handle<IScriptable> &player)
 {
-	CBaseFunction *jump = ws ? ws->GetType()->GetFunction("SendJumpToAnimEnt") : nullptr;
-	if (!jump || !player || !anim[0])
-		return;
-	CName anim_name(anim);
+	CBaseFunction *is = ws ? ws->GetType()->GetFunction("IsActorInWorkspot") : nullptr;
+	if (!is || !player || !is->returnType || type_name(is->returnType->type) != "Bool")
+		return false;
 	Handle<IScriptable> pl = player;
 	StackArgs_t args;
 	std::vector<ArgBox> boxes;
-	if (pet_args(jump, args, boxes, [&](const std::string &tn, int nth) -> void * {
-			if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
-				return nth == 0 ? &pl : nullptr;
-			if (tn == "CName" && nth == 0)
-				return &anim_name;
-			if (tn == "Bool" && nth == 0)
-				return &instant;
-			return nullptr;
-		}))
-		logf("pet: SendJumpToAnimEnt(%s, instant %d) ok=%d", anim, instant, ExecuteFunction(ws.GetPtr(), jump, nullptr, args));
+	bool in = false;
+	return pet_args(is, args, boxes, [&](const std::string &tn, int nth) -> void * {
+		return (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0) && nth == 0 ? &pl : nullptr;
+	}) && ExecuteFunction(ws.GetPtr(), is, &in, args) && in;
 }
 
-// StopInDevice(V): out of the workspot now, the clip cut where it is
-void pet_stop(const Handle<IScriptable> &ws, const Handle<IScriptable> &player, bool instant)
+// SendFastExitSignal(V): out of the workspot now (a short blend), the slow exit when the fast one fails
+void pet_fast_exit(const Handle<IScriptable> &ws, const Handle<IScriptable> &player)
 {
-	CBaseFunction *stop = ws ? ws->GetType()->GetFunction("StopInDevice") : nullptr;
-	if (!stop || !player)
+	CBaseFunction *fast = ws ? ws->GetType()->GetFunction("SendFastExitSignal") : nullptr;
+	if (!fast || !player)
 		return;
 	Handle<IScriptable> pl = player;
 	StackArgs_t args;
 	std::vector<ArgBox> boxes;
-	if (pet_args(stop, args, boxes, [&](const std::string &tn, int nth) -> void * {
+	bool no = false, yes = true;
+	if (pet_args(fast, args, boxes, [&](const std::string &tn, int nth) -> void * {
 			if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
 				return nth == 0 ? &pl : nullptr;
 			if (tn == "Bool")
-				return &instant;
+				return nth == 1 ? &yes : &no; // playSlowExitIfFailed
 			return nullptr;
 		}))
-		logf("pet: StopInDevice %d", ExecuteFunction(ws.GetPtr(), stop, nullptr, args));
+		logf("pet: SendFastExitSignal %d", ExecuteFunction(ws.GetPtr(), fast, nullptr, args));
 }
 
 // V's hand on her head, as the add-on's touch (provider API 9): every frame he is in the pet workspot and until the exit
@@ -2165,26 +2170,24 @@ struct PetHand
 	CClass *slot_class = nullptr;
 	Handle<IScriptable> comp;
 	float r = 0.12f;
-	ULONGLONG until = 0, log_at = 0; // until 0: for as long as V is in the workspot
+	ULONGLONG log_at = 0;
+	bool touch_over = false; // his palm has left her (pet_clip::touching), the clip still takes his arm back
 	unsigned logged = 0, failed = 0;
-	// PetIK: V's hand held on her crown by the game's own hand IK, swept across her head. The graph takes playerIK's
-	// point only while the clip keys rightHandWorldSpace = 1, and adds the clip's IK joint (C) to it: tools/pet/README.md.
-	// The wrist's target is above her head bone (provider API 10), so it is on her crown whatever her body and size.
+	// PetIK: V's hand aimed at her real head by the game's own hand IK: the graph holds his wrist at the clip's wrist +
+	// playerIK's point (the clip keys rightHandWorldSpace = 1 all through). The point is V's own place until the hand goes
+	// out, then her head bone - the clip's head bone (C), eased over by pet_clip::aim, and back as the hand leaves her.
 	int ik = 0; // 0 off, 1 playerIK + WorkspotIK (seen live: the wrist within 0.03 m), 2 playerIK only, 3 WorkspotIK only
 	bool ik_looked = false, ik_said = false, ik_gone = false;
 	CBaseFunction *apply = nullptr;
 	CClass *ik_cls = nullptr, *wik_cls = nullptr;
-	float up = 1.34f, back = 0.04f, side = 0.06f, hz = 0.6f;
+	double root[3] = {}; // V's place when he began
 	float fx = 0, fy = 1, rx = 1, ry = 0; // V's forward and right when he began
-	float cx = 0.10f, cy = 0.50f, cz = 1.15f; // the clip's IK joint in V's model space (right, forward, up)
-	double vz = 0; // V's feet when he began
-	// her head (provider API 10), smoothed: the wrist is held `head_up` above it; `head_on` false: from her feet as before
-	float head_up = 0.0f, head_tau = 0.5f;
-	bool head_on = true, head_known = false, head_said = false;
+	float cx = 0.10f, cy = 0.50f, cz = 1.15f; // the clip's head bone in V's model space (right, forward, up)
+	// her head (provider API 10), smoothed; the hand lies `head_up` higher (PetIKHeadUp) than in the clip
+	float head_up = -0.06f, head_tau = 0.5f;
+	bool head_known = false, head_said = false;
 	double head[3] = {};
 	ULONGLONG head_at = 0;
-	ULONGLONG ik_t0 = 0;
-	double target[3] = {};
 	// PetTouchLead: the touch sent `lead` seconds ahead along the hand's (low-passed) velocity
 	float lead = 0;
 	double last[3] = {}, vel[3] = {};
@@ -2324,10 +2327,6 @@ void pet_ik_apply(const Handle<IScriptable> &player, bool on, const double world
 void pet_hand_begin(const std::wstring &path, const Vector4 &ppos, const Quaternion &prot)
 {
 	g_hand.ik = static_cast<int>(ini_float(L"debug", L"PetIK", 1, path));
-	g_hand.up = ini_float(L"debug", L"PetIKUp", 1.34f, path);
-	g_hand.back = ini_float(L"debug", L"PetIKBack", 0.0f, path);
-	g_hand.side = std::clamp(ini_float(L"debug", L"PetIKSide", 0.0f, path), 0.0f, 0.15f);
-	g_hand.hz = std::clamp(ini_float(L"debug", L"PetIKHz", 0.6f, path), 0.0f, 3.0f);
 	{
 		const float x = prot.i, y = prot.j, z = prot.k, w = prot.r;
 		g_hand.fx = 2 * (x * y - w * z), g_hand.fy = 1 - 2 * (x * x + z * z);
@@ -2336,22 +2335,16 @@ void pet_hand_begin(const std::wstring &path, const Vector4 &ppos, const Quatern
 	g_hand.cx = ini_float(L"debug", L"PetIKCx", 0.10f, path);
 	g_hand.cy = ini_float(L"debug", L"PetIKCy", 0.50f, path);
 	g_hand.cz = ini_float(L"debug", L"PetIKCz", 1.15f, path);
-	g_hand.vz = ppos.Z;
-	g_hand.head_on = ini_float(L"debug", L"PetIKHead", 1, path) > 0;
+	g_hand.root[0] = ppos.X, g_hand.root[1] = ppos.Y, g_hand.root[2] = ppos.Z;
 	g_hand.head_up = std::clamp(ini_float(L"debug", L"PetIKHeadUp", -0.06f, path), -0.2f, 0.6f);
 	g_hand.head_tau = std::clamp(ini_float(L"debug", L"PetIKHeadTau", 0.5f, path), 0.0f, 2.0f);
 	g_hand.head_known = false;
 	g_hand.head_said = false;
-	g_hand.ik_t0 = GetTickCount64();
 	g_hand.ik_said = false;
 	g_hand.ik_gone = false;
 	if (g_hand.ik)
-		logf("pet: ik %d: %s; back %.2f side %.2f at %.2f Hz, clip joint %.3f %.3f %.3f", g_hand.ik,
-			g_hand.head_on ? "the wrist above her head bone (PetIKHeadUp), from her feet if none" : "from her feet (PetIKHead=0)",
-			g_hand.back, g_hand.side, g_hand.hz, g_hand.cx, g_hand.cy, g_hand.cz);
-	if (g_hand.ik)
-		logf("pet: ik: head up %.2f, smoothed over %.2f s; without a head up %.2f from V's feet", g_hand.head_up, g_hand.head_tau,
-			g_hand.up);
+		logf("pet: ik %d: the clip's hand aimed at her head bone %+.2f m (smoothed over %.2f s); the clip's head bone %.3f %.3f %.3f",
+			g_hand.ik, g_hand.head_up, g_hand.head_tau, g_hand.cx, g_hand.cy, g_hand.cz);
 	g_hand.on = ini_float(L"debug", L"PetTouch", 1, path) > 0;
 	g_hand.r = std::clamp(ini_float(L"debug", L"PetTouchR", 0.12f, path), 0.0f, 0.5f);
 	g_hand.lead = std::clamp(ini_float(L"debug", L"PetTouchLead", 0.06f, path), 0.0f, 0.25f);
@@ -2361,7 +2354,7 @@ void pet_hand_begin(const std::wstring &path, const Vector4 &ppos, const Quatern
 	if (g_hand.lead > 0)
 		logf("pet: the touch %.3f s ahead of the hand (PetTouchLead)", g_hand.lead);
 	g_hand.cue_ok = ini_float(L"debug", L"PetCue", 1, path) > 0;
-	g_hand.until = 0;
+	g_hand.touch_over = false;
 	g_hand.logged = g_hand.failed = 0;
 	g_hand.comp = Handle<IScriptable>();
 	pet_cue_end();
@@ -2375,11 +2368,32 @@ void pet_hand_begin(const std::wstring &path, const Vector4 &ppos, const Quatern
 		logf("pet: her engine reads the touch: its own stroke");
 }
 
-// V leaves the workspot: the touch goes on while the exit clip lifts his hand off her (`exit_at`: PetExitMode 2's end).
-void pet_hand_leave(const std::wstring &path, ULONGLONG now, ULONGLONG exit_at)
+// His palm is off her: her engine's stroke ends, and she may move again.
+void pet_touch_over(const char *why)
 {
-	if (g_hand.on && g_hand.until == 0)
-		g_hand.until = exit_at ? exit_at : now + static_cast<ULONGLONG>(ini_float(L"debug", L"PetTouchTailMs", 1000, path));
+	if (g_hand.touch_over)
+		return;
+	g_hand.touch_over = true;
+	if (g_hand.said && g_addon.touch)
+		g_addon.touch(nullptr, 0.0f);
+	g_hand.said = false;
+	pet_cue_end();
+	pet_petting(false);
+	logf("pet: touch over (%s)", why);
+}
+
+// V is out of the clip: his arm is his own again.
+void pet_hand_end(const Handle<IScriptable> &player, const char *why)
+{
+	if (g_hand.on && g_hand.ik && !g_hand.ik_gone)
+	{
+		g_hand.ik_gone = true;
+		pet_ik_apply(player, false, g_hand.root);
+		logf("pet: ik: let go (%s)", why);
+	}
+	pet_touch_over(why);
+	g_hand.on = false;
+	g_hand.comp = Handle<IScriptable>();
 }
 
 // One frame of her walk to the spot under the palm (PetApproach), in place of her follow step; true while she walks.
@@ -2412,8 +2426,10 @@ bool pet_approach_step(double dt)
 void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quaternion &prot)
 {
 	const ULONGLONG now = GetTickCount64();
-	if (g_pet.end_at && now >= g_pet.end_at)
-		g_pet.read_at = now; // a timed pet ends on time, not at the next read
+	// the clip is over (a few frames on top: it starts a frame or two after PlayInDevice)
+	const bool over = g_pet.playing && clock_s() - g_pet.clip_t0 >= astra::pet_clip::kLength + 0.1;
+	if (over)
+		g_pet.read_at = now; // on time, not at the next read
 	if (now >= g_pet.read_at)
 	{
 		g_pet.read_at = now + 300;
@@ -2424,11 +2440,10 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 			g_pet.asked = asked;
 			g_pet.ended = false;
 		}
-		if (g_pet.end_at && now >= g_pet.end_at)
+		if (over)
 		{
-			g_pet.end_at = 0;
 			g_pet.ended = true;
-			logf("pet: PetSeconds over: V leaves");
+			logf("pet: the clip is over: V leaves");
 		}
 		const int want = g_pet.ended ? 0 : asked;
 		if (want != g_pet.said)
@@ -2452,60 +2467,28 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 			if (g_pet.get_ws)
 				invoke(nullptr, g_pet.get_ws, &ws, { &gi });
 			if (ws && was == 0)
-				for (const char *n : { "PlayInDevice", "SendJumpToAnimEnt", "StopInDevice", "SendFastExitSignal", "IsActorInWorkspot" })
+				for (const char *n : { "PlayInDevice", "SendFastExitSignal", "IsActorInWorkspot" })
 					logf("pet: workspot %s", fn_sig(ws->GetType()->GetFunction(n)).c_str());
 			if (want == 0)
 			{
-				// out of the workspot, the device despawned a moment later. PetExitMode 1: the workspot's own exit
-				// (SendFastExitSignal, the slow exit when the fast one fails; seen live: a 0.2-0.5 s blend, the exit clip not
-				// played); 2: the exit CLIP (PetExitAnim), then out when it has played (PetExitMs); 0: StopInDevice, a cut.
-				const int mode = static_cast<int>(ini_float(L"debug", L"PetExitMode", 1, path));
-				const bool natural = mode == 1;
-				g_pet.exit_at = 0;
-				CBaseFunction *fast = ws ? ws->GetType()->GetFunction("SendFastExitSignal") : nullptr;
-				if (natural && fast && player)
-				{
-					StackArgs_t args;
-					std::vector<ArgBox> boxes;
-					Handle<IScriptable> pl = player;
-					bool no = false, yes = true;
-					if (pet_args(fast, args, boxes, [&](const std::string &tn, int nth) -> void * {
-							if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
-								return nth == 0 ? &pl : nullptr;
-							if (tn == "Bool")
-								return nth == 1 ? &yes : &no; // playSlowExitIfFailed
-							return nullptr;
-						}))
-						logf("pet: SendFastExitSignal (slow exit if it fails) %d", ExecuteFunction(ws.GetPtr(), fast, nullptr, args));
-				}
-				if (mode == 2)
-				{
-					wchar_t eb[128];
-					char exit_anim[128];
-					GetPrivateProfileStringW(L"debug", L"PetExitAnim", L"stand__astra_pet__01__to__stand__2h_on_sides__01__turn0__01", eb, 128,
-						path.c_str());
-					WideCharToMultiByte(CP_UTF8, 0, eb, -1, exit_anim, sizeof exit_anim, nullptr, nullptr);
-					pet_jump(ws, player, exit_anim, false);
-					g_pet.exit_at = now + static_cast<ULONGLONG>(ini_float(L"debug", L"PetExitMs", 1000, path));
-				}
-				else if (!natural)
-					pet_stop(ws, player, ini_float(L"debug", L"PetInstantExit", 0, path) > 0);
+				// V out of the workspot, the device despawned a moment later. The clip's end lets him go by itself; before
+				// it, or with the game still holding him, the workspot's fast exit.
 				if (g_pet.playing)
-					cam_trace_start("out");
-				if (g_pet.playing)
-					pet_hand_leave(path, now, g_pet.exit_at);
-				if (!g_hand.on)
-					pet_petting(false); // no touch tail to wait for
-				g_pet.end_at = 0;
-				pet_cue_end();
+				{
+					const bool in = pet_in_workspot(ws, player);
+					logf("pet: V is %s the workspot %.2f s into the clip", in ? "still in" : "out of", clock_s() - g_pet.clip_t0);
+					if (in)
+						pet_fast_exit(ws, player);
+					pet_hand_end(player, "V left the clip");
+				}
 				g_pet.playing = g_pet.pending = false;
-				g_pet.stop_at = (g_pet.exit_at ? g_pet.exit_at : now) + (natural ? 6000 : 3000);
+				g_pet.stop_at = now + 3000;
 			}
 			else if (player)
 			{
 				wchar_t wb[512];
 				char ent_path[512];
-				GetPrivateProfileStringW(L"debug", L"PetEnt", L"astra\\pet\\astra_pet_w.ent", wb, 512, path.c_str());
+				GetPrivateProfileStringW(L"debug", L"PetEnt", L"astra\\pet\\astra_pet.ent", wb, 512, path.c_str());
 				WideCharToMultiByte(CP_UTF8, 0, wb, -1, ent_path, sizeof ent_path, nullptr, nullptr);
 				const float ahead = ini_float(L"debug", L"PetAhead", 0, path);
 				// V's forward is local +Y
@@ -2611,15 +2594,14 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 		}
 		const std::wstring path = g_dir + L"AstraRED4.ini";
 		wchar_t wb[128];
-		char comp[128], anim[128];
+		char comp[128];
 		GetPrivateProfileStringW(L"debug", L"PetComponent", L"playerWorkspot", wb, 128, path.c_str());
 		WideCharToMultiByte(CP_UTF8, 0, wb, -1, comp, sizeof comp, nullptr, nullptr);
-		GetPrivateProfileStringW(L"debug", L"PetAnim", L"", wb, 128, path.c_str());
-		WideCharToMultiByte(CP_UTF8, 0, wb, -1, anim, sizeof anim, nullptr, nullptr);
-		// the workspot's camera "flavour" (the game's scripts name freeCamera, lockedCamera, unlockedCamera): freeCamera
-		// leaves the look to the player. PetSlide (s): V slides to the device's place over this long.
+		// the workspot's camera "flavour" (the game's scripts name freeCamera, lockedCamera, unlockedCamera): lockedCamera
+		// eases the player's own look to level and leaves the view to the clip, as at the game's doors; freeCamera holds
+		// his pitch to 12 degrees down. PetSlide (s): V slides to the device's place over this long.
 		char flavour[64];
-		GetPrivateProfileStringW(L"debug", L"PetCamera", L"freeCamera", wb, 128, path.c_str());
+		GetPrivateProfileStringW(L"debug", L"PetCamera", L"lockedCamera", wb, 128, path.c_str());
 		WideCharToMultiByte(CP_UTF8, 0, wb, -1, flavour, sizeof flavour, nullptr, nullptr);
 		float slide = std::clamp(ini_float(L"debug", L"PetSlide", 0.0f, path), 0.0f, 3.0f);
 		CName comp_name(comp), flavour_name(flavour);
@@ -2641,30 +2623,15 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 			g_pet.playing = ok;
 			if (ok)
 			{
-				cam_trace_start("in");
+				g_pet.clip_t0 = clock_s();
+				cam_trace_start("pet");
 				pet_petting(true);
-				const float secs = std::clamp(ini_float(L"debug", L"PetSeconds", 3.6f, path), 0.0f, 60.0f);
-				g_pet.end_at = secs > 0 ? now + static_cast<ULONGLONG>(secs * 1000) : 0;
-				if (secs > 0)
-					logf("pet: V leaves by himself in %.1f s (PetSeconds)", secs);
 			}
 			// her half: the touch of V's hand, from which her engine makes the stroke her desktop's pointer makes (her
 			// animation set's petted state answers it) - or, with an engine that reads no touch, the stroke cued
 			if (ok)
 				pet_hand_begin(path, ppos, prot);
 		}
-		if (g_pet.playing && anim[0])
-			pet_jump(ws, pl, anim, true);
-	}
-	// PetExitMode 2: the exit clip has played, V leaves the workspot
-	if (g_pet.exit_at && now >= g_pet.exit_at)
-	{
-		g_pet.exit_at = 0;
-		Handle<IScriptable> ws;
-		ScriptGameInstance gi;
-		if (g_pet.get_ws)
-			invoke(nullptr, g_pet.get_ws, &ws, { &gi });
-		pet_stop(ws, player, false);
 	}
 	// a stopped device goes 3 s after V left it
 	if (g_pet.stop_at && now >= g_pet.stop_at)
@@ -2687,33 +2654,27 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 	}
 }
 
-// Each frame: V's hand to the add-on while it pets her (PetHand above), its end once.
+// Each frame of the clip: V's hand aimed at her head, and told to the add-on while it touches her (PetHand above).
 void pet_hand(const Handle<IScriptable> &player)
 {
-	if (!g_hand.on)
+	if (!g_hand.on || !g_pet.playing)
 		return;
+	const double t = clock_s() - g_pet.clip_t0;
+	if (!astra::pet_clip::touching(t))
+		pet_touch_over("his palm is off her");
 	const ULONGLONG now = GetTickCount64();
-	// over: his hand is off her (`failed` false), or it cannot be read - then the stroke is cued while V still pets her
-	auto stop = [&player](const char *why, bool failed) {
+	// his hand cannot be read: the stroke is cued instead, the clip goes on at its own place; its end ends the stroke
+	auto stop = [&player](const char *why) {
+		logf("pet: no hand to aim or to tell (%s)", why);
 		if (g_hand.ik && !g_hand.ik_gone)
-		{
-			g_hand.ik_gone = true;
-			pet_ik_apply(player, false, g_hand.target);
-			logf("pet: ik: let go (%s)", why);
-		}
-		g_hand.on = false;
-		g_hand.comp = Handle<IScriptable>();
+			pet_ik_apply(player, false, g_hand.root);
+		g_hand.ik_gone = true;
 		if (g_hand.said && g_addon.touch)
 			g_addon.touch(nullptr, 0.0f);
-		g_hand.said = false;
-		logf("pet: touch over (%s)", why);
-		if (!failed)
-			pet_petting(false);
-		if (failed && g_pet.playing)
-			pet_cue_start("no hand to send");
+		g_hand.said = g_hand.on = false;
+		g_hand.comp = Handle<IScriptable>();
+		pet_cue_start(why);
 	};
-	if (g_hand.until && now >= g_hand.until)
-		return stop("his hand is off her", false);
 	if (!g_addon.touch)
 	{
 		if (!g_hand.warned)
@@ -2738,14 +2699,14 @@ void pet_hand(const Handle<IScriptable> &player)
 			g_hand.slot = nullptr;
 	}
 	if (!g_hand.find || !g_hand.slot)
-		return stop("no hand natives", true);
+		return stop("no hand natives");
 	if (!g_hand.comp)
 	{
 		CName name("ItemAttachmentSlots");
 		Handle<IScriptable> c;
 		invoke(player.GetPtr(), g_hand.find, &c, { &name });
 		if (!c || !c->GetType()->IsA(g_hand.slot_class))
-			return stop(c ? "ItemAttachmentSlots is not a slot component" : "V has no ItemAttachmentSlots", true);
+			return stop(c ? "ItemAttachmentSlots is not a slot component" : "V has no ItemAttachmentSlots");
 		logf("pet: hand: V's ItemAttachmentSlots is a %s", c->GetType()->GetName().ToString());
 		g_hand.comp = c;
 	}
@@ -2762,7 +2723,7 @@ void pet_hand(const Handle<IScriptable> &player)
 		return nullptr;
 	});
 	if (!made)
-		return stop("GetSlotTransform takes what is not given", true);
+		return stop("GetSlotTransform takes what is not given");
 	if (!ExecuteFunction(g_hand.comp.GetPtr(), g_hand.slot, &ok, args) || !ok)
 	{
 		if (g_hand.failed++ < 5)
@@ -2770,49 +2731,37 @@ void pet_hand(const Handle<IScriptable> &player)
 		return;
 	}
 	const double x = wt.Position.x.Bits / 131072.0, y = wt.Position.y.Bits / 131072.0, z = wt.Position.z.Bits / 131072.0;
-	double miss = -1;
 	if (g_hand.ik && !g_hand.ik_gone)
 	{
-		// his wrist over her crown: back toward V by `back` (the palm lies ahead of the wrist), across her head by a sine
-		// while V pets her; held where it is while he leaves (the exit clip, whose hand is not in world space, lifts it)
-		if (!g_hand.until)
+		// her head as her picture last showed it (glTF world), smoothed: she leans into the palm and it follows her, the
+		// quick sway of her head under it is not chased (it is the hand's own doing)
+		double gl[3];
+		if (g_addon.head && g_addon.head(gl) == 1)
 		{
-			// her head as her picture last showed it (glTF world), smoothed: she leans into the palm and it follows her, the
-			// quick sway of her head under it is not chased (it is the hand's own doing)
-			double gl[3];
-			if (g_hand.head_on && g_addon.head && g_addon.head(gl) == 1)
-			{
-				const astra::feet::Game h = astra::feet::from_gl(gl);
-				const double k = g_hand.head_known && g_hand.head_tau > 0
-					? 1.0 - std::exp(-double(now - g_hand.head_at) / 1000.0 / g_hand.head_tau)
-					: 1.0;
-				g_hand.head[0] += (h.x - g_hand.head[0]) * k;
-				g_hand.head[1] += (h.y - g_hand.head[1]) * k;
-				g_hand.head[2] += (h.z - g_hand.head[2]) * k;
-				g_hand.head_known = true;
-				g_hand.head_at = now;
-			}
-			if (!g_hand.head_said)
-			{
-				g_hand.head_said = true;
-				logf("pet: ik: %s", g_hand.head_known ? "her head from her picture"
-					: !g_hand.head_on ? "her head not asked for (PetIKHead=0): from her feet"
-					: g_addon.head ? "no head in her picture yet: from her feet until there is"
-					: "the add-on has no astra_provider_head (older than provider API 10): from her feet");
-			}
-			const double t = (now - g_hand.ik_t0) / 1000.0;
-			const double across = g_hand.side * std::sin(2 * astra::follow::PI * g_hand.hz * t);
-			const double bx = g_hand.head_known ? g_hand.head[0] : g_her.x, by = g_hand.head_known ? g_hand.head[1] : g_her.y;
-			g_hand.target[0] = bx - g_hand.fx * g_hand.back + g_hand.rx * across;
-			g_hand.target[1] = by - g_hand.fy * g_hand.back + g_hand.ry * across;
-			g_hand.target[2] = g_hand.head_known ? g_hand.head[2] + g_hand.head_up : g_hand.vz + g_hand.up;
+			const astra::feet::Game h = astra::feet::from_gl(gl);
+			const double k = g_hand.head_known && g_hand.head_tau > 0
+				? 1.0 - std::exp(-double(now - g_hand.head_at) / 1000.0 / g_hand.head_tau)
+				: 1.0;
+			g_hand.head[0] += (h.x - g_hand.head[0]) * k;
+			g_hand.head[1] += (h.y - g_hand.head[1]) * k;
+			g_hand.head[2] += (h.z - g_hand.head[2]) * k;
+			g_hand.head_known = true;
+			g_hand.head_at = now;
 		}
-		// the graph adds the clip's IK joint (C, V's model space) to the point
-		const double point[3] = { g_hand.target[0] - (g_hand.rx * g_hand.cx + g_hand.fx * g_hand.cy),
-			g_hand.target[1] - (g_hand.ry * g_hand.cx + g_hand.fy * g_hand.cy), g_hand.target[2] - g_hand.cz };
+		if (!g_hand.head_said)
+		{
+			g_hand.head_said = true;
+			logf("pet: ik: %s", g_hand.head_known ? "her head from her picture"
+				: g_addon.head ? "no head in her picture yet: the clip's own place until there is"
+				: "the add-on has no astra_provider_head (older than provider API 10): the clip's own place");
+		}
+		const double w = g_hand.head_known ? astra::pet_clip::aim(t) : 0.0;
+		const double real[3] = { g_hand.head[0] - (g_hand.rx * g_hand.cx + g_hand.fx * g_hand.cy),
+			g_hand.head[1] - (g_hand.ry * g_hand.cx + g_hand.fy * g_hand.cy), g_hand.head[2] + g_hand.head_up - g_hand.cz };
+		double point[3];
+		for (int i = 0; i < 3; ++i)
+			point[i] = g_hand.root[i] + (real[i] - g_hand.root[i]) * w;
 		pet_ik_apply(player, true, point);
-		miss = std::sqrt((x - g_hand.target[0]) * (x - g_hand.target[0]) + (y - g_hand.target[1]) * (y - g_hand.target[1]) +
-			(z - g_hand.target[2]) * (z - g_hand.target[2]));
 	}
 	double at[3];
 	{
@@ -2841,30 +2790,23 @@ void pet_hand(const Handle<IScriptable> &player)
 		}
 		to_gl({ ahead[0], ahead[1], ahead[2] }, at);
 	}
-	if (g_addon.touch(at, g_hand.r) != 1 && g_pet.playing)
-		pet_cue_start("her engine reads no touch"); // an engine that came without touch mid-pet
-	g_hand.said = true;
+	if (!g_hand.touch_over)
+	{
+		if (g_addon.touch(at, g_hand.r) != 1)
+			pet_cue_start("her engine reads no touch"); // an engine that came without touch mid-pet
+		g_hand.said = true;
+	}
 	// where the hand is against her feet: the stand's reading of whether it reaches her head (her engine says no more)
 	if (now >= g_hand.log_at && g_hand.logged < 40)
 	{
 		g_hand.log_at = now + 250;
 		++g_hand.logged;
-		if (miss >= 0)
-			logf("pet: hand %.3f %.3f %.3f, from her feet %+.2f %+.2f %+.2f, from V's feet up %+.2f; wrist target from her "
-				 "feet %+.2f %+.2f, up %+.2f from V's feet; miss %.3f; her head %s %+.2f %+.2f %+.2f from her feet",
-				x, y, z, x - g_her.x, y - g_her.y, z - g_her.z, z - g_hand.vz, g_hand.target[0] - g_her.x,
-				g_hand.target[1] - g_her.y, g_hand.target[2] - g_hand.vz, miss, g_hand.head_known ? "at" : "(none)",
-				g_hand.head[0] - g_her.x, g_hand.head[1] - g_her.y, g_hand.head[2] - g_her.z);
-		else
-			logf("pet: hand %.3f %.3f %.3f, from her feet %+.2f %+.2f %+.2f", x, y, z, x - g_her.x, y - g_her.y, z - g_her.z);
-		// the wrist against her head in V's frame: with PetIKHeadUp/Back/Side = 0 and C = the clip's head bone, the clip
-		// carries the stroke and these are the clip's own numbers (bl_pet3.py prints them per frame)
-		if (miss >= 0 && g_hand.head_known)
-		{
-			const double dx = x - g_hand.head[0], dy = y - g_hand.head[1];
-			logf("pet: wrist from her head: right %+.3f fwd %+.3f up %+.3f", dx * g_hand.rx + dy * g_hand.ry,
-				dx * g_hand.fx + dy * g_hand.fy, z - g_hand.head[2]);
-		}
+		// the wrist against her head in V's frame: bl_pet.py prints the clip's own numbers per frame (up: + PetIKHeadUp)
+		const double dx = x - g_hand.head[0], dy = y - g_hand.head[1];
+		logf("pet: %.2f s: hand from V's feet up %+.3f, from her feet %+.2f %+.2f %+.2f; aim %.2f; wrist from her head: right "
+			 "%+.3f fwd %+.3f up %+.3f",
+			t, z - g_hand.root[2], x - g_her.x, y - g_her.y, z - g_her.z, g_hand.head_known ? astra::pet_clip::aim(t) : 0.0,
+			dx * g_hand.rx + dy * g_hand.ry, dx * g_hand.fx + dy * g_hand.fy, z - g_hand.head[2]);
 	}
 }
 

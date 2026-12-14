@@ -12,7 +12,7 @@ from mathutils import Vector
 
 a = sys.argv[sys.argv.index('--') + 1:]
 SRC, OUT = a[0], a[1]
-CLIP = a[2] if len(a) > 2 else 'stand__astra_pet__01'
+CLIP = a[2] if len(a) > 2 else 'astra_pet__01'
 STEP = int(a[3]) if len(a) > 3 else 6
 os.makedirs(OUT, exist_ok=True)
 bpy.ops.wm.read_factory_settings(use_empty=True)

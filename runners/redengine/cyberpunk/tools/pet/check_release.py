@@ -6,8 +6,8 @@
 `WolvenKit.CLI convert serialize <files dir> -o <json dir>` (flat: <name>.<ext>.json).
 
 It fails (exit 1, one line per fault) when:
-- a file is not on the list (`ALLOWED`): nothing but astra\\pet\\astra_pet_w.{anims,ent,workspot};
-- an animset holds a clip that is not one of our three (`CLIPS`), or carries the game's fallback data (a fallback
+- a file is not on the list (`ALLOWED`): nothing but astra\\pet\\astra_pet.{anims,ent,workspot};
+- an animset holds a clip that is not our one (`CLIPS`), or carries the game's fallback data (a fallback
   buffer, fallback frames), or any file carries embedded files;
 - the entity holds anything but its game object and one workspot component;
 - any resource path points outside astra\\pet\\, except V's two rigs, which an animset and a workspot must name.
@@ -18,15 +18,11 @@ import os
 import sys
 
 ALLOWED = {
-    'astra\\pet\\astra_pet_w.anims',
-    'astra\\pet\\astra_pet_w.ent',
-    'astra\\pet\\astra_pet_w.workspot',
+    'astra\\pet\\astra_pet.anims',
+    'astra\\pet\\astra_pet.ent',
+    'astra\\pet\\astra_pet.workspot',
 }
-CLIPS = {
-    'stand__astra_pet__01',
-    'stand__2h_on_sides__01__to__stand__astra_pet__01__turn0__01',
-    'stand__astra_pet__01__to__stand__2h_on_sides__01__turn0__01',
-}
+CLIPS = {'astra_pet__01'}
 RIGS = {
     'base\\characters\\entities\\player\\player_man_skeleton.rig',
     'base\\characters\\entities\\player\\player_woman_skeleton.rig',

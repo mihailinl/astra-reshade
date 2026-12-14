@@ -37,7 +37,7 @@ for name in sorted(actsA):
             if d > worst.get(bone, (0, 0))[0]:
                 worst[bone] = (d, f)
     print('CMP', name, 'frames', n, ' '.join(f'{k} {v[0]*1000:.1f}mm@{v[1]}' for k, v in worst.items()))
-act = 'stand__astra_pet__01'
+act = 'astra_pet__01'
 for arm, acts in ((A, actsA), (B, actsB)):
     arm.animation_data.action = acts[act]
 for f in (0, 33):

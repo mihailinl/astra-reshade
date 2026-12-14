@@ -1,20 +1,22 @@
-"""Blender, background: author the petting clips on V's rig (male).
+"""Blender, background: author the petting clip on V's rig (male).
 
   blender -b --factory-startup -P bl_pet.py -- <rig.glb> <out.glb> [preview_dir]
 
 <rig.glb>: any clip of V's male rig exported by WolvenKit on the user's own machine (game data: never in git). Only
 the armature WolvenKit builds from the rig the glb names is used, in its rest pose; every key is ours: a standing
-body from the T-pose, both arms posed here, the camera held still. Nothing of the clip's own motion is read.
+body from the T-pose, both arms posed here, the camera keyed here. Nothing of the clip's own motion is read.
 
-Clips (30 fps, the workspot's auto-transition names):
-  stand__astra_pet__01                                         the loop: the palm on top of her head slides left and
-                                                               right across it, the hand rolling with her head's curve
-  stand__2h_on_sides__01__to__stand__astra_pet__01__turn0__01  entry
-  stand__astra_pet__01__to__stand__2h_on_sides__01__turn0__01  exit
+ONE clip (30 fps), astra_pet__01: V reaches out and lays his palm on her head (INTRO_N), strokes it left and right
+STROKES times, the hand rolling with her head's curve, and takes the hand back (OUTRO_N). One, because the workspot
+plays nothing else of ours: with the entry, the loop and the exit as three clips under the game's auto-transition names
+it went straight to the loop and straight out of it, and V's hand was on her and off her within 0.25 s (measured
+2026-12-15). The parts' lengths are the core's too: common/pet_clip.hpp.
 
 The rig's helpers follow the pose (seen in the game's own clips): the hand IK joints (arm_*_ik,
 Torso_*Arm_Hand_IK_JNT) sit ON the hands, the pole joints 0.437 m from the elbow along its bend, and the FPP camera's
-Torso_fppCamera_Target_JNT is where V looks: held still at V's own standing camera (CAM).
+Torso_fppCamera_Target_JNT is where V looks. The camera stays at V's own standing camera (CAM) and only turns: down to
+her as the hand goes out and level again as it comes back. Its control joint is CAM_BACK behind it, as in the game's
+clips: the game turns that joint by the player's own look and moves it so that a point CAM_BACK ahead of it stays put.
 
 Her head: her head bone at K in V's frame, and the top of her hair as a height map over it, measured on her default
 body (vrm_dome.py --grid --span 9; drop_strands takes out the strand standing up from her crown: it bends under a
@@ -33,15 +35,13 @@ a = sys.argv[sys.argv.index('--') + 1:]
 SRC, DST = a[0], a[1]
 PREVIEW = a[2] if len(a) > 2 else None
 FPS = 30
-# A quick rub, not a long stroke (the owner after the 2026-12-13 show: a couple of seconds over her crown, the way a
-# father ruffles his son's hair; the core leaves after PetSeconds): one stroke there and back in 0.6 s, a quick entry.
-LOOP_N = 33  # 1.1 s: a calm stroke there and back (0.6 s looked too quick, 2.2 s too slow)
-# the entry, 0.9 s: the owner after the 2026-12-15 show found the 0.53 s one sharp and jerky (V's arm shot up)
-INTRO_N = 27
-EXIT_N = 14
-IDLE = 'stand__astra_pet__01'
-ENTRY = 'stand__2h_on_sides__01__to__' + IDLE + '__turn0__01'
-EXIT = IDLE + '__to__stand__2h_on_sides__01__turn0__01'
+LOOP_N = 33  # one calm stroke there and back, 1.1 s (0.6 s looked too quick, 2.2 s too slow)
+STROKES = 3
+INTRO_N = 30  # 1.0 s: the owner after the 2026-12-15 show found a 0.5 s one sharp and jerky (V's arm shot up)
+OUTRO_N = 30
+STROKE_N = LOOP_N * STROKES
+CLIP_N = INTRO_N + STROKE_N + OUTRO_N
+CLIP = 'astra_pet__01'
 U, F, R = Vector((0, 0, 1)), Vector((0, 1, 0)), Vector((1, 0, 0))  # V's frame: up, forward, right
 K = Vector((0.10, 0.50, 1.15))  # her head bone (the core: point = her head bone - K)
 # the top of her hair, cm above her head bone, per 2 cm: rows her z from +18 (her face, towards V) to -18, columns her x
@@ -143,11 +143,13 @@ def top_at(x, y):
 
 
 SD = (F * 0.93 - R * 0.37).normalized()  # the fingers: forward and a little inward, the way the forearm heads
-# V's own standing camera (its aim joint in the first frame of the game's entries from standing). The game takes a
-# workspot clip's camera as it is, with no blend in or out: a look or a height of ours was a jump of the whole picture
-# on the first and the last frame (measured 2026-12-15: 19 deg down at once, the body turned 8 deg at every pet).
-# So the camera stays here in every frame, and where V looks stays the player's.
+# V's own standing camera (its aim joint in the first frame of the game's entries from standing), where the clip keeps
+# it: the game takes a clip's camera as it is, with no blend in or out, so the clip starts and ends at the standing
+# camera, level (the workspot's lockedCamera eases the player's own pitch to level meanwhile).
 CAM = U * 1.600
+CAM_BACK = 0.20  # the control joint behind it (0 here lifted the camera by 0.2 m x sin(the player's pitch) at once)
+BODY_BACK = 0.20  # V's standing body behind the device's point, as in the game's clips; he leans in as he reaches
+LOOK_DOWN, LOOK_RIGHT = 32.0, 8.0  # where V looks while he strokes her (deg): her crown and his hand in the picture
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scn = bpy.context.scene
@@ -365,7 +367,7 @@ def set_m(name, m):
     upd()
 
 
-def sync_helpers():
+def sync_helpers(look):
     for side in ('Right', 'Left'):
         lo = side.lower()
         hand = P[side + 'Hand'].matrix.copy()
@@ -379,8 +381,11 @@ def sync_helpers():
             m = P[h].matrix.copy()
             m.translation = E + n * 0.437
             set_m(h, m)
-    for name, at in (('Torso_fppCamera_Aim_JNT', CAM), ('Torso_fppCamera_Target_JNT', CAM + F)):
-        m = P[name].matrix.copy()
+    down, right = math.radians(LOOK_DOWN * look), math.radians(LOOK_RIGHT * look)
+    ahead = (F * math.cos(right) + R * math.sin(right)) * math.cos(down) - U * math.sin(down)
+    for name, at in (('Torso_fppCamera_Control_GRP', CAM - F * CAM_BACK), ('Torso_fppCamera_Aim_JNT', CAM),
+                     ('Torso_fppCamera_Target_JNT', CAM + ahead)):
+        m = CAM_REST[name].copy()
         m.translation = at
         set_m(name, m)
 
@@ -389,6 +394,10 @@ LEAN = (('Spine2', 3.0), ('Neck1', 4.0), ('Head', 6.0))  # V bows a little towar
 
 
 def lean(s):
+    """V from standing (0) to bent over her (1): his body comes forward by BODY_BACK and he bows."""
+    m = P['Hips'].matrix.copy()
+    m.translation -= F * (BODY_BACK * (1 - s))
+    set_m('Hips', m)
     for name, deg in LEAN:
         rotate_about(P[name], P[name].head.copy(), Quaternion(R, math.radians(-deg * s)))
 
@@ -406,7 +415,8 @@ relax_hand('Right')
 calibrate_curl('Right')
 curl('Right', [10, 14, 9], 0, 0)
 base = snapshot()  # neutral: both arms down, hands relaxed
-W_DOWN = P['RightHand'].head.copy()
+CAM_REST = {n: P[n].matrix.copy() for n in ('Torso_fppCamera_Control_GRP', 'Torso_fppCamera_Aim_JNT', 'Torso_fppCamera_Target_JNT')}
+W_DOWN = P['RightHand'].head.copy() - F * BODY_BACK  # where it hangs while he stands
 Q_DOWN = P['RightHand'].matrix.to_quaternion()
 
 # ---- the hand: palm down, fingers along SD, from whatever hand the base has
@@ -558,17 +568,28 @@ def new_action(name):
     return act
 
 
-made = []
-act = new_action(IDLE)
+def phase(x):
+    """The stroke's phase (in strokes) at x in [0,1] of the stroking: an even pace that comes out of rest and goes back
+    to it over EDGE strokes at each end, so the hand does not start or stop across her head at once."""
+    e = EDGE / STROKES
+    v = 1.0 / (1.0 - e)
+    if x < e:
+        return STROKES * v * x * x / (2 * e)
+    if x > 1 - e:
+        return STROKES * (1 - v * (1 - x) * (1 - x) / (2 * e))
+    return STROKES * v * (x - e / 2)
+
+
+EDGE = 0.3
+act = new_action(CLIP)
 TIPS = []
-for f in range(LOOP_N + 1):
-    u = (f % LOOP_N) / LOOP_N
+for f in range(STROKE_N + 1):
+    u = phase(f / STROKE_N) % 1.0
     place(u)
-    sync_helpers()
+    sync_helpers(1.0)
     TIPS.append((f, [clear(t) for t in fingertips()] + [min(clear(t) for t in thumb_pts())],
                  [clear(k) for k in knuckles()], clear(P['RightHand'].head), P['RightHand'].head - K))
-    key_all(f)
-made.append(act)
+    key_all(INTRO_N + f)
 for f, tips, kns, wr, rel in TIPS[::6]:
     print('PET across f=%2d: tips (thumb last) %s, knuckles %s cm over her hair; wrist %+.1f cm over it, from her head bone '
           '(right %+.3f fwd %+.3f up %+.3f)' % (f, ' '.join('%+.1f' % (t * 100) for t in tips),
@@ -595,21 +616,19 @@ def reach(p):
     lift_thumb(thumb0[0], thumb0[1] * e)
 
 
-act = new_action(ENTRY)
-for f in range(INTRO_N + 1):
+prev_q.clear()
+for f in range(INTRO_N):
     t = f / INTRO_N
     reach(t)
-    sync_helpers()
+    sync_helpers(smoother(t))
     key_all(f)
-made.append(act)
-
-act = new_action(EXIT)
-for k in range(EXIT_N + 1):
-    t = k / EXIT_N
+prev_q.clear()
+for k in range(1, OUTRO_N + 1):
+    t = k / OUTRO_N
     reach(1 - t)
-    sync_helpers()
-    key_all(k)
-made.append(act)
+    sync_helpers(smoother(1 - t))
+    key_all(INTRO_N + STROKE_N + k)
+made = [act]
 
 # ---- report: the closest any hand point or forearm point comes to her head, per clip
 HAND_PTS = ['RightHand'] + [n for c in finger_chains('Right') for n in c] + ['RightHandThumb1', 'RightHandThumb2', 'RightHandThumb3']
@@ -628,24 +647,25 @@ for act in made:
             if dd < worst[0]:
                 worst = (dd, f, name)
     print(f'PET clearance {act.name}: closest {worst[0]:+.3f} m at f={worst[1]} ({worst[2]})')
-use(made[0])
-for f in sorted({0, LOOP_N // 4, LOOP_N // 2, 3 * LOOP_N // 4}):
+worst = (0.0, 0, '')  # the biggest step of any of his bones from frame to frame: a jump in the clip shows here
+last = None
+for f in range(CLIP_N + 1):
     scn.frame_set(f)
-    w = P['RightHand'].head
-    tips = fingertips()
-    kn = knuckles()
-    fa = (w - P['RightForeArm'].head).normalized()
-    hd = (P['RightHandMiddle1'].head - w).normalized()
-    ik = (P['arm_right_ik'].head - w).length
-    print(f'PET loop f={f:2d} knuckles {min(clear(x) for x in kn):+.3f} tips '
-          f'{min(clear(x) for x in tips):+.3f}..{max(clear(x) for x in tips):+.3f} m; wrist bend '
-          f'{math.degrees(fa.angle(hd)):.0f} deg; ik-helper off {ik:.4f} m; camera target '
-          f'{tuple(round(x, 2) for x in P["Torso_fppCamera_Target_JNT"].head)}')
-use(made[1])
-for f in (0, INTRO_N // 2, INTRO_N):
-    scn.frame_set(f)
-    print(f'PET entry f={f:2d} wrist {tuple(round(x, 3) for x in P["RightHand"].head)} '
-          f'elbow {tuple(round(x, 3) for x in P["RightForeArm"].head)}')
+    now = {n: P[n].head.copy() for n in ('Hips', 'RightArm', 'RightForeArm', 'RightHand', 'RightHandMiddle3')}
+    if last:
+        for n, v in now.items():
+            worst = max(worst, ((v - last[n]).length * FPS, f, n))
+    last = now
+    if f % 9 == 0 or f == CLIP_N:
+        w = P['RightHand'].head
+        fa, hd = (w - P['RightForeArm'].head).normalized(), (P['RightHandMiddle1'].head - w).normalized()
+        cam, tgt = P['Torso_fppCamera_Aim_JNT'].head, P['Torso_fppCamera_Target_JNT'].head
+        print(f'PET clip f={f:3d} wrist {tuple(round(x, 3) for x in w)} bend {math.degrees(fa.angle(hd)):.0f} deg, shoulder to '
+              f'wrist {(w - P["RightArm"].head).length:.3f} m; camera {tuple(round(x, 3) for x in cam)} look '
+              f'{math.degrees(math.asin((tgt - cam).normalized().z)):+.1f} deg, control '
+              f'{tuple(round(x, 3) for x in P["Torso_fppCamera_Control_GRP"].head)}; ik-helper off '
+              f'{(P["arm_right_ik"].head - w).length:.4f} m')
+print(f'PET fastest: {worst[2]} {worst[0]:.2f} m/s at f={worst[1]} of {CLIP_N}')
 
 if PREVIEW:
     import os
@@ -691,8 +711,7 @@ if PREVIEW:
     scn.render.engine = 'BLENDER_WORKBENCH'
     scn.render.resolution_x, scn.render.resolution_y = 480, 360
     scn.display.shading.color_type = 'MATERIAL'
-    shots = [(made[1], f) for f in (0, INTRO_N // 4, INTRO_N // 2, 3 * INTRO_N // 4, INTRO_N)] + \
-            [(made[0], f) for f in (18, 36, 48)] + [(made[2], f) for f in (10, 20)]
+    shots = [(made[0], f) for f in (0, 7, 14, 20, INTRO_N, INTRO_N + 8, INTRO_N + 25, CLIP_N - 16, CLIP_N - 8, CLIP_N)]
     for i, (act, f) in enumerate(shots):
         use(act)
         scn.frame_set(f)

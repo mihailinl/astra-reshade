@@ -1,5 +1,5 @@
 # The release archive of V petting Astra, built from scratch in a clean folder by this folder's scripts only:
-# astra_pet.archive = astra\pet\astra_pet_w.{anims,ent,workspot} (our clips on V's rig, our device). Nothing from a lab
+# astra_pet.archive = astra\pet\astra_pet.{anims,ent,workspot} (our clip on V's rig, our device). Nothing from a lab
 # folder goes in; check_release.py gates the files before packing and the archive after it (unbundled again).
 #
 #   .\build_release.ps1 -Rig <V's male rig .glb> -RigJson <player_man_skeleton.rig.json> -Out <new empty folder>
@@ -33,15 +33,15 @@ if (-not (Test-Path -LiteralPath $exe)) { throw "no game at $Game" }
 New-Item -ItemType Directory -Force $Out, "$Out\work", "$Out\pack\astra\pet", "$Out\json", "$Out\archive", "$Out\check" | Out-Null
 $w = "$Out\work"
 
-# 1. the clips (bl_pet.py), the rig's float tracks, the loop handed to the game's hand IK
-Step 'clips'
+# 1. the clip (bl_pet.py), the rig's float tracks, his right hand handed to the game's hand IK
+Step 'clip'
 & $Blender -b --factory-startup -P "$here\bl_pet.py" -- $Rig "$w\pet.glb" | Select-String '^PET(2 wrote| clearance)' | ForEach-Object { $_.Line }
 Must 'bl_pet.py'
 if (-not (Test-Path "$w\pet.glb")) { throw 'bl_pet.py wrote no pet.glb' }
 py -I "$here\glb_extras_rig.py" $RigJson "$w\pet.glb" "$w\pet.x.glb" | Select-Object -Last 1; Must 'glb_extras_rig.py'
-py -I "$here\glb_ikjnt.py" "$w\pet.x.glb" "$w\pet_w.x.glb" --keep-joints stand__astra_pet__01 | Select-Object -Last 2; Must 'glb_ikjnt.py'
+py -I "$here\glb_ikjnt.py" "$w\pet.x.glb" "$w\pet_ik.x.glb" --keep-joints astra_pet__01 | Select-Object -Last 2; Must 'glb_ikjnt.py'
 
-# 2. an empty animset of our own, the clips imported into it
+# 2. an empty animset of our own, the clip imported into it
 Step 'animset'
 New-Item -ItemType Directory -Force "$w\json-empty", "$w\empty" | Out-Null
 py -I "$here\make_prod_animset.py" "$w\json-empty\astra_pet.anims.json"; Must 'make_prod_animset.py'
@@ -50,13 +50,13 @@ $imp = "$w\import_anims"
 dotnet build "$here\import_anims\import_anims.csproj" -c Release -o $imp --nologo -v q | Select-Object -Last 2; Must 'build import_anims'
 Copy-Item -LiteralPath (Join-Path $wkDir 'appsettings.json') -Destination $imp -Force
 $env:WK_GAME_EXE = $exe
-& "$imp\import_anims.exe" $wkDir "$w\pet_w.x.glb" "$w\empty\astra_pet.anims" "$Out\pack\astra\pet\astra_pet_w.anims" | Select-String 'total|ok=' | ForEach-Object { $_.Line }
+& "$imp\import_anims.exe" $wkDir "$w\pet_ik.x.glb" "$w\empty\astra_pet.anims" "$Out\pack\astra\pet\astra_pet.anims" | Select-String 'total|ok=' | ForEach-Object { $_.Line }
 Must 'import_anims'
 
-# 3. the device (make_prod.py w): the workspot and the entity, written from scratch
+# 3. the device (make_prod.py): the workspot and the entity, written from scratch
 Step 'device'
-py -I "$here\make_prod.py" "$w\json-device" w | Select-Object -Last 1; Must 'make_prod.py'
-$dev = Get-ChildItem -Recurse -File "$w\json-device" -Filter '*.json' | Where-Object { $_.Name -like 'astra_pet_w.*' }
+py -I "$here\make_prod.py" "$w\json-device" | Select-Object -Last 1; Must 'make_prod.py'
+$dev = Get-ChildItem -Recurse -File "$w\json-device" -Filter '*.json' | Where-Object { $_.Name -like 'astra_pet.*' }
 foreach ($f in $dev) {
 	& $WolvenKit convert deserialize $f.FullName -o "$Out\pack\astra\pet" | Select-Object -Last 1; Must "deserialize $($f.Name)"
 }

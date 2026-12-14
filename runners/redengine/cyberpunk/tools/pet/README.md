@@ -4,9 +4,14 @@ V stands by Astra and rests his right hand on her head. She stands under the pal
 reaction (`head_stroke_start` / `head_stroke_end`). The game plays the clip through a **workspot** on a small
 device entity that the core spawns beside V.
 
-The clip holds V's camera still at his own standing camera: the game takes a workspot clip's camera with no
-blend, so any look of ours would be a jump on the first and the last frame. The look stays the player's
-(`PetCamera=freeCamera`).
+It is ONE clip: V reaches out, strokes her three times, takes his hand back (5.3 s; the parts' lengths are in
+`../../../common/pet_clip.hpp` too). The game's own doors are made this way. With an entry, a loop and an exit under
+the game's auto-transition names the game played the loop only: his hand was on her and off her within 0.25 s.
+
+The clip keeps V's camera at his own standing camera and turns it down to her and back. The game takes a workspot
+clip's camera with no blend, so the clip starts and ends at exactly the standing view. `PetCamera=lockedCamera` (the
+doors' flavour) eases the player's own pitch to level meanwhile. The camera's control joint sits 0.20 m behind the
+camera, as in the game's clips: at 0 the game lifted the picture by 0.2 m x sin(the player's pitch) at once.
 
 ## What may and may not go into git
 
@@ -29,21 +34,19 @@ scratch folder outside the repo.
    `WolvenKit.CLI export <a player_male clip .anims> -o <dir> -gp <game dir>`. Only its armature is used.
 2. **Key the clips:**
    `blender -b --factory-startup -P bl_pet.py -- <rig.glb> <pet.glb> [preview_dir]`.
-   It writes three clips at 30 fps under the workspot's auto-transition names: the loop
-   `stand__astra_pet__01` (1.1 s), the entry (0.53 s) and the exit (0.47 s). In the loop the palm strokes left
-   and right across her crown (+-3.5 cm), rolls with her head's curve and turns a little with the motion. A short pet,
-   a few strokes: the core's `PetSeconds` ends it. The hand is the rig's rest hand relaxed (fingers
+   It writes one clip at 30 fps, `astra_pet__01`: the reach (1 s), three calm strokes left and right across her crown
+   (+-3.5 cm, 1.1 s each; they start and end at rest), the way back (1 s). The palm rolls with her head's curve and
+   turns a little with the motion. The hand is the rig's rest hand relaxed (fingers
    together, the thumb beside the index). Her head is a height map of her default body's hair, measured by
    `py -I vrm_dome.py <model.vrm> --grid --span 9` and kept in the script. It prints the fit to her head on
    every frame (knuckles about 2 cm above her hair, fingertips about 0.7 cm, the thumb off it).
 3. **Add WolvenKit's per-animation extras.** Blender drops them:
    `py -I glb_extras_rig.py <rig.json> <pet.glb> <pet.x.glb>`. `<rig.json>` is the `.rig` serialized by
    WolvenKit. The script holds the rig's float tracks at the rig's own reference values.
-   For the hand-on-her-head device (`w`), hand the loop to the game's hand IK:
-   `py -I glb_ikjnt.py <pet.x.glb> <pet_w.x.glb> --keep-joints stand__astra_pet__01`. The script keys the rig's
-   `rightHandWorldSpace` track to 1 in the loop and 0 in the entry and exit. The IK joints stay on the hand, as in
-   the game's own clips (the clip mode, below). Without `--keep-joints` it also pins the two right-hand IK joints at
-   one point C and prints C (the core-swept mode). Import the result into its own animset, `astra_pet_w.anims`.
+   Then hand his right arm to the game's hand IK:
+   `py -I glb_ikjnt.py <pet.x.glb> <pet_ik.x.glb> --keep-joints astra_pet__01`. It keys the rig's `rightHandWorldSpace`
+   track to 1. The IK joints stay on the hand, as in the game's own clips. (Without `--keep-joints` it pins the two
+   right-hand IK joints at one point C instead.)
 4. **Make an empty animset:**
    `py -I make_prod_animset.py astra_pet.anims.json`, then
    `WolvenKit.CLI convert deserialize astra_pet.anims.json -o <dir>`.
@@ -51,9 +54,8 @@ scratch folder outside the repo.
    `dotnet run --project import_anims -- <WolvenKit dir> <pet.x.glb> <empty .anims> <out .anims>`.
    - Set `WK_GAME_EXE=<Cyberpunk2077.exe>` so the rig is found in the game's archives (read-only).
    - WolvenKit's `appsettings.json` must sit beside the built exe.
-6. **Write the device:** `py -I make_prod.py <json dir> base|exits|soft|w`, then
-   `WolvenKit.CLI convert deserialize <json dir>\astra\pet -o <bin dir>`. Three variants try different
-   ways to leave the workspot; `w` is the hand on her head (see the script's header).
+6. **Write the device:** `py -I make_prod.py <json dir>`, then
+   `WolvenKit.CLI convert deserialize <json dir>\astra\pet -o <bin dir>`.
 7. **Pack:** put the files in `astra\pet\` under a folder, then run `WolvenKit.CLI pack <folder> -o <dir>`. The
    archive goes to `archive\pc\mod`.
 
@@ -69,45 +71,41 @@ Checks:
 
 ## The hand on her head
 
-The game's player graph has a hand IK aimed at a world point. The core sets that point every frame through the
-`playerIK` AnimFeature. The graph uses the point only while the clip keys `rightHandWorldSpace = 1`. It aims the
-hand at the point PLUS the clip's IK joint. A game clip keeps that joint on the hand, which would add about 1.3 m.
-So `w`'s loop holds the joint at C, and the core sends "the wrist it wants minus C". The wanted wrist is above her
-head bone, which the add-on hands out (`astra_provider_head`, provider API 10). It sits a little back toward V and
-sweeps left and right across her head. Her head is smoothed, so the hand follows her when she leans into it.
+The game's player graph has a hand IK aimed at a world point. The core sends that point every frame through the
+`playerIK` AnimFeature. The graph uses it only while the clip keys `rightHandWorldSpace = 1`, and puts the hand at the
+point PLUS the clip's own hand. So the clip carries the whole motion and the core only shifts it to her real head:
+- while his arm hangs, the point is V's own place: the clip's hand as it is;
+- as the hand goes out, the point is eased over to her head bone - the clip's head bone K = (0.10, 0.50, 1.15), and
+  eased back once the hand has left her (`pet_clip::aim`).
 
-Seen live: the wrist stayed within 0.03 m of the target (median; 0.065 m at worst), with her 0.50 m ahead of V.
-The core's keys:
-- `[debug] PetIK=1` turns it on.
-- `PetIKHeadUp` is the wrist's height above her head bone. `PetIKHeadTau` is the smoothing.
-- `PetIKBack` moves the wrist back toward V. `PetIKSide` is half the sweep, and `PetIKHz` its rate.
-- `PetIKCx/Cy/Cz` is C, as glb_ikjnt.py prints it.
-- Without a head (an older add-on, a 2D character) the core uses `PetIKUp`, the wrist's height above V's feet.
+Her head bone comes from the add-on (`astra_provider_head`, provider API 10), smoothed, so the hand follows her when she
+leans into it. Without a head (an older add-on, a 2D character) the hand stays at the clip's own place, which she stands
+under.
 
-**The clip mode** (2026-12-13, seen live; the core's defaults since then: `PetIK=1`, `PetIKHeadUp=0`, `PetIKBack=0`,
-`PetIKSide=0`, `PetIKCx/Cy/Cz` = 0.10/0.50/1.15, `PetIKHeadTau=0.5`, `PetTouchLead=0.06`, `PetSeconds=3.6`,
-`PetExitMode=1`, `PetHerRight/Ahead` = 0.10/0.50, `PetEnt=astra\pet\astra_pet_w.ent`; each key still overrides). The core-swept mode moves only the wrist: the hand keeps whatever
-turn the clip has, and the palm leaves her head at the sweep's ends. In the clip mode the clip carries the whole stroke,
-and the core only aims it at her real head. The loop keeps its IK joints on the hand, so the graph puts the hand at
-point + the clip's hand. With `PetIKHeadUp=0`, `PetIKBack=0`, `PetIKSide=0` and `PetIKCx/Cy/Cz` = the clip's head bone
-K = (0.10, 0.50, 1.15), the core sends point = her head bone - K. The hand then lies on her as it lies on the map in
-`bl_pet.py`. The core logs `wrist from her head: right/fwd/up`; compare it with the clip's numbers that `bl_pet.py`
-prints. A constant offset there goes into `PetIKCx/Cy/Cz`.
+The core's keys (`[debug]`):
+- `PetIK=1` turns the aim on. `PetIKHeadTau` (0.5 s) is the smoothing.
+- `PetIKHeadUp` (-0.06 m) lays the hand lower than on the map in `bl_pet.py`: her head bows under the palm. Measured in
+  the add-on's contact view (`DebugView=9`): at 0 the palm hangs 6-8 cm over her hair, at -0.06 it lies on it.
+- `PetIKCx/Cy/Cz` is K. The core logs `wrist from her head: right/fwd/up`; compare it with the clip's numbers that
+  `bl_pet.py` prints.
+- `PetTouchLead` (0.06 s) sends the touch that far ahead along the hand's velocity, for her picture coming back a few
+  frames late.
+- `PetHerRight/Ahead` = 0.10/0.50 is where she stands, `PetEnt=astra\pet\astra_pet.ent` the device.
+- `PetCamTrace=<s>` logs V's camera every frame: no step of it may be a jump.
 
 **Her side.** From V's first frame in the workspot to his hand off her, the core sends the parameter `petting` = 1.
 The game pack (`../../animpack/animpack.toml`, 0.8.0) then holds her in a still state (`cp_petted`), so her own idles
-do not turn her head out from under his palm. `PetSeconds` (lab key; 0 = no limit) makes V leave by himself after
-that long; the same `PetLab` value does not start him again until it changes.
+do not turn her head out from under his palm. The clip's end lets V go; the same `PetLab` value does not start him again
+until it changes.
 
 Her head goes WITH his palm (game pack 0.9.0, `[effects.petted.recoil] touch_follow`, an engine with `touch_follow`):
 her engine moves it by where the palm is on her crown, not by how fast it goes, so her give does not feed back through
-his hand, which follows her head. `PetTouchLead` (lab key, seconds) sends the touch that far ahead along the hand's
-velocity, for her picture coming back a few frames late.
+his hand, which follows her head.
 
 ## The release archive
 
-`astra_pet.archive` holds the hand-on-her-head device and nothing else: `astra\pet\astra_pet_w.anims` (our three
-clips on V's rig), `astra_pet_w.ent` (one workspot component) and `astra_pet_w.workspot`. It is our work, MIT. Build it
+`astra_pet.archive` holds the petting device and nothing else: `astra\pet\astra_pet.anims` (our one clip on V's
+rig), `astra_pet.ent` (one workspot component) and `astra_pet.workspot`. It is our work, MIT. Build it
 only with `build_release.ps1`:
 
     .\build_release.ps1 -Rig <V's male rig .glb> -RigJson <player_man_skeleton.rig.json> -Out <new empty folder>
@@ -116,7 +114,7 @@ The script runs steps 2 to 7 in an empty folder from this folder's scripts as co
 uncommitted changes. `check_release.py` gates the files before packing and the unbundled archive after. It fails on:
 
 - a file off the list;
-- a clip that is not one of our three;
+- a clip that is not ours;
 - the game's fallback animation data;
 - embedded files;
 - an entity with more than its workspot component;
@@ -125,14 +123,11 @@ uncommitted changes. `check_release.py` gates the files before packing and the u
 `RELEASE.txt` beside the archive names the commit and every file's md5. Nothing from the lab archive goes in: the lab
 pack also carried the game's handshake clips, which an import keeps from its input animset.
 
-The current release was built from `bc16914` (2026-12-13): `astra_pet.archive` md5 `24CBA2AE84D36A11AB654F815D3D057D`.
 When it goes into `astra-gi.toml` (a `[[game_files]]` row to `archive/pc/mod/`), the manifest's description of what
 ships names it as ours: the animation and the device, MIT.
 
 ## Open
 
-- The exit clip is not played yet: the fast exit is a 0.2–0.5 s blend. `make_prod.py exits|soft` are the
-  next tries.
 - There is no `[F]` prompt yet. The core starts the pet from `[debug] PetLab`.
 - The female rig has no clip of its own: a female V plays the male rig's clip, as the game's own q116 handshake does
   for her; the hand IK still aims her hand at Astra's head. Not seen live (no female V save on the test machine).
