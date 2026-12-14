@@ -36,7 +36,8 @@ FPS = 30
 # A quick rub, not a long stroke (the owner after the 2026-12-13 show: a couple of seconds over her crown, the way a
 # father ruffles his son's hair; the core leaves after PetSeconds): one stroke there and back in 0.6 s, a quick entry.
 LOOP_N = 33  # 1.1 s: a calm stroke there and back (0.6 s looked too quick, 2.2 s too slow)
-INTRO_N = 16  # the entry, 0.53 s
+# the entry, 0.9 s: the owner after the 2026-12-15 show found the 0.53 s one sharp and jerky (V's arm shot up)
+INTRO_N = 27
 EXIT_N = 14
 IDLE = 'stand__astra_pet__01'
 ENTRY = 'stand__2h_on_sides__01__to__' + IDLE + '__turn0__01'
@@ -181,6 +182,13 @@ def apply(snap):
 def smooth(x):
     x = min(max(x, 0.0), 1.0)
     return x * x * (3 - 2 * x)
+
+
+def smoother(x):
+    """0..1 with no jump in speed or in acceleration at either end (smoothstep's acceleration jumps there): a motion
+    that starts and ends in a held pose."""
+    x = min(max(x, 0.0), 1.0)
+    return x * x * x * (x * (6 * x - 15) + 10)
 
 
 def rotate_about(pb, pivot, q):
@@ -574,7 +582,7 @@ def reach(p):
     """The rest body: progress p from arms down (0) to the palm on her head (1). The wrist rises forward, over her
     head, and comes down onto it from above; the hand turns palm-down on the way up."""
     apply(base)
-    e = smooth(p)
+    e = smoother(p)
     lean(e)
     P0, P1 = W_DOWN, W_DOWN + F * 0.12 + U * 0.30
     P2, P3 = w0 + U * 0.16 - SD * 0.06, w0
@@ -589,7 +597,7 @@ act = new_action(ENTRY)
 for f in range(INTRO_N + 1):
     t = f / INTRO_N
     reach(t)
-    sync_helpers(CAMERA, look_s=smooth(t))
+    sync_helpers(CAMERA, look_s=smoother(t))
     key_all(f)
 made.append(act)
 
@@ -597,7 +605,7 @@ act = new_action(EXIT)
 for k in range(EXIT_N + 1):
     t = k / EXIT_N
     reach(1 - t)
-    sync_helpers(CAMERA, look_s=smooth(1 - t))
+    sync_helpers(CAMERA, look_s=smoother(1 - t))
     key_all(k)
 made.append(act)
 

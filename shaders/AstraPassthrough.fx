@@ -245,7 +245,7 @@ uniform float2 MotionSign < ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_st
 	ui_tooltip = "From this frame's pixel to the frame before's, times this, as the game's upscaler takes them. Check it with the debug\n"
 				 "view \"Motion vectors: the game's against its depth\": with the right one the still world shows no red while the camera turns."; > = float2(1.0, 1.0);
 uniform int DebugView < ui_type = "combo";
-	ui_items = "Composite\0Her depth (1 m bands)\0Game depth (1 m bands)\0Game depth, jitter undone by JitterSign (25 cm bands)\0How much of her shows (steadied)\0Game depth moved since the frame before (texels)\0The game's tone curve as measured (before its upscaler)\0Motion vectors as handed to the upscaler (hers where she is)\0Motion vectors: the game's against its depth (red: a pixel apart)\0"; > = 0;
+	ui_items = "Composite\0Her depth (1 m bands)\0Game depth (1 m bands)\0Game depth, jitter undone by JitterSign (25 cm bands)\0How much of her shows (steadied)\0Game depth moved since the frame before (texels)\0The game's tone curve as measured (before its upscaler)\0Motion vectors as handed to the upscaler (hers where she is)\0Motion vectors: the game's against its depth (red: a pixel apart)\0Contact: the game in front of her by under 12 cm (2 cm bands from red)\0"; > = 0;
 
 float src_linear(float d, float3 planes)
 {
@@ -1527,6 +1527,27 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	if (DebugView == 1)
 	{
 		const float3 d = astra.a > 0.0 ? bands(za) : host_display(host) * 0.3;
+		return float4(AstraHdr ? display_to_scene(d) : d, host4.a);
+	}
+	// Contact (a lab check of a hand laid on her, e.g. V petting her head): where the game draws something in front of
+	// her, how far in front along the view, in 2 cm bands - red under 2 cm, orange 4, yellow 6, green 8, cyan 12; past
+	// that the game as drawn. Her own pixels grey, the rest dimmed. Seen from above, a hand ON her hair shows its own
+	// thickness (orange to yellow, red at its rim); a hand in the air above her shows green and cyan; grey inside the
+	// hand's outline is her hair through it (sunk in).
+	if (DebugView == 9)
+	{
+		float3 d = host_display(host) * 0.3;
+		if (astra.a > 0.0)
+		{
+			const float gap = za - game_depth(uv);
+			d = gap <= 0.0 ? 0.55.xxx
+				: gap < 0.02 ? float3(1.0, 0.0, 0.0)
+				: gap < 0.04 ? float3(1.0, 0.5, 0.0)
+				: gap < 0.06 ? float3(1.0, 1.0, 0.0)
+				: gap < 0.08 ? float3(0.0, 1.0, 0.0)
+				: gap < 0.12 ? float3(0.0, 1.0, 1.0)
+				: host_display(host);
+		}
 		return float4(AstraHdr ? display_to_scene(d) : d, host4.a);
 	}
 	const float2 mask = tex2Dlod(sAstraMask, float4(uv, 0, 0)).xy;

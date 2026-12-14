@@ -35,6 +35,7 @@
 #include "../../common/health_rules.hpp"
 #include "../../common/link_facts.hpp"
 #include "../../common/link_tools.hpp"
+#include "../../common/pet_approach.hpp"
 #include "../../common/sun.hpp"
 #include "../../common/world_rate.hpp"
 
@@ -1846,6 +1847,33 @@ ULONGLONG now_ms_for_log()
 	return GetTickCount64();
 }
 
+// PetCamTrace (s, lab): V's camera every frame for this long after the pet begins and after V leaves it, to see how the
+// entry and the exit move it (a jerk is a jump of its turn from one frame to the next). 0 (the default): nothing.
+ULONGLONG g_cam_trace_until = 0, g_cam_trace_t0 = 0;
+const char *g_cam_trace_what = "";
+
+void cam_trace_start(const char *what)
+{
+	const float secs = std::clamp(ini_float(L"debug", L"PetCamTrace", 0.0f, g_dir + L"AstraRED4.ini"), 0.0f, 5.0f);
+	if (secs <= 0)
+		return;
+	g_cam_trace_t0 = GetTickCount64();
+	g_cam_trace_until = g_cam_trace_t0 + static_cast<ULONGLONG>(secs * 1000);
+	g_cam_trace_what = what;
+}
+
+void cam_trace(const Transform &cam)
+{
+	const ULONGLONG now = GetTickCount64();
+	if (now >= g_cam_trace_until)
+		return;
+	const V3 fw = rotate(cam.orientation, { 0, 1, 0 });
+	constexpr double deg = 180.0 / 3.14159265358979;
+	logf("pet cam %s +%llu ms: pos %.3f %.3f %.3f yaw %.2f pitch %.2f", g_cam_trace_what,
+		static_cast<unsigned long long>(now - g_cam_trace_t0), cam.position.X, cam.position.Y, cam.position.Z,
+		std::atan2(fw.x, fw.y) * deg, std::asin(std::clamp(fw.z, -1.0, 1.0)) * deg);
+}
+
 void probe(const Transform &cam, float fov)
 {
 	static ULONGLONG at = 0;
@@ -1918,6 +1946,11 @@ struct PetLab
 	ULONGLONG end_at = 0;
 	int asked = 0;
 	bool ended = false;
+	// PetApproach (default 1): she walks to the spot under the palm (common/pet_approach.hpp) and V's workspot waits for
+	// her; PetApproachMs after the start she is put there if she has not got there. 0: she is put there at once.
+	bool approaching = false;
+	double spot_x = 0, spot_y = 0, v_x = 0, v_y = 0;
+	ULONGLONG approach_until = 0;
 	CBaseFunction *spawn = nullptr, *despawn = nullptr, *find = nullptr, *get_ws = nullptr;
 } g_pet;
 
@@ -2348,6 +2381,33 @@ void pet_hand_leave(const std::wstring &path, ULONGLONG now, ULONGLONG exit_at)
 		g_hand.until = exit_at ? exit_at : now + static_cast<ULONGLONG>(ini_float(L"debug", L"PetTouchTailMs", 1000, path));
 }
 
+// One frame of her walk to the spot under the palm (PetApproach), in place of her follow step; true while she walks.
+// Got there: she stands (halted) facing V. Not there by PetApproachMs: she is put there.
+bool pet_approach_step(double dt)
+{
+	if (!g_pet.approaching)
+		return false;
+	astra::pet_approach::Her h;
+	h.x = g_her.x, h.y = g_her.y, h.yaw = g_her.yaw, h.speed = g_her.speed;
+	const bool there = astra::pet_approach::step(h, g_pet.spot_x, g_pet.spot_y, g_pet.v_x, g_pet.v_y, dt);
+	if (dt > 0)
+		g_her.vx = (h.x - g_her.x) / dt, g_her.vy = (h.y - g_her.y) / dt;
+	g_her.x = h.x, g_her.y = h.y, g_her.yaw = h.yaw, g_her.speed = h.speed;
+	const bool late = !there && GetTickCount64() >= g_pet.approach_until;
+	if (there || late)
+	{
+		if (late)
+		{
+			g_her.x = g_pet.spot_x, g_her.y = g_pet.spot_y;
+			g_her.yaw = std::atan2(g_pet.v_y - g_her.y, g_pet.v_x - g_her.x) * 180.0 / astra::follow::PI;
+		}
+		astra::follow::halt(g_her);
+		g_pet.approaching = false;
+		logf(late ? "pet: she did not get under the palm in time: put there" : "pet: she stands under the palm");
+	}
+	return true;
+}
+
 void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quaternion &prot)
 {
 	const ULONGLONG now = GetTickCount64();
@@ -2430,6 +2490,8 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 				else if (!natural)
 					pet_stop(ws, player, ini_float(L"debug", L"PetInstantExit", 0, path) > 0);
 				if (g_pet.playing)
+					cam_trace_start("out");
+				if (g_pet.playing)
 					pet_hand_leave(path, now, g_pet.exit_at);
 				if (!g_hand.on)
 					pet_petting(false); // no touch tail to wait for
@@ -2454,18 +2516,32 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 				wt.Position.z.Bits = static_cast<int32_t>(ppos.Z * 131072.0f);
 				wt.Orientation = prot;
 				// her under the palm: PetHerRight/PetHerAhead (m, in V's frame from the device) put her feet under the clip's
-				// head sphere; she faces V and stays (halted). 0/0: she stays where she is.
+				// head sphere; she faces V and stays (halted). 0/0: she stays where she is. PetApproach (default 1): she walks
+				// there and V's workspot waits for her (below); 0: she is put there at once.
 				const float her_r = ini_float(L"debug", L"PetHerRight", 0.10f, path), her_a = ini_float(L"debug", L"PetHerAhead", 0.50f, path);
+				g_pet.approaching = false;
 				if ((her_r != 0 || her_a != 0) && g_her.placed)
 				{
 					const float rx = 1 - 2 * (y * y + z * z), ry = 2 * (x * y + w * z); // V's right is local +X
-					g_her.x = ppos.X + fx * (ahead + her_a) + rx * her_r;
-					g_her.y = ppos.Y + fy * (ahead + her_a) + ry * her_r;
-					g_her.z = ppos.Z;
-					g_her.yaw = std::atan2(-fy, -fx) * 180.0 / astra::follow::PI;
-					astra::follow::halt(g_her);
-					logf("pet: her under the palm: %.2f m right, %.2f m ahead -> (%.2f %.2f %.2f)", her_r, ahead + her_a, g_her.x,
-						g_her.y, g_her.z);
+					const double sx = ppos.X + fx * (ahead + her_a) + rx * her_r, sy = ppos.Y + fy * (ahead + her_a) + ry * her_r;
+					if (ini_float(L"debug", L"PetApproach", 1, path) > 0)
+					{
+						g_pet.approaching = true;
+						g_pet.spot_x = sx, g_pet.spot_y = sy, g_pet.v_x = ppos.X, g_pet.v_y = ppos.Y;
+						g_pet.approach_until =
+							now + static_cast<ULONGLONG>(std::clamp(ini_float(L"debug", L"PetApproachMs", 3000, path), 0.0f, 10000.0f));
+						logf("pet: she steps under the palm (%.2f m right, %.2f m ahead): %.2f m to (%.2f %.2f)", her_r, ahead + her_a,
+							std::hypot(sx - g_her.x, sy - g_her.y), sx, sy);
+					}
+					else
+					{
+						g_her.x = sx, g_her.y = sy;
+						g_her.z = ppos.Z;
+						g_her.yaw = std::atan2(-fy, -fx) * 180.0 / astra::follow::PI;
+						astra::follow::halt(g_her);
+						logf("pet: her under the palm: %.2f m right, %.2f m ahead -> (%.2f %.2f %.2f)", her_r, ahead + her_a, g_her.x,
+							g_her.y, g_her.z);
+					}
 				}
 				if (!g_pet.spawn)
 				{
@@ -2518,6 +2594,8 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 			}
 			return;
 		}
+		if (g_pet.approaching)
+			return; // V's workspot waits until she stands under the palm (pet_approach_step)
 		g_pet.pending = false;
 		g_pet.dev = dev;
 		logf("pet: device %s after %llu ms", dev->GetType()->name.ToString(), now - g_pet.spawned_at);
@@ -2557,6 +2635,7 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 			g_pet.playing = ok;
 			if (ok)
 			{
+				cam_trace_start("in");
 				pet_petting(true);
 				const float secs = std::clamp(ini_float(L"debug", L"PetSeconds", 3.6f, path), 0.0f, 60.0f);
 				g_pet.end_at = secs > 0 ? now + static_cast<ULONGLONG>(secs * 1000) : 0;
@@ -3032,6 +3111,8 @@ void tick()
 	}
 	if (have_cam && g_set.probe)
 		probe(cam, fov);
+	if (have_cam)
+		cam_trace(cam);
 
 	const ULONGLONG now_ms = GetTickCount64();
 	bool clock_sim = false;
@@ -3355,8 +3436,14 @@ void tick()
 		}
 	}
 	// in the photo mode the world stands still and so does she, wherever the drone camera flies
-	if (!g_her.placed || (g_set.follow && !photo))
-		astra::follow::step(g_her, p, g_motion, dt, g_ground);
+	// the pet: she walks under the palm (pet_approach_step), then stands still until V has left her
+	if (!pet_approach_step(dt))
+	{
+		if (g_her.placed && (g_pet.pending || g_pet.playing))
+			g_her.vx = g_her.vy = g_her.speed = 0;
+		else if (!g_her.placed || (g_set.follow && !photo))
+			astra::follow::step(g_her, p, g_motion, dt, g_ground);
+	}
 	// ...but she poses for the photographer: she turns to its camera while the photo mode puts it in place (live
 	// 2026-12-08: facing V, she showed the photo mode her back; and its drone flies from V's eye to a spot before him in
 	// its first frames, so the camera the mode BEGINS at is still V's), then holds - the drone may fly round her for
