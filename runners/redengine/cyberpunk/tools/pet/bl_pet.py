@@ -4,7 +4,7 @@
 
 <rig.glb>: any clip of V's male rig exported by WolvenKit on the user's own machine (game data: never in git). Only
 the armature WolvenKit builds from the rig the glb names is used, in its rest pose; every key is ours: a standing
-body from the T-pose, both arms posed here, the camera aimed here. Nothing of the clip's own motion is read.
+body from the T-pose, both arms posed here, the camera held still. Nothing of the clip's own motion is read.
 
 Clips (30 fps, the workspot's auto-transition names):
   stand__astra_pet__01                                         the loop: the palm on top of her head slides left and
@@ -14,7 +14,7 @@ Clips (30 fps, the workspot's auto-transition names):
 
 The rig's helpers follow the pose (seen in the game's own clips): the hand IK joints (arm_*_ik,
 Torso_*Arm_Hand_IK_JNT) sit ON the hands, the pole joints 0.437 m from the elbow along its bend, and the FPP camera's
-Torso_fppCamera_Target_JNT is where V looks.
+Torso_fppCamera_Target_JNT is where V looks: held still at V's own standing camera (CAM).
 
 Her head: her head bone at K in V's frame, and the top of her hair as a height map over it, measured on her default
 body (vrm_dome.py --grid --span 9; drop_strands takes out the strand standing up from her crown: it bends under a
@@ -143,7 +143,11 @@ def top_at(x, y):
 
 
 SD = (F * 0.93 - R * 0.37).normalized()  # the fingers: forward and a little inward, the way the forearm heads
-LOOK = K + U * 0.20 + F * 0.25  # V looks just past her crown
+# V's own standing camera (its aim joint in the first frame of the game's entries from standing). The game takes a
+# workspot clip's camera as it is, with no blend in or out: a look or a height of ours was a jump of the whole picture
+# on the first and the last frame (measured 2026-12-15: 19 deg down at once, the body turned 8 deg at every pet).
+# So the camera stays here in every frame, and where V looks stays the player's.
+CAM = U * 1.600
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scn = bpy.context.scene
@@ -361,7 +365,7 @@ def set_m(name, m):
     upd()
 
 
-def sync_helpers(camera, look_s=1.0):
+def sync_helpers():
     for side in ('Right', 'Left'):
         lo = side.lower()
         hand = P[side + 'Hand'].matrix.copy()
@@ -375,10 +379,10 @@ def sync_helpers(camera, look_s=1.0):
             m = P[h].matrix.copy()
             m.translation = E + n * 0.437
             set_m(h, m)
-    if camera:
-        m = P['Torso_fppCamera_Target_JNT'].matrix.copy()
-        m.translation = LOOK_FWD.lerp(LOOK, look_s)
-        set_m('Torso_fppCamera_Target_JNT', m)
+    for name, at in (('Torso_fppCamera_Aim_JNT', CAM), ('Torso_fppCamera_Target_JNT', CAM + F)):
+        m = P[name].matrix.copy()
+        m.translation = at
+        set_m(name, m)
 
 
 LEAN = (('Spine2', 3.0), ('Neck1', 4.0), ('Head', 6.0))  # V bows a little towards her (deg, pitch down)
@@ -404,7 +408,6 @@ curl('Right', [10, 14, 9], 0, 0)
 base = snapshot()  # neutral: both arms down, hands relaxed
 W_DOWN = P['RightHand'].head.copy()
 Q_DOWN = P['RightHand'].matrix.to_quaternion()
-LOOK_FWD = P['Torso_fppCamera_Target_JNT'].head.copy()  # where the base pose looks
 
 # ---- the hand: palm down, fingers along SD, from whatever hand the base has
 apply(base)
@@ -555,14 +558,13 @@ def new_action(name):
     return act
 
 
-CAMERA = True
 made = []
 act = new_action(IDLE)
 TIPS = []
 for f in range(LOOP_N + 1):
     u = (f % LOOP_N) / LOOP_N
     place(u)
-    sync_helpers(CAMERA, 1.0)
+    sync_helpers()
     TIPS.append((f, [clear(t) for t in fingertips()] + [min(clear(t) for t in thumb_pts())],
                  [clear(k) for k in knuckles()], clear(P['RightHand'].head), P['RightHand'].head - K))
     key_all(f)
@@ -597,7 +599,7 @@ act = new_action(ENTRY)
 for f in range(INTRO_N + 1):
     t = f / INTRO_N
     reach(t)
-    sync_helpers(CAMERA, look_s=smoother(t))
+    sync_helpers()
     key_all(f)
 made.append(act)
 
@@ -605,7 +607,7 @@ act = new_action(EXIT)
 for k in range(EXIT_N + 1):
     t = k / EXIT_N
     reach(1 - t)
-    sync_helpers(CAMERA, look_s=smoother(1 - t))
+    sync_helpers()
     key_all(k)
 made.append(act)
 

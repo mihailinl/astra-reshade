@@ -1931,9 +1931,10 @@ double tick_clock(uint64_t sim_ticks, bool &sim)
 
 // ---- stage D lab: a workspot on V (the [debug] Pet* keys of AstraRED4.ini; nothing happens without them) ----
 // PetLab = <n>: a NEW non-zero n spawns PetEnt (an entity template holding a workWorkspotResourceComponent) at V's feet,
-// facing his way, and plays its PetComponent workspot on V (PetFreeCamera = 1: the player may look around); PetAnim, if
-// set, then jumps to that animation of the workspot. PetLab = 0 takes V out and despawns the device. Every signature it
-// calls is logged; a parameter of a type it cannot fill stops it with a log line (no guessing at a native's ABI).
+// facing his way, and plays its PetComponent workspot on V under the PetCamera flavour (freeCamera: the player may look
+// around); PetAnim, if set, then jumps to that animation of the workspot. PetLab = 0 takes V out and despawns the device.
+// Every signature it calls is logged; a parameter of a type it cannot fill stops it with a log line (no guessing at a
+// native's ABI).
 struct PetLab
 {
 	int said = 0;
@@ -2337,7 +2338,7 @@ void pet_hand_begin(const std::wstring &path, const Vector4 &ppos, const Quatern
 	g_hand.cz = ini_float(L"debug", L"PetIKCz", 1.15f, path);
 	g_hand.vz = ppos.Z;
 	g_hand.head_on = ini_float(L"debug", L"PetIKHead", 1, path) > 0;
-	g_hand.head_up = std::clamp(ini_float(L"debug", L"PetIKHeadUp", 0.0f, path), -0.2f, 0.6f);
+	g_hand.head_up = std::clamp(ini_float(L"debug", L"PetIKHeadUp", -0.06f, path), -0.2f, 0.6f);
 	g_hand.head_tau = std::clamp(ini_float(L"debug", L"PetIKHeadTau", 0.5f, path), 0.0f, 2.0f);
 	g_hand.head_known = false;
 	g_hand.head_said = false;
@@ -2615,23 +2616,28 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 		WideCharToMultiByte(CP_UTF8, 0, wb, -1, comp, sizeof comp, nullptr, nullptr);
 		GetPrivateProfileStringW(L"debug", L"PetAnim", L"", wb, 128, path.c_str());
 		WideCharToMultiByte(CP_UTF8, 0, wb, -1, anim, sizeof anim, nullptr, nullptr);
-		bool free_cam = ini_float(L"debug", L"PetFreeCamera", 0, path) > 0;
-		CName comp_name(comp);
+		// the workspot's camera "flavour" (the game's scripts name freeCamera, lockedCamera, unlockedCamera): freeCamera
+		// leaves the look to the player. PetSlide (s): V slides to the device's place over this long.
+		char flavour[64];
+		GetPrivateProfileStringW(L"debug", L"PetCamera", L"freeCamera", wb, 128, path.c_str());
+		WideCharToMultiByte(CP_UTF8, 0, wb, -1, flavour, sizeof flavour, nullptr, nullptr);
+		float slide = std::clamp(ini_float(L"debug", L"PetSlide", 0.0f, path), 0.0f, 3.0f);
+		CName comp_name(comp), flavour_name(flavour);
 		Handle<IScriptable> pl = player;
 		StackArgs_t args;
 		std::vector<ArgBox> boxes;
 		if (pet_args(play, args, boxes, [&](const std::string &tn, int nth) -> void * {
 				if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
 					return nth == 0 ? &g_pet.dev : nth == 1 ? &pl : nullptr;
-				if (tn == "Bool" && nth == 0)
-					return &free_cam;
-				if (tn == "CName" && nth == 0)
-					return &comp_name;
+				if (tn == "CName") // workspotStateFlavourName, actorDataCompName (then deviceDataCompName, syncSlotName: none)
+					return nth == 0 ? &flavour_name : nth == 1 ? &comp_name : nullptr;
+				if (tn == "Float" && nth == 0)
+					return &slide;
 				return nullptr;
 			}))
 		{
 			const bool ok = ExecuteFunction(ws.GetPtr(), play, nullptr, args);
-			logf("pet: PlayInDevice(component %s, free camera %d) ok=%d", comp, free_cam, ok);
+			logf("pet: PlayInDevice(camera %s, component %s, slide %.2f s) ok=%d", flavour, comp, slide, ok);
 			g_pet.playing = ok;
 			if (ok)
 			{

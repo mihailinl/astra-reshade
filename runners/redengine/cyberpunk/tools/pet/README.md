@@ -1,9 +1,12 @@
 # V pets Astra: the clip and device pipeline (stage D, lab)
 
-V stands by Astra and rests his right hand on her head. In first person the camera follows the clip and looks
-down at her. She stands under the palm and plays her own petted reaction (`head_stroke_start` /
-`head_stroke_end`). The game plays the clip through a **workspot** on a small device entity that the core
-spawns beside V.
+V stands by Astra and rests his right hand on her head. She stands under the palm and plays her own petted
+reaction (`head_stroke_start` / `head_stroke_end`). The game plays the clip through a **workspot** on a small
+device entity that the core spawns beside V.
+
+The clip holds V's camera still at his own standing camera: the game takes a workspot clip's camera with no
+blend, so any look of ours would be a jump on the first and the last frame. The look stays the player's
+(`PetCamera=freeCamera`).
 
 ## What may and may not go into git
 
