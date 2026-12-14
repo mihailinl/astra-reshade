@@ -7,8 +7,8 @@
 
 It fails (exit 1, one line per fault) when:
 - a file is not on the list (`ALLOWED`): nothing but astra\\pet\\astra_pet.{anims,ent,workspot};
-- an animset holds a clip that is not our one (`CLIPS`), or carries the game's fallback data (a fallback
-  buffer, fallback frames), or any file carries embedded files;
+- an animset holds a clip that is not our one (`CLIPS`), or its fallback frames are not our clip's own two (its
+  first and last pose are one pose, and nothing else is in the buffer), or any file carries embedded files;
 - the entity holds anything but its game object and one workspot component;
 - any resource path points outside astra\\pet\\, except V's two rigs, which an animset and a workspot must name.
 A game clip that rides along in an animset (the lab's did: an import keeps what its input animset has) is exactly
@@ -16,6 +16,9 @@ what this catches. Build the release only with build_release.ps1, which runs thi
 import json
 import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
+from fallback_frames import decode, rot_far  # noqa: E402
 
 ALLOWED = {
     'astra\\pet\\astra_pet.anims',
@@ -65,6 +68,24 @@ def types_in(o, out):
     return out
 
 
+def fallback_faults(root):
+    """Our clip starts and ends at one standing pose: its two fallback frames are one pose, and the buffer holds no more."""
+    if not root.get('fallbackAnimDataBuffer'):
+        return ['no fallback frames (fallback_frames.py): the first frame of the clip would show the reference pose']
+    try:
+        poses = decode(root)
+    except (ValueError, KeyError, IndexError, TypeError) as e:
+        return ['fallback frames that do not read: %s' % e]
+    if len(poses) != 2 or len(root['fallbackAnimFrameDescs']) != 1:
+        return ['%d fallback frames of %d kinds, want our two of one' % (len(poses), len(root['fallbackAnimFrameDescs']))]
+    (p0, r0), (p1, r1) = poses
+    far = max([max(abs(a - b) for a, b in zip(p0[j], p1[j])) for j in p0] + [0.0])
+    turn = max([rot_far(r0[j], r1[j]) for j in r0] + [0.0])
+    if far > 0.003 or turn > 0.002:
+        return ['fallback frames of two poses (%.3f m, %.4f apart): not our clip\'s' % (far, turn)]
+    return []
+
+
 def check(files_dir, json_dir):
     faults = []
     rel = files_under(files_dir)
@@ -106,10 +127,7 @@ def check(files_dir, json_dir):
                     faults.append('%s: a clip that is not ours: %s' % (r, n))
             if sorted(names) != sorted(CLIPS):
                 faults.append('%s: clips %s, want exactly %s' % (r, sorted(names), sorted(CLIPS)))
-            if root.get('fallbackAnimDataBuffer') is not None:
-                faults.append('%s: a fallback anim data buffer (the game\'s)' % r)
-            if root.get('fallbackAnimFrameDescs'):
-                faults.append('%s: fallback frames %d' % (r, len(root['fallbackAnimFrameDescs'])))
+            faults += ['%s: %s' % (r, f) for f in fallback_faults(root)]
         elif ext == '.ent':
             comps = root.get('components', [])
             ctypes = [c.get('$type') for c in comps]

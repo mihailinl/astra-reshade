@@ -9,9 +9,11 @@ It is ONE clip: V reaches out, strokes her three times, takes his hand back (5.3
 the game's auto-transition names the game played the loop only: his hand was on her and off her within 0.25 s.
 
 The clip keeps V's camera at his own standing camera and turns it down to her and back. The game takes a workspot
-clip's camera with no blend, so the clip starts and ends at exactly the standing view. `PetCamera=lockedCamera` (the
-doors' flavour) eases the player's own pitch to level meanwhile. The camera's control joint sits 0.20 m behind the
-camera, as in the game's clips: at 0 the game lifted the picture by 0.2 m x sin(the player's pitch) at once.
+clip's camera with no blend, so the clip starts and ends at exactly the standing view. `PetCamera=freeCamera`
+leaves the player his own look on top, no lower than 12.5 degrees down; the clip's 22 degrees go with that limit as it
+sets in (the doors' `lockedCamera` takes his pitch to level: the view nodded up by 20 degrees and down again). The
+camera's control joint sits 0.20 m behind the camera, as in the game's clips: at 0 the game lifted the picture by
+0.2 m x sin(the player's pitch) at once.
 
 ## What may and may not go into git
 
@@ -54,6 +56,10 @@ scratch folder outside the repo.
    `dotnet run --project import_anims -- <WolvenKit dir> <pet.x.glb> <empty .anims> <out .anims>`.
    - Set `WK_GAME_EXE=<Cyberpunk2077.exe>` so the rig is found in the game's archives (read-only).
    - WolvenKit's `appsettings.json` must sit beside the built exe.
+   Then write its **fallback frames** (the pose shown until the clip's data is streamed in): serialize the animset,
+   `py -I fallback_frames.py <pet_ik.x.glb> <rig.json> <in.anims.json> <out.anims.json>`, deserialize it. WolvenKit's
+   import writes none, and the game then shows the rig's reference pose for the clip's first frame: V's view jumped
+   up by 14 cm for one frame when he looked down at her.
 6. **Write the device:** `py -I make_prod.py <json dir>`, then
    `WolvenKit.CLI convert deserialize <json dir>\astra\pet -o <bin dir>`.
 7. **Pack:** put the files in `astra\pet\` under a folder, then run `WolvenKit.CLI pack <folder> -o <dir>`. The
@@ -115,7 +121,7 @@ uncommitted changes. `check_release.py` gates the files before packing and the u
 
 - a file off the list;
 - a clip that is not ours;
-- the game's fallback animation data;
+- fallback frames that are not our clip's own two;
 - embedded files;
 - an entity with more than its workspot component;
 - a resource outside `astra\pet\` (V's two rigs aside).

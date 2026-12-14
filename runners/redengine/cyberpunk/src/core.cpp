@@ -2597,11 +2597,11 @@ void pet_lab(const Handle<IScriptable> &player, const Vector4 &ppos, const Quate
 		char comp[128];
 		GetPrivateProfileStringW(L"debug", L"PetComponent", L"playerWorkspot", wb, 128, path.c_str());
 		WideCharToMultiByte(CP_UTF8, 0, wb, -1, comp, sizeof comp, nullptr, nullptr);
-		// the workspot's camera "flavour" (the game's scripts name freeCamera, lockedCamera, unlockedCamera): lockedCamera
-		// eases the player's own look to level and leaves the view to the clip, as at the game's doors; freeCamera holds
-		// his pitch to 12 degrees down. PetSlide (s): V slides to the device's place over this long.
+		// the workspot's camera "flavour" (the game's scripts name freeCamera, lockedCamera, unlockedCamera): freeCamera leaves
+		// the player his own look, no lower than 12.5 degrees down; the clip looks down by the rest. lockedCamera takes his
+		// look to level and leaves the view to the clip, as at the game's doors. PetSlide (s): V slides to the device's place over this long.
 		char flavour[64];
-		GetPrivateProfileStringW(L"debug", L"PetCamera", L"lockedCamera", wb, 128, path.c_str());
+		GetPrivateProfileStringW(L"debug", L"PetCamera", L"freeCamera", wb, 128, path.c_str());
 		WideCharToMultiByte(CP_UTF8, 0, wb, -1, flavour, sizeof flavour, nullptr, nullptr);
 		float slide = std::clamp(ini_float(L"debug", L"PetSlide", 0.0f, path), 0.0f, 3.0f);
 		CName comp_name(comp), flavour_name(flavour);

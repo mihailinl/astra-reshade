@@ -145,11 +145,16 @@ def top_at(x, y):
 SD = (F * 0.93 - R * 0.37).normalized()  # the fingers: forward and a little inward, the way the forearm heads
 # V's own standing camera (its aim joint in the first frame of the game's entries from standing), where the clip keeps
 # it: the game takes a clip's camera as it is, with no blend in or out, so the clip starts and ends at the standing
-# camera, level (the workspot's lockedCamera eases the player's own pitch to level meanwhile).
+# camera, level; the player's own look stays on top of it.
 CAM = U * 1.600
 CAM_BACK = 0.20  # the control joint behind it (0 here lifted the camera by 0.2 m x sin(the player's pitch) at once)
 BODY_BACK = 0.20  # V's standing body behind the device's point, as in the game's clips; he leans in as he reaches
-LOOK_DOWN, LOOK_RIGHT = 32.0, 8.0  # where V looks while he strokes her (deg): her crown and his hand in the picture
+# Where V looks while he strokes her (deg, from his own look): her crown and his hand in the picture. The workspot's
+# freeCamera lets the player's pitch go no lower than -12.5, and closes in on that from 88 down by exp(-t / 0.19 s); the
+# clip looks down as that limit lifts a look that was on her, over LOOK_IN seconds, so the two together go from where
+# he looked to -34.5 with no nod on the way (32 down over the whole reach, under lockedCamera, lifted V's view by 20
+# degrees and put it down again).
+LOOK_DOWN, LOOK_RIGHT, LOOK_IN = 22.0, 8.0, 0.75
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scn = bpy.context.scene
@@ -620,7 +625,7 @@ prev_q.clear()
 for f in range(INTRO_N):
     t = f / INTRO_N
     reach(t)
-    sync_helpers(smoother(t))
+    sync_helpers(smoother(f / FPS / LOOK_IN))
     key_all(f)
 prev_q.clear()
 for k in range(1, OUTRO_N + 1):

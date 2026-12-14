@@ -52,6 +52,13 @@ Copy-Item -LiteralPath (Join-Path $wkDir 'appsettings.json') -Destination $imp -
 $env:WK_GAME_EXE = $exe
 & "$imp\import_anims.exe" $wkDir "$w\pet_ik.x.glb" "$w\empty\astra_pet.anims" "$Out\pack\astra\pet\astra_pet.anims" | Select-String 'total|ok=' | ForEach-Object { $_.Line }
 Must 'import_anims'
+# the pose shown until the clip's data is streamed in: the clip's own first and last (WolvenKit's import writes none)
+$a = "$Out\pack\astra\pet\astra_pet.anims"
+New-Item -ItemType Directory -Force "$w\fallback\in", "$w\fallback\out" | Out-Null
+& $WolvenKit convert serialize $a -o "$w\fallback\in" | Select-Object -Last 1; Must 'serialize the animset'
+py -I "$here\fallback_frames.py" "$w\pet_ik.x.glb" $RigJson "$w\fallback\in\astra_pet.anims.json" "$w\fallback\out\astra_pet.anims.json" | Select-Object -Last 1; Must 'fallback_frames.py'
+Remove-Item -LiteralPath $a
+& $WolvenKit convert deserialize "$w\fallback\out\astra_pet.anims.json" -o "$Out\pack\astra\pet" | Select-Object -Last 1; Must 'deserialize the animset'
 
 # 3. the device (make_prod.py): the workspot and the entity, written from scratch
 Step 'device'
