@@ -128,6 +128,7 @@ static const int AstraFramePrevClip2 = 20;
 static const int AstraFramePrevClip3 = 21;
 static const int AstraFrameMotion = 22;
 static const int AstraFrameHerMoved = 23;
+static const int AstraFrameTouch = 24;
 #define ASTRA_FRAME(i) tex2Dfetch(sAstraFrame, int2(i, 0))
 // drawn into the game's upscaler's input (before its antialiasing): each pixel is ONE sample of the frame, at its centre
 // moved by the upscaler's jitter, and the upscaler averages the samples over frames
@@ -146,6 +147,9 @@ static const int AstraFrameHerMoved = 23;
 // ... how far she moved since the pass before (the game camera's space, metres), and whether that is known
 #define AstraHerMoved ASTRA_FRAME(AstraFrameHerMoved).xyz
 #define AstraHerMovedKnown (ASTRA_FRAME(AstraFrameHerMoved).w > 0.5)
+// what touches her (the player's hand on her head): its point in the game camera's space, metres (xyz), and how far
+// around it she is tested with no depth bias (w; 0: nothing touches her)
+#define AstraTouch ASTRA_FRAME(AstraFrameTouch)
 // she is drawn this frame
 #define AstraActive (ASTRA_FRAME(AstraFramePlanes).w > 0.5)
 // drawn into the game's HDR scene colour, before its tonemapper (else onto the presented picture)
@@ -1025,6 +1029,19 @@ sampler sAstraMask { Texture = AstraMaskTex; MinFilter = POINT; MagFilter = POIN
 texture AstraMaskPrevTex { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RG16F; };
 sampler sAstraMaskPrev { Texture = AstraMaskPrevTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
 
+/// How much of the depth bias holds at her point `z` metres off here: all of it, and none around what touches her. The
+/// bias lets her soles show through the ground they sink into; over a hand laid on her head it drew her hair on top of
+/// every part of the hand under 4 cm thick - the fingers and most of the palm - so the hand showed only while it hung in
+/// the air over her (V's hand in Cyberpunk, 2026-12-15).
+float bias_share(float2 uv, float z)
+{
+	const float4 touch = AstraTouch;
+	if (touch.w <= 0.0)
+		return 1.0;
+	const float3 p = float3((uv.x * 2.0 - 1.0) * AstraWarpTan.x * BUFFER_WIDTH * BUFFER_RCP_HEIGHT, (1.0 - uv.y * 2.0) * AstraWarpTan.x, -1.0) * z;
+	return smoothstep(touch.w, touch.w * 1.5, distance(p, touch.xyz));
+}
+
 /// Where she is under this pixel (her picture's uv, her depth, her coverage) and, this frame: how much of her shows in
 /// front of the game's surfaces (kNotHer where she isn't) and how much her shadow darkens the game's surface here.
 void PS_HerAt(float4 pos : SV_Position, float2 uv : TEXCOORD, out float4 outAt : SV_Target0, out float2 outMask : SV_Target1)
@@ -1077,7 +1094,10 @@ void PS_HerAt(float4 pos : SV_Position, float2 uv : TEXCOORD, out float4 outAt :
 	// behind the game's surfaces (and another compositor's, where it drew nearer)
 	float visible = 1.0;
 	if (astra.a > 0.0)
-		visible = input ? (za < zh + allow ? 1.0 : 0.0) : sampled ? her_visibility_sampled(uv, za, gz, allow) : her_visibility(uv, za, allow);
+	{
+		const float bias = allow * bias_share(suv, za);
+		visible = input ? (za < zh + bias ? 1.0 : 0.0) : sampled ? her_visibility_sampled(uv, za, gz, bias) : her_visibility(uv, za, bias);
+	}
 #ifdef ASTRA_OCCLUDER_TEX
 	if (AstraOccluderActive)
 	{

@@ -84,6 +84,8 @@ namespace layer
 		double g_feet[3] = {};
 		uint64_t g_feetFrame = 0;
 		bool g_feetKnown = false;
+		// the last touch on her a provider told (its point, absolute world): what touches her hides her exactly
+		provider::Touch g_touch;
 		constexpr double kStepM = 0.75; // further in one frame is no step but a teleport: she is taken as standing still
 		// ... and the game's tone curve measured (ASTRASHOWN, shown_at_present): the picture it presented, copied at the
 		// Present after a pass into the upscaler's input ran - the effect pairs it with the scene colour it sampled in that
@@ -804,6 +806,19 @@ namespace layer
 					v.shadow = shadow;
 				}
 				v.sun = sun_map;
+
+				// what touches her: its place in the presented camera's space, and how far around it the bias is off
+				provider::Touch touch;
+				if (provider::state().touch.read(touch) && touch.on)
+					g_touch = touch;
+				if (g_touch.on)
+				{
+					const float d[3] = {float(g_touch.pos[0] - host.pos[0]), float(g_touch.pos[1] - host.pos[1]), float(g_touch.pos[2] - host.pos[2])};
+					to_camera(host, d, v.touch);
+					v.touch_reach = provider::touch_reach(g_touch.r, provider::now_ms() - g_touch.at_ms);
+					if (v.touch_reach <= 0.0f)
+						g_touch.on = false;
+				}
 			}
 			// the game's upscaler's jitter: where in each pixel its depth was sampled this frame (asked at every run: it ages there)
 			{

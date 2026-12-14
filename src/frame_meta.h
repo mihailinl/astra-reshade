@@ -60,6 +60,9 @@ namespace frame_meta
 	constexpr int kPrevClip3 = 21;
 	constexpr int kMotion = 22;
 	constexpr int kHerMoved = 23;
+	// what touches her (astra_provider_touch: the player's hand on her head), in the game camera's space (xyz; metres), and
+	// how far around it she is tested with no depth bias (w; provider::touch_reach; 0: nothing touches her)
+	constexpr int kTouch = 24;
 
 	struct Values
 	{
@@ -87,6 +90,7 @@ namespace frame_meta
 		bool motion = false, camera_motion = false; // the matrix is known (input only); the game's vectors include its camera's motion
 		float her_moved[3] = {0, 0, 0};
 		bool her_moved_known = false;
+		float touch[3] = {0, 0, 0}, touch_reach = 0.0f;
 	};
 
 	inline void put(float *out, int texel, float x, float y, float z, float w)
@@ -136,5 +140,6 @@ namespace frame_meta
 			put(out, kPrevClip0 + r, v.prev_clip[r][0], v.prev_clip[r][1], v.prev_clip[r][2], v.prev_clip[r][3]);
 		put(out, kMotion, v.mvec_scale[0], v.mvec_scale[1], motion ? 1.0f : 0.0f, motion && v.camera_motion ? 1.0f : 0.0f);
 		put(out, kHerMoved, v.her_moved[0], v.her_moved[1], v.her_moved[2], motion && v.her_moved_known ? 1.0f : 0.0f);
+		put(out, kTouch, v.touch[0], v.touch[1], v.touch[2], v.touch_reach);
 	}
 }

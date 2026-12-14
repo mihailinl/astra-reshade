@@ -1842,8 +1842,8 @@ static void test_her_edge()
 	// the filtered test at presentation and before a tonemapper; the one hard test only into the upscaler's input, where each
 	// pixel is one sample and the upscaler averages them (a hard test of a pixel's centre cut her feet into blocks in
 	// Scarlet Skips)
-	CHECK(std::regex_search(fx, std::regex(R"(visible = input \? \(za < zh \+ allow \? 1\.0 : 0\.0\) : sampled \? her_visibility_sampled\(uv, za, gz, allow\) : her_visibility\(uv, za, allow\);)")));
-	CHECK(fx.find("za < zh + allow ?") == fx.rfind("za < zh + allow ?"));
+	CHECK(std::regex_search(fx, std::regex(R"(visible = input \? \(za < zh \+ bias \? 1\.0 : 0\.0\) : sampled \? her_visibility_sampled\(uv, za, gz, bias\) : her_visibility\(uv, za, bias\);)")));
+	CHECK(fx.find("za < zh + bias ?") == fx.rfind("za < zh + bias ?"));
 	// the effect's cover_scene is tone::cover_scene: both ends exact, the mix in display space, each end's round trip error
 	// carried by its own weight
 	const auto body = [&fx](const char *head) {
@@ -2387,6 +2387,18 @@ static void test_frame_meta()
 	mv.input = true, mv.motion = false; // no matrix known: neither her vectors nor her step
 	frame_meta::pack(mv, t);
 	CHECK(at(frame_meta::kMotion, 2) == 0.0f && at(frame_meta::kHerMoved, 3) == 0.0f);
+	// what touches her: nothing by default; then its place and how far around it the depth bias is off
+	CHECK(at(frame_meta::kTouch, 3) == 0.0f);
+	mv.touch[1] = -0.4f, mv.touch[2] = -0.7f, mv.touch_reach = 0.27f;
+	frame_meta::pack(mv, t);
+	CHECK(at(frame_meta::kTouch, 1) == -0.4f && at(frame_meta::kTouch, 2) == -0.7f && at(frame_meta::kTouch, 3) == 0.27f);
+	// ...whole while the touch is told and a little after, then down to nothing with no step
+	CHECK(provider::touch_reach(0.12f, 0) == 0.12f + provider::kTouchReach);
+	CHECK(provider::touch_reach(0.12f, provider::kTouchHoldMs) == 0.12f + provider::kTouchReach);
+	CHECK(provider::touch_reach(0.12f, 2 * provider::kTouchHoldMs) == 0.0f && provider::touch_reach(0.12f, 1000000) == 0.0f);
+	for (int64_t ms = 0; ms < 2 * provider::kTouchHoldMs; ms += 10)
+		CHECK(provider::touch_reach(0.12f, ms) >= provider::touch_reach(0.12f, ms + 10) &&
+			  provider::touch_reach(0.12f, ms) - provider::touch_reach(0.12f, ms + 10) < 0.02f);
 
 	std::ifstream f(ASTRA_FX);
 	CHECK(f.good());
@@ -2404,7 +2416,7 @@ static void test_frame_meta()
 		{"SunParams", frame_meta::kSunParams}, {"DepthScale", frame_meta::kDepthScale}, {"Jitter", frame_meta::kJitter},
 		{"JitterPrev", frame_meta::kJitterPrev}, {"Input", frame_meta::kInput}, {"PrevClip0", frame_meta::kPrevClip0},
 		{"PrevClip1", frame_meta::kPrevClip1}, {"PrevClip2", frame_meta::kPrevClip2}, {"PrevClip3", frame_meta::kPrevClip3},
-		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}};
+		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}, {"Touch", frame_meta::kTouch}};
 	for (const auto &x : texels)
 	{
 		std::smatch m;
@@ -2427,7 +2439,8 @@ static void test_frame_meta()
 		{"AstraInput", "Input", "x"}, {"AstraInputDepth", "Input", "y"}, {"AstraTonePair", "Input", "z"}, {"AstraInputMv", "Input", "w"},
 		{"AstraPrevClip0", "PrevClip0", ""}, {"AstraPrevClip1", "PrevClip1", ""}, {"AstraPrevClip2", "PrevClip2", ""},
 		{"AstraPrevClip3", "PrevClip3", ""}, {"AstraMvecScale", "Motion", "xy"}, {"AstraMotionKnown", "Motion", "z"},
-		{"AstraCameraMotion", "Motion", "w"}, {"AstraHerMoved", "HerMoved", "xyz"}, {"AstraHerMovedKnown", "HerMoved", "w"}};
+		{"AstraCameraMotion", "Motion", "w"}, {"AstraHerMoved", "HerMoved", "xyz"}, {"AstraHerMovedKnown", "HerMoved", "w"},
+		{"AstraTouch", "Touch", ""}};
 	for (const auto &r : reads)
 	{
 		const std::string want = std::string(R"(#define )") + r.macro + R"(\s+\(?ASTRA_FRAME\(AstraFrame)" + r.texel + R"(\))" +

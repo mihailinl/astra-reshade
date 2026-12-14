@@ -92,6 +92,17 @@ namespace provider
 	constexpr int64_t kTouchStaleMs = 250;
 	/// Her engine's bound on a touch's radius (MAX_TOUCH_RADIUS), metres.
 	constexpr float kMaxTouchRadius = 0.5f;
+	/// How far around a touch's point what touches her hides her exactly, with no depth bias (metres; the effect's
+	/// AstraTouch): its radius and kTouchReach past it - the point may be a wrist, the fingers lie ahead of it. Whole while
+	/// the touch is told and kTouchHoldMs after, then down to 0 over as long: the hand is still close to her as it leaves,
+	/// and her hair may not jump over it at once.
+	constexpr float kTouchReach = 0.15f;
+	constexpr int64_t kTouchHoldMs = 300;
+	inline float touch_reach(float r, int64_t since_ms)
+	{
+		const float left = 1.0f - float(since_ms - kTouchHoldMs) / float(kTouchHoldMs);
+		return (r + kTouchReach) * (left > 1.0f ? 1.0f : left < 0.0f ? 0.0f : left);
+	}
 	/// A touch the engine can take: a finite point and a radius from 0 to kMaxTouchRadius (an absent point is the end, always).
 	inline bool touch_ok(const double *pos, float r)
 	{
