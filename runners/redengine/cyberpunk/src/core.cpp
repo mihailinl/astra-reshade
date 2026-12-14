@@ -1873,6 +1873,7 @@ void cam_trace(const Transform &cam)
 	logf("pet cam %s +%llu ms: pos %.3f %.3f %.3f yaw %.2f pitch %.2f", g_cam_trace_what,
 		static_cast<unsigned long long>(now - g_cam_trace_t0), cam.position.X, cam.position.Y, cam.position.Z,
 		std::atan2(fw.x, fw.y) * deg, std::asin(std::clamp(fw.z, -1.0, 1.0)) * deg);
+	g_log_lines--; // a line a frame, only when asked for: it may not use up the log's lines
 }
 
 void probe(const Transform &cam, float fov)
@@ -2184,7 +2185,7 @@ struct PetHand
 	float fx = 0, fy = 1, rx = 1, ry = 0; // V's forward and right when he began
 	float cx = 0.10f, cy = 0.50f, cz = 1.15f; // the clip's head bone in V's model space (right, forward, up)
 	// her head (provider API 10), smoothed; the hand lies `head_up` higher (PetIKHeadUp) than in the clip
-	float head_up = -0.06f, head_tau = 0.5f;
+	float head_up = -0.035f, head_tau = 0.5f;
 	bool head_known = false, head_said = false;
 	double head[3] = {};
 	ULONGLONG head_at = 0;
@@ -2336,7 +2337,7 @@ void pet_hand_begin(const std::wstring &path, const Vector4 &ppos, const Quatern
 	g_hand.cy = ini_float(L"debug", L"PetIKCy", 0.50f, path);
 	g_hand.cz = ini_float(L"debug", L"PetIKCz", 1.15f, path);
 	g_hand.root[0] = ppos.X, g_hand.root[1] = ppos.Y, g_hand.root[2] = ppos.Z;
-	g_hand.head_up = std::clamp(ini_float(L"debug", L"PetIKHeadUp", -0.06f, path), -0.2f, 0.6f);
+	g_hand.head_up = std::clamp(ini_float(L"debug", L"PetIKHeadUp", -0.035f, path), -0.2f, 0.6f);
 	g_hand.head_tau = std::clamp(ini_float(L"debug", L"PetIKHeadTau", 0.5f, path), 0.0f, 2.0f);
 	g_hand.head_known = false;
 	g_hand.head_said = false;

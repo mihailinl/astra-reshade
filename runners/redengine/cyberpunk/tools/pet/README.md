@@ -90,8 +90,9 @@ under.
 
 The core's keys (`[debug]`):
 - `PetIK=1` turns the aim on. `PetIKHeadTau` (0.5 s) is the smoothing.
-- `PetIKHeadUp` (-0.06 m) lays the hand lower than on the map in `bl_pet.py`: her head bows under the palm. Measured in
-  the add-on's contact view (`DebugView=9`): at 0 the palm hangs 6-8 cm over her hair, at -0.06 it lies on it.
+- `PetIKHeadUp` (-0.035 m) lays the hand lower than on the map in `bl_pet.py`: her head bows under the palm. Seen in the
+  plain view: at 0 the palm hangs over her hair, at -0.06 the fingers sink into it (stumps, finger tips coming out of the
+  hair), at -0.045 their tips still do. The add-on's contact view (`DebugView=9`) shows the distance in 2 cm bands.
 - `PetIKCx/Cy/Cz` is K. The core logs `wrist from her head: right/fwd/up`; compare it with the clip's numbers that
   `bl_pet.py` prints.
 - `PetTouchLead` (0.06 s) sends the touch that far ahead along the hand's velocity, for her picture coming back a few
