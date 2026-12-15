@@ -27,10 +27,17 @@ schema = 1
 [integration]
 id = "astra.witcher3"
 name = "Astra in The Witcher 3"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["KNICE", "mihailinl"]
 license = "MIT AND BSD-3-Clause AND CC0-1.0" # ours: MIT; ReShade: BSD-3-Clause; ReShade.fxh: CC0-1.0
 repo = "https://github.com/mihailinl/astra-reshade"
+
+# What she does in this game, for the catalogue and Astra's Games page: one string per language, at most 600
+# characters. No Games switch is named: nothing here acts in the game. A launcher that does not know the table
+# ignores it.
+[integration.description]
+en = "Walks beside Geralt, steps around fences and walls, casts a shadow in the sun. Hides while Geralt rides, sails, swims or talks, then is back beside him. Knows Geralt's region, the hour, foul weather and whether he is fighting. Notices when Geralt is hurt or dies and when a tracked objective is done."
+ru = "Ходит рядом с Геральтом, обходит заборы и стены, отбрасывает тень на солнце. Прячется, пока Геральт верхом, в лодке, плывёт или говорит, и потом снова рядом. Знает, в каком краю Геральт, который час, есть ли непогода и идёт ли бой. Замечает, когда Геральт ранен или погиб и когда выполнена цель задания."
 
 # the [[config_writes]] row below hands the add-on the avatar bridge's ${bridge_token}: "presentation" allows it
 [integration.capabilities]
