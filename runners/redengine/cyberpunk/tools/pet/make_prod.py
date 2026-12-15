@@ -48,9 +48,14 @@ def tags():
     return {'$type': 'redTagList', 'tags': []}
 
 
+# WolvenKit's JSON header, the same at every build: no export date (deserialize leaves it out of the CR2W bytes
+# either way; make_prod_animset.py writes the same header)
+HEADER = {'WolvenKitVersion': '9.1.1', 'WKitJsonVersion': '0.0.9', 'GameVersion': 2310, 'DataType': 'CR2W',
+          'ArchiveFileName': ''}
+
+
 def doc(root):
-    return {'Header': {'WolvenKitVersion': '9.1.1', 'WKitJsonVersion': '0.0.9', 'GameVersion': 2310,
-                       'ExportedDateTime': '2026-12-12T00:00:00Z', 'DataType': 'CR2W', 'ArchiveFileName': ''},
+    return {'Header': dict(HEADER),
             'Data': {'Version': 195, 'BuildVersion': 0, 'RootChunk': root, 'EmbeddedFiles': []}}
 
 

@@ -1534,18 +1534,29 @@ struct ToolGame
 	bool looked = false;
 };
 
-CBaseFunction *fn_of(CClass *cls, const char *name, std::initializer_list<const char *> params, const char *ret)
+bool is_handle(rtti::IType *type)
 {
-	CBaseFunction *fn = cls ? cls->GetFunction(name) : nullptr;
+	return type && type_name(type).rfind("handle:", 0) == 0;
+}
+
+// Has `fn` these parameter types and this return type (nullptr: none; `any_handle`: a handle of any class)?
+bool sig_is(CBaseFunction *fn, std::initializer_list<const char *> params, const char *ret, bool any_handle = false)
+{
 	if (!fn || fn->params.size() != params.size())
-		return nullptr;
+		return false;
 	uint32_t i = 0;
 	for (const char *p : params)
 		if (type_name(fn->params[i++]->type) != p)
-			return nullptr;
-	if (ret ? !fn->returnType || type_name(fn->returnType->type) != ret : fn->returnType != nullptr)
-		return nullptr;
-	return fn;
+			return false;
+	if (any_handle)
+		return fn->returnType && is_handle(fn->returnType->type);
+	return ret ? fn->returnType && type_name(fn->returnType->type) == ret : fn->returnType == nullptr;
+}
+
+CBaseFunction *fn_of(CClass *cls, const char *name, std::initializer_list<const char *> params, const char *ret)
+{
+	CBaseFunction *fn = cls ? cls->GetFunction(name) : nullptr;
+	return sig_is(fn, params, ret) ? fn : nullptr;
 }
 
 IScriptable *transactions()
@@ -1969,8 +1980,12 @@ struct Pet
 	double from_x = 0, from_y = 0;                   // V as it began
 	ULONGLONG come_until = 0;
 	ent::EntityID id{}; // the device
-	Handle<IScriptable> dev;
+	WeakHandle<IScriptable> dev;    // weak: a load takes it with its world
+	WeakHandle<IScriptable> player; // V as it began, for the core's exit to let him go
 	ULONGLONG made_at = 0, drop_at = 0, seen_at = 0;
+	uint64_t made_sim = 0; // the simulation clock as the device was asked for (0: not read)
+	int fails = 0;         // pets in a row that failed on the way to the clip (pet_failed)
+	int drop_tries = 0;    // times the device's removal waited for V to leave its workspot
 	double clip_t0 = 0; // when his clip began (clock_s)
 	int lab = 0;        // [debug] PetLab as last read
 	ULONGLONG lab_at = 0;
@@ -1986,12 +2001,14 @@ struct PetPrompt
 	astra::pet_prompt::Prompt when;
 	bool looked = false;
 	bool able = false;   // every part of it is there: Codeware, our archive, the listener's class, the game's types
+	bool benched = false; // off after repeated failures (pet_failed, a widget it will not stay in), until a load
 	bool up = false;     // our hub is in the game's blackboard
 	std::atomic<bool> up_now{ false }, pressed{ false }; // the keys come on the game's input thread
 	std::atomic<int> key{ 0 };                           // his key for the first choice (EInputKey)
 	int down = 0;                                        // the key he holds since the prompt is up (that thread's)
 	CClass *hub = nullptr, *info = nullptr, *dialogs = nullptr, *loot = nullptr;
 	CBaseFunction *event_key = nullptr, *event_action = nullptr, *hear = nullptr, *unhear = nullptr; // Codeware's
+	CClass *event_cls = nullptr; // KeyInputEvent: what the listener is told of
 	Handle<IScriptable> listener;
 	WeakHandle<IScriptable> widget; // the game's, that draws it
 	CBaseFunction *move = nullptr;
@@ -2001,6 +2018,14 @@ struct PetPrompt
 } g_prompt;
 constexpr int32_t kPromptId = -77041; // no hub of the game's has it
 constexpr int32_t kInCombat = 1, kLocomotionDefault = 0, kSceneTier1 = 1, kVisionFocus = 1; // gamePSM*, game 2.5
+// As the last frame read them (core_tick): V's world on screen and running (no menu, load, photo mode, pop-up or
+// vehicle), and the simulation clock (10 M ticks a second in play, still in a menu or on a loading screen)
+bool g_world_now = false;
+uint64_t g_sim_now = 0;
+// The core is going (astra_core_exit): a key on the game's input thread does nothing more
+std::atomic<bool> g_core_exiting{ false };
+// `petting` as last said to her engine (pet_petting); -1: never
+int g_petting_said = -1;
 
 // The clock his clip is timed by (seconds): the world's, as the last frame read it (tick_clock), so a menu over the pet
 // holds it with his clip; the performance counter where the game's own is not read.
@@ -2108,8 +2133,8 @@ bool pet_spawn_codeware(const char *ent_path, const Vector4 &pos, const Quaterni
 		logf("pet: DynamicEntitySpec props:%s", line.c_str());
 		logf("pet: DynamicEntitySystem %s", fn_sig(create).c_str());
 	}
-	if (!create || create->params.size() != 1 || !create->returnType ||
-		type_name(create->returnType->type) != "entEntityID")
+	if (!create || create->params.size() != 1 || type_name(create->params[0]->type) != "handle:DynamicEntitySpec" ||
+		!create->returnType || type_name(create->returnType->type) != "entEntityID")
 	{
 		logf("pet: CreateEntity not as expected - not called");
 		return false;
@@ -2210,7 +2235,7 @@ struct PetHand
 	bool looked = false, on = false, said = false, warned = false, cued = false, cue_ok = true;
 	CBaseFunction *find = nullptr, *slot = nullptr;
 	CClass *slot_class = nullptr;
-	Handle<IScriptable> comp;
+	WeakHandle<IScriptable> comp; // weak: a load takes it with V
 	float r = 0.12f;
 	ULONGLONG log_at = 0;
 	bool touch_over = false; // his palm has left her (pet_clip::touching), the clip still takes his arm back
@@ -2260,7 +2285,7 @@ void pet_cue_end()
 // pack holds her still on it, so her own idles do not move her head from under his hand. Said when it changes.
 void pet_petting(bool on)
 {
-	static int said = -1;
+	int &said = g_petting_said;
 	if (int(on) == said || !g_addon.param)
 		return;
 	said = int(on);
@@ -2398,7 +2423,7 @@ void pet_hand_begin(const std::wstring &path, const Vector4 &ppos, const Quatern
 	g_hand.cue_ok = ini_float(L"debug", L"PetCue", 1, path) > 0;
 	g_hand.touch_over = false;
 	g_hand.logged = g_hand.failed = 0;
-	g_hand.comp = Handle<IScriptable>();
+	g_hand.comp = WeakHandle<IScriptable>();
 	pet_cue_end();
 	if (!g_hand.on)
 		pet_cue_start("PetTouch = 0");
@@ -2435,7 +2460,7 @@ void pet_hand_end(const Handle<IScriptable> &player, const char *why)
 	}
 	pet_touch_over(why);
 	g_hand.on = false;
-	g_hand.comp = Handle<IScriptable>();
+	g_hand.comp = WeakHandle<IScriptable>();
 }
 
 // One frame of her walk to the spot under the palm, in place of her follow step; true while she walks. Got there (or
@@ -2482,10 +2507,27 @@ void pet_spot(const Vector4 &ppos, const Quaternion &prot)
 void pet_drop_device()
 {
 	g_pet.drop_at = 0;
+	g_pet.drop_tries = 0;
 	if (g_pet.id.hash)
 		pet_despawn_codeware(g_pet.id);
 	g_pet.id = ent::EntityID{};
-	g_pet.dev = Handle<IScriptable>();
+	g_pet.dev = WeakHandle<IScriptable>();
+}
+
+// The device's removal, when it is due: never from under V. Still in its workspot (a fast exit the game turned down), he
+// is sent out again and the removal waits a second, five times at most; then it goes all the same.
+void pet_drop_when_out(const Handle<IScriptable> &player, ULONGLONG now)
+{
+	const Handle<IScriptable> ws = pet_workspots();
+	if (g_pet.drop_tries < 5 && player && pet_in_workspot(ws, player))
+	{
+		++g_pet.drop_tries;
+		logf("pet: V is still in the workspot as the device is due to go: out again (%d)", g_pet.drop_tries);
+		pet_fast_exit(ws, player);
+		g_pet.drop_at = now + 1000;
+		return;
+	}
+	pet_drop_device();
 }
 
 void pet_begin(const Handle<IScriptable> &player, const Vector4 &ppos, const Quaternion &prot, const char *why)
@@ -2497,6 +2539,12 @@ void pet_begin(const Handle<IScriptable> &player, const Vector4 &ppos, const Qua
 		g_pet.looked = true;
 		g_pet.find = find_class_static("ScriptGameInstance", "FindEntityByID");
 		g_pet.get_ws = find_class_static("ScriptGameInstance", "GetWorkspotSystem");
+		// only the shapes read here: FindEntityByID(ScriptGameInstance, entEntityID) -> handle:entEntity,
+		// GetWorkspotSystem(ScriptGameInstance) -> handle:gameWorkspotGameSystem
+		if (!sig_is(g_pet.find, { "ScriptGameInstance", "entEntityID" }, "handle:entEntity"))
+			logf("pet: not as expected, not called: %s", fn_sig(g_pet.find).c_str()), g_pet.find = nullptr;
+		if (!sig_is(g_pet.get_ws, { "ScriptGameInstance" }, "handle:gameWorkspotGameSystem"))
+			logf("pet: not as expected, not called: %s", fn_sig(g_pet.get_ws).c_str()), g_pet.get_ws = nullptr;
 		const Handle<IScriptable> ws = pet_workspots();
 		logf("pet: %s", fn_sig(g_pet.find).c_str());
 		for (const char *n : { "PlayInDevice", "SendFastExitSignal", "IsActorInWorkspot" })
@@ -2508,6 +2556,7 @@ void pet_begin(const Handle<IScriptable> &player, const Vector4 &ppos, const Qua
 	g_pet.phase = Pet::Phase::Coming;
 	g_pet.there = g_pet.late = false;
 	g_pet.who = player.GetPtr();
+	g_pet.player = player;
 	g_pet.from_x = ppos.X, g_pet.from_y = ppos.Y;
 	g_pet.come_until = now + 3500;
 	pet_spot(ppos, prot);
@@ -2546,16 +2595,56 @@ bool pet_play(const Handle<IScriptable> &player)
 	// the workspot's camera "flavour" (the game's scripts name freeCamera, lockedCamera, unlockedCamera): freeCamera
 	// leaves the player his own look, no lower than 12.5 degrees down; the clip looks down by the rest
 	CName flavour("freeCamera"), comp("playerWorkspot");
-	Handle<IScriptable> pl = player;
+	Handle<IScriptable> pl = player, dev(g_pet.dev);
+	if (!dev)
+		return false;
 	StackArgs_t args;
 	std::vector<ArgBox> boxes;
 	return pet_args(play, args, boxes, [&](const std::string &tn, int nth) -> void * {
 		if (tn.rfind("handle:", 0) == 0 || tn.rfind("whandle:", 0) == 0)
-			return nth == 0 ? &g_pet.dev : nth == 1 ? &pl : nullptr;
+			return nth == 0 ? &dev : nth == 1 ? &pl : nullptr;
 		if (tn == "CName") // workspotStateFlavourName, actorDataCompName (then deviceDataCompName, syncSlotName: none)
 			return nth == 0 ? &flavour : nth == 1 ? &comp : nullptr;
 		return nullptr;
 	}) && ExecuteFunction(ws.GetPtr(), play, nullptr, args);
+}
+
+bool hand_full(const Handle<IScriptable> &player);
+
+// Why V may not be taken into the pet now, or kept in it (`in_clip`: in its workspot, whose locomotion is its own);
+// nullptr when he may. What the prompt asks (pet_prompt_step), asked again between the press and the clip and through
+// it: a fight, a car, a scene, a menu or a weapon drawn after the press puts no V into the workspot.
+const char *pet_busy(const Handle<IScriptable> &player, bool in_clip)
+{
+	const auto &v = g_facts.value;
+	const auto &ok = g_facts.ok;
+	if (!player)
+		return "no V";
+	if (!in_clip && !g_world_now)
+		return "his world is not on screen";
+	if (ok[0] && v[0] == kInCombat)
+		return "a fight";
+	if (!in_clip && (!ok[0] || !ok[1] || !ok[2]))
+		return "his state is not known";
+	if (ok[2] && v[2] > kSceneTier1)
+		return "a scene";
+	if (!in_clip && v[1] != kLocomotionDefault)
+		return "he is not on foot";
+	if (hand_full(player))
+		return "his hands are full";
+	return nullptr;
+}
+
+// A pet that failed on the way to the clip ends; three in a row and the prompt is offered no more until a load (the
+// game refusing our device, its workspot not taking V: a cause that comes back at every press).
+void pet_failed(const Handle<IScriptable> &player, const char *why)
+{
+	pet_end(player, why);
+	if (++g_pet.fails >= 3 && !g_prompt.benched)
+	{
+		g_prompt.benched = true;
+		logf("prompt: %d pets in a row did not come to the clip: offered no more until a load", g_pet.fails);
+	}
 }
 
 void pet_step(const Handle<IScriptable> &player, const Vector4 &ppos, const Quaternion &prot)
@@ -2567,9 +2656,22 @@ void pet_step(const Handle<IScriptable> &player, const Vector4 &ppos, const Quat
 		logf("pet: V is another: let go");
 		g_pet.phase = Pet::Phase::None;
 		g_pet.id = ent::EntityID{};
-		g_pet.dev = Handle<IScriptable>();
+		g_pet.dev = WeakHandle<IScriptable>();
 		g_pet.drop_at = 0;
 		pet_hand_end(player, "another V");
+	}
+	// a load (another V) gives back what failures took
+	static const IScriptable *seen = nullptr;
+	if (player.GetPtr() != seen)
+	{
+		seen = player.GetPtr();
+		g_pet.fails = 0;
+		if (g_prompt.benched)
+		{
+			g_prompt.benched = false;
+			g_prompt.puts = 0;
+			logf("prompt: another V: offered again");
+		}
 	}
 	if (now >= g_pet.lab_at)
 	{
@@ -2583,6 +2685,9 @@ void pet_step(const Handle<IScriptable> &player, const Vector4 &ppos, const Quat
 	}
 	if (g_prompt.pressed.exchange(false))
 		pet_begin(player, ppos, prot, "the player's press");
+	// [her] Petting = 0 while one is under way: it ends now, not at the clip's end
+	if (!g_set.petting && !g_pet.lab && g_pet.phase != Pet::Phase::None)
+		pet_end(player, "Petting = 0");
 	switch (g_pet.phase)
 	{
 	case Pet::Phase::None:
@@ -2593,15 +2698,15 @@ void pet_step(const Handle<IScriptable> &player, const Vector4 &ppos, const Quat
 			pet_end(player, "she could not get to him in time");
 		else if (std::hypot(ppos.X - g_pet.from_x, ppos.Y - g_pet.from_y) > kPetWalkOff)
 			pet_end(player, "he walked off");
+		else if (const char *busy = pet_busy(player, false))
+			pet_end(player, busy);
 		else if (g_pet.there)
 		{
 			g_pet.phase = Pet::Phase::Making;
 			g_pet.made_at = now;
+			g_pet.made_sim = g_sim_now;
 			if (!pet_spawn_codeware(kPetEnt, ppos, prot, g_pet.id))
-			{
-				g_prompt.able = false;
-				pet_end(player, "no device");
-			}
+				pet_failed(player, "no device");
 		}
 		break;
 	case Pet::Phase::Making:
@@ -2612,21 +2717,25 @@ void pet_step(const Handle<IScriptable> &player, const Vector4 &ppos, const Quat
 			invoke(nullptr, g_pet.find, &dev, { &gi, &g_pet.id });
 		if (!dev)
 		{
-			if (now - g_pet.made_at > 3000)
-			{
-				g_prompt.able = false; // astra_pet.archive is not there, or the game refused it: offer it no more
-				pet_end(player, "the device did not appear in 3 s");
-			}
+			// 3 s of the world's time (a menu or a load in between holds it); the wall's where it is not read
+			const bool over = g_pet.made_sim && g_sim_now ? g_sim_now - g_pet.made_sim > 30000000ull : now - g_pet.made_at > 3000;
+			if (over)
+				pet_failed(player, "the device did not appear in 3 s"); // astra_pet.archive is not there, or the game refused it
 			break;
 		}
 		g_pet.dev = dev;
 		logf("pet: device %s after %llu ms", dev->GetType()->name.ToString(), now - g_pet.made_at);
-		if (!pet_play(player))
+		if (const char *busy = pet_busy(player, false))
 		{
-			g_prompt.able = false;
-			pet_end(player, "PlayInDevice was not made");
+			pet_end(player, busy);
 			break;
 		}
+		if (!pet_play(player))
+		{
+			pet_failed(player, "PlayInDevice was not made");
+			break;
+		}
+		g_pet.fails = 0;
 		g_pet.phase = Pet::Phase::Playing;
 		g_pet.clip_t0 = clock_s();
 		g_pet.seen_at = now + 500;
@@ -2646,13 +2755,15 @@ void pet_step(const Handle<IScriptable> &player, const Vector4 &ppos, const Quat
 		else if (now >= g_pet.seen_at)
 		{
 			g_pet.seen_at = now + 100;
-			if (!pet_in_workspot(pet_workspots(), player))
+			if (const char *busy = pet_busy(player, true))
+				pet_end(player, busy);
+			else if (!pet_in_workspot(pet_workspots(), player))
 				pet_end(player, "the game took him out");
 		}
 		break;
 	}
 	if (g_pet.drop_at && now >= g_pet.drop_at)
-		pet_drop_device();
+		pet_drop_when_out(player, now);
 }
 
 // A struct of the game's is read and written by the SDK's layout only when the game's own says the same.
@@ -2713,6 +2824,8 @@ void pet_prompt_listen(bool on)
 	logf("prompt: listening to the keys %d", g_prompt.able);
 }
 
+bool pet_board_ok();
+
 void pet_prompt_look()
 {
 	g_prompt.looked = true;
@@ -2743,9 +2856,13 @@ void pet_prompt_look()
 		logf("prompt: Codeware's %s, %s; %s, %s", fn_sig(sys->GetFunction("RegisterCallback")).c_str(), fn_sig(sys->GetFunction("UnregisterCallback")).c_str(),
 			fn_sig(event ? event->GetFunction("GetKey") : nullptr).c_str(), fn_sig(event ? event->GetFunction("GetAction") : nullptr).c_str());
 	const bool codeware = find_class("DynamicEntitySpec") && codeware_des(), archive = pet_archive_there();
-	g_prompt.able = types && hears && codeware && archive;
-	logf("prompt: %s (the game's types %d, the listener %d, Codeware %d, astra_pet.archive %d)",
-		g_prompt.able ? "V can pet her" : "not offered", types, hears, codeware, archive);
+	// the four fields of the game's UIInteractions board read and written here, each by its name: one renamed by an
+	// update, and our hub could stand over a dialogue's choices it no longer sees
+	const bool board = pet_board_ok();
+	g_prompt.event_cls = event;
+	g_prompt.able = types && hears && codeware && archive && board;
+	logf("prompt: %s (the game's types %d, the listener %d, Codeware %d, astra_pet.archive %d, its board %d)",
+		g_prompt.able ? "V can pet her" : "not offered", types, hears, codeware, archive, board);
 	if (g_prompt.able)
 		pet_prompt_listen(true);
 }
@@ -2762,35 +2879,79 @@ struct UiBoard
 		IScriptable *bbs = game_system(kBb);
 		if (!bbs || !bb_field_id(all, "UIInteractions", "InteractionChoiceHub", &def))
 			return false;
-		return invoke(bbs, bbs->GetType()->GetFunction("Get"), &board, { def }) && board;
+		// Get(the definition, a handle) -> the board, a handle
+		CBaseFunction *get = bbs->GetType()->GetFunction("Get");
+		if (!get || get->params.size() != 1 || !is_handle(get->params[0]->type) || !get->returnType || !is_handle(get->returnType->type))
+			return false;
+		return invoke(bbs, get, &board, { def }) && board;
+	}
+	CProperty *field_of(const char *field)
+	{
+		return (*def)->GetType()->GetProperty(field);
 	}
 	void *id(const char *field)
 	{
-		CProperty *p = (*def)->GetType()->GetProperty(field);
+		CProperty *p = field_of(field);
 		return p ? p->GetValuePtr<uint8_t>(def->GetPtr()) : nullptr;
+	}
+	// GetVariant(id) -> Variant and SetVariant(id, Variant, Bool), the id of the type the definition's fields have
+	CBaseFunction *get_variant(CProperty *f)
+	{
+		CBaseFunction *fn = board->GetType()->GetFunction("GetVariant");
+		return fn && f && fn->params.size() == 1 && fn->params[0]->type == f->type && fn->returnType &&
+				type_name(fn->returnType->type) == "Variant"
+			? fn
+			: nullptr;
+	}
+	CBaseFunction *set_variant(CProperty *f)
+	{
+		CBaseFunction *fn = board->GetType()->GetFunction("SetVariant");
+		return fn && f && fn->params.size() == 3 && fn->params[0]->type == f->type && type_name(fn->params[1]->type) == "Variant" &&
+				type_name(fn->params[2]->type) == "Bool"
+			? fn
+			: nullptr;
+	}
+	// the board's two calls have the shapes used here
+	bool typed()
+	{
+		CProperty *f = field_of("InteractionChoiceHub");
+		return get_variant(f) && set_variant(f);
 	}
 	// `field`'s value, when it holds a T (nothing was ever written there: an empty Variant)
 	template <class T, class Read>
 	void read(const char *field, CClass *cls, Read use)
 	{
+		CProperty *f = field_of(field);
 		void *at = id(field);
+		CBaseFunction *get = get_variant(f);
 		Variant v;
-		if (at && invoke(board.GetPtr(), board->GetType()->GetFunction("GetVariant"), &v, { at }) && !v.IsEmpty() && v.GetType() == cls)
+		if (at && get && invoke(board.GetPtr(), get, &v, { at }) && !v.IsEmpty() && v.GetType() == cls)
 			use(*static_cast<const T *>(v.GetDataPtr()));
 	}
 	// `field` set to a T made by the game's own constructor, then filled
 	template <class T, class Fill>
 	bool write(const char *field, CClass *cls, Fill fill)
 	{
+		CProperty *f = field_of(field);
 		void *at = id(field);
+		CBaseFunction *set = set_variant(f);
 		Variant v(cls);
-		if (!at || v.IsEmpty())
+		if (!at || !set || v.IsEmpty())
 			return false;
 		fill(*static_cast<T *>(v.GetDataPtr()));
 		bool fire = true;
-		return invoke(board.GetPtr(), board->GetType()->GetFunction("SetVariant"), nullptr, { at, &v, &fire });
+		return invoke(board.GetPtr(), set, nullptr, { at, &v, &fire });
 	}
 };
+
+// The game's UIInteractions board has the four fields read and written here, by their names, and its calls the shapes
+// used: one renamed by an update, and our hub could stand over a dialogue's choices it no longer sees.
+bool pet_board_ok()
+{
+	UiBoard b;
+	return b.open() && b.id("InteractionChoiceHub") && b.id("VisualizersInfo") && b.id("DialogChoiceHubs") && b.id("LootData") &&
+		b.typed();
+}
 
 // A setting of the game's that is a name: "ru-ru", "IK_F". Empty: not read.
 std::string game_setting(const char *group_path, const char *var_name)
@@ -2798,9 +2959,17 @@ std::string game_setting(const char *group_path, const char *var_name)
 	ScriptGameInstance gi;
 	Handle<IScriptable> settings, var;
 	CName group(group_path), name(var_name), value;
-	if (!invoke(nullptr, find_class_static("ScriptGameInstance", "GetSettingsSystem"), &settings, { &gi }) || !settings)
+	CBaseFunction *get_settings = find_class_static("ScriptGameInstance", "GetSettingsSystem");
+	if (!get_settings || get_settings->params.size() != 1 || type_name(get_settings->params[0]->type) != "ScriptGameInstance" ||
+		!get_settings->returnType || !is_handle(get_settings->returnType->type))
 		return {};
-	if (!invoke(settings.GetPtr(), settings->GetType()->GetFunction("GetVar"), &var, { &group, &name }) || !var)
+	if (!invoke(nullptr, get_settings, &settings, { &gi }) || !settings)
+		return {};
+	// GetVar(CName, CName) -> a handle
+	CBaseFunction *get_var = settings->GetType()->GetFunction("GetVar");
+	if (!sig_is(get_var, { "CName", "CName" }, nullptr, true))
+		return {};
+	if (!invoke(settings.GetPtr(), get_var, &var, { &group, &name }) || !var)
 		return {};
 	if (!call(var.GetPtr(), getter(var->GetType(), "GetValue", "CName"), &value))
 		return {};
@@ -2841,9 +3010,9 @@ void pet_prompt_put(UiBoard &b, bool on)
 		b.read<HubData>("InteractionChoiceHub", g_prompt.hub, [&](const HubData &h) { hub_ours = h.id == kPromptId; });
 		b.read<InfoData>("VisualizersInfo", g_prompt.info, [&](const InfoData &i) { info_ours = i.activeVisId == kPromptId; });
 	}
-	bool ok = true;
+	bool hub_ok = true, info_ok = true;
 	if (hub_ours)
-		ok = b.write<HubData>("InteractionChoiceHub", g_prompt.hub, [&](HubData &h) {
+		hub_ok = b.write<HubData>("InteractionChoiceHub", g_prompt.hub, [&](HubData &h) {
 			h.id = kPromptId;
 			h.active = on;
 			if (!on)
@@ -2855,15 +3024,17 @@ void pet_prompt_put(UiBoard &b, bool on)
 			h.choices.PushBack(c);
 		});
 	if (info_ours)
-		ok = b.write<InfoData>("VisualizersInfo", g_prompt.info, [&](InfoData &i) {
+		info_ok = b.write<InfoData>("VisualizersInfo", g_prompt.info, [&](InfoData &i) {
 			i.activeVisId = on ? kPromptId : -1;
 			if (on)
 				i.visIds.PushBack(kPromptId);
-		}) && ok;
-	g_prompt.up = on && ok;
-	if (g_prompt.up)
+		});
+	const bool ok = hub_ok && info_ok;
+	// up while our hub is in the board: put there, or not taken out of it (then the next step takes it out again)
+	g_prompt.up = on ? hub_ok : hub_ours && !hub_ok;
+	if (g_prompt.up && on)
 		g_prompt.key = choice_key();
-	g_prompt.up_now = g_prompt.up;
+	g_prompt.up_now = on && ok;
 	if (g_prompt.said++ < 40)
 		logf("prompt: %s %d (%s: %s, key %d)", on ? "shown" : "taken away", ok, lang.c_str(), on ? text : "", g_prompt.key.load());
 }
@@ -2954,7 +3125,7 @@ void pet_prompt_step(const Handle<IScriptable> &player, const Vector4 &ppos, con
 		return;
 	if (!g_prompt.looked && player)
 		pet_prompt_look();
-	if (!g_prompt.able && !g_prompt.up)
+	if ((!g_prompt.able || g_prompt.benched) && !g_prompt.up)
 		return;
 	UiBoard b;
 	if (!b.open())
@@ -2967,8 +3138,12 @@ void pet_prompt_step(const Handle<IScriptable> &player, const Vector4 &ppos, con
 	const auto &v = g_facts.value;
 	const auto &ok = g_facts.ok;
 	const bool full = player && hand_full(player);
-	f.free = world && g_set.petting && g_prompt.able && player && g_her.placed && ok[0] && ok[1] && ok[2] && v[0] != kInCombat &&
-		v[1] == kLocomotionDefault && v[2] <= kSceneTier1 && !(ok[3] && v[3] == kVisionFocus) && !full;
+	// her picture on screen now (provider API 10: none for a quarter of a second, her engine closed or gone, says 0):
+	// with no Astra to see there is nothing to pet, and the hand's aim needs her head anyway
+	double head_gl[3];
+	const bool seen = g_addon.head && g_addon.head(head_gl) == 1;
+	f.free = world && g_set.petting && g_prompt.able && !g_prompt.benched && seen && player && g_her.placed && ok[0] && ok[1] && ok[2] &&
+		v[0] != kInCombat && v[1] == kLocomotionDefault && v[2] <= kSceneTier1 && !(ok[3] && v[3] == kVisionFocus) && !full;
 	// the same widgets show the game's own: a door's hub, a dialogue's list, the loot's
 	bool ours = false;
 	int hubs = 0, loot = 0, theirs = 0;
@@ -2983,13 +3158,13 @@ void pet_prompt_step(const Handle<IScriptable> &player, const Vector4 &ppos, con
 	// what decides it, when that changes: the one line to read when the prompt does not come
 	static unsigned was = ~0u;
 	const unsigned is = (show ? 1u : 0u) | (f.free ? 2u : 0u) | (theirs ? 4u : 0u) | (hubs ? 8u : 0u) | (loot ? 16u : 0u) |
-		(f.petting ? 32u : 0u) | (full ? 64u : 0u);
+		(f.petting ? 32u : 0u) | (full ? 64u : 0u) | (seen ? 128u : 0u);
 	if (is != was && g_prompt.said < 60)
 	{
 		was = is, ++g_prompt.said;
-		logf("prompt: show %d: her %.2f m, free %d (world %d, combat %d, locomotion %d, high level %d, vision %d, hand full %d), "
-			 "the game's own: hub %d, dialogues %d, loot %d; petting %d",
-			show, std::hypot(f.to_her_x, f.to_her_y), f.free, world, v[0], v[1], v[2], v[3], full, theirs, hubs, loot, f.petting);
+		logf("prompt: show %d: her %.2f m, free %d (world %d, her picture %d, combat %d, locomotion %d, high level %d, vision %d, "
+			 "hand full %d), the game's own: hub %d, dialogues %d, loot %d; petting %d",
+			show, std::hypot(f.to_her_x, f.to_her_y), f.free, world, seen, v[0], v[1], v[2], v[3], full, theirs, hubs, loot, f.petting);
 	}
 	if (ours)
 		g_prompt.puts = 0;
@@ -2997,8 +3172,11 @@ void pet_prompt_step(const Handle<IScriptable> &player, const Vector4 &ppos, con
 	{
 		if (++g_prompt.puts > 20) // it never stays there: not a widget of this game's shape
 		{
-			logf("prompt: it does not stay in the game's widget: offered no more");
-			g_prompt.able = false;
+			logf("prompt: it does not stay in the game's widget: offered no more until a load");
+			g_prompt.benched = true;
+			if (g_prompt.up)
+				pet_prompt_put(b, false);
+			pet_prompt_move(0); // the game's own prompts (a door, the loot) back in their place
 			return;
 		}
 		pet_prompt_move(astra::pet_prompt::aside(pet_prompt_her(cam, fov), g_prompt.aside));
@@ -3025,12 +3203,14 @@ void pet_prompt_step(const Handle<IScriptable> &player, const Vector4 &ppos, con
 // while the prompt is there.
 void pet_prompt_key(void *event)
 {
-	if (!g_prompt.up_now || !g_prompt.event_key || !g_prompt.event_action)
+	if (g_core_exiting || !g_prompt.up_now || !g_prompt.event_key || !g_prompt.event_action || !g_prompt.event_cls || !event)
 	{
 		g_prompt.down = 0;
 		return;
 	}
 	IScriptable *ev = static_cast<Handle<IScriptable> *>(event)->GetPtr();
+	if (!ev || !ev->GetType()->IsA(g_prompt.event_cls))
+		return;
 	auto key = EInputKey::IK_None;
 	auto action = EInputAction::IACT_None;
 	if (!invoke(ev, g_prompt.event_key, &key, {}) || !invoke(ev, g_prompt.event_action, &action, {}))
@@ -3078,7 +3258,7 @@ void pet_hand(const Handle<IScriptable> &player)
 		if (g_hand.said && g_addon.touch)
 			g_addon.touch(nullptr, 0.0f);
 		g_hand.said = g_hand.on = false;
-		g_hand.comp = Handle<IScriptable>();
+		g_hand.comp = WeakHandle<IScriptable>();
 		pet_cue_start(why);
 	};
 	if (!g_addon.touch)
@@ -3106,15 +3286,15 @@ void pet_hand(const Handle<IScriptable> &player)
 	}
 	if (!g_hand.find || !g_hand.slot)
 		return stop("no hand natives");
-	if (!g_hand.comp)
+	Handle<IScriptable> comp = g_hand.comp.Lock();
+	if (!comp)
 	{
 		CName name("ItemAttachmentSlots");
-		Handle<IScriptable> c;
-		invoke(player.GetPtr(), g_hand.find, &c, { &name });
-		if (!c || !c->GetType()->IsA(g_hand.slot_class))
-			return stop(c ? "ItemAttachmentSlots is not a slot component" : "V has no ItemAttachmentSlots");
-		logf("pet: hand: V's ItemAttachmentSlots is a %s", c->GetType()->GetName().ToString());
-		g_hand.comp = c;
+		invoke(player.GetPtr(), g_hand.find, &comp, { &name });
+		if (!comp || !comp->GetType()->IsA(g_hand.slot_class))
+			return stop(comp ? "ItemAttachmentSlots is not a slot component" : "V has no ItemAttachmentSlots");
+		logf("pet: hand: V's ItemAttachmentSlots is a %s", comp->GetType()->GetName().ToString());
+		g_hand.comp = comp;
 	}
 	WorldTransform wt{};
 	CName bone("RightHand");
@@ -3130,7 +3310,7 @@ void pet_hand(const Handle<IScriptable> &player)
 	});
 	if (!made)
 		return stop("GetSlotTransform takes what is not given");
-	if (!ExecuteFunction(g_hand.comp.GetPtr(), g_hand.slot, &ok, args) || !ok)
+	if (!ExecuteFunction(comp.GetPtr(), g_hand.slot, &ok, args) || !ok)
 	{
 		if (g_hand.failed++ < 5)
 			logf("pet: hand: GetSlotTransform(RightHand) gave nothing");
@@ -3550,8 +3730,9 @@ void tick()
 		g_addon.param("photo", photo_shown ? 1.0f : 0.0f);
 	}
 	const bool hidden = !have_cam || !have_player || ((paused || in_menu || world_still || settling) && !photo_shown) || (mounted && !seated);
-	pet_prompt_step(have_player ? player : Handle<IScriptable>(), ppos, cam, fov * g_set.fov_scale,
-		!hidden && !photo && !popup && !mounted);
+	g_world_now = !hidden && !photo && !popup && !mounted;
+	g_sim_now = sim_ticks;
+	pet_prompt_step(have_player ? player : Handle<IScriptable>(), ppos, cam, fov * g_set.fov_scale, g_world_now);
 	// the photo mode holds the world still: her own time there (she poses)
 	say_world_rate(!hidden && !photo, sim_ticks);
 	// Astra Link: she does not speak on her own over a menu, a load, the photo mode or a cinematic scene, and her AI
@@ -3885,6 +4066,27 @@ ASTRA_CORE_API void astra_core_key(void *event)
 
 ASTRA_CORE_API void astra_core_exit()
 {
+	g_core_exiting = true;
+	// a pet under way ends with the core (a dev build's swap, the game's end): V out of the workspot, his arm his own,
+	// `petting` 0 for her engine, the device gone
+	if (const Handle<IScriptable> player(g_pet.player); player && (g_pet.phase != Pet::Phase::None || g_hand.on))
+	{
+		pet_end(player, "the core goes");
+		pet_hand_end(player, "the core goes");
+		if (g_pet.id.hash)
+			pet_drop_device();
+	}
+	else
+	{
+		g_pet.phase = Pet::Phase::None;
+		if (g_hand.on)
+			pet_touch_over("the core goes");
+		g_hand.on = false;
+	}
+	pet_petting(false);
+	g_pet.player = WeakHandle<IScriptable>();
+	g_pet.dev = WeakHandle<IScriptable>();
+	g_hand.comp = WeakHandle<IScriptable>();
 	pet_prompt_gone();
 	if (g_present_on && g_addon.on_present)
 	{

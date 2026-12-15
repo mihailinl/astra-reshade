@@ -9,6 +9,8 @@ It fails (exit 1, one line per fault) when:
 - a file is not on the list (`ALLOWED`): nothing but astra\\pet\\astra_pet.{anims,ent,workspot};
 - an animset holds a clip that is not our one (`CLIPS`), or its fallback frames are not our clip's own two (its
   first and last pose are one pose, and nothing else is in the buffer), or any file carries embedded files;
+- an animset's data chunks are not one per clip, each clip's own and spanned by it whole (`chunk_faults`): a game
+  clip's frames can ride along in a chunk no animation entry names;
 - the entity holds anything but its game object and one workspot component;
 - any resource path points outside astra\\pet\\, except V's two rigs, which an animset and a workspot must name.
 A game clip that rides along in an animset (the lab's did: an import keeps what its input animset has) is exactly
@@ -86,6 +88,40 @@ def fallback_faults(root):
     return []
 
 
+def chunk_faults(root):
+    """One animationDataChunk per clip; each clip's buffer addresses its own chunk, from its first byte to its last."""
+    import base64
+    chunks = root.get('animationDataChunks') or []
+    anims = root.get('animations') or []
+    faults = []
+    if len(chunks) != len(anims):
+        faults.append('data chunks %d for %d clips' % (len(chunks), len(anims)))
+    used = set()
+    for a in anims:
+        try:
+            buf = a['Data']['animation']['Data']['animBuffer']['Data']
+            name = a['Data']['animation']['Data']['name']['$value']
+        except (KeyError, TypeError):
+            faults.append('a clip without a buffer')
+            continue
+        addr = buf.get('dataAddress') or {}
+        i, off, size = addr.get('unkIndex'), addr.get('fsetInBytes'), addr.get('zeInBytes')
+        if not isinstance(i, int) or not 0 <= i < len(chunks):
+            faults.append('%s: its data address names chunk %r of %d' % (name, i, len(chunks)))
+            continue
+        if i in used:
+            faults.append('%s: chunk %d is another clip\'s too' % (name, i))
+        used.add(i)
+        try:
+            have = len(base64.b64decode(chunks[i]['buffer']['Bytes']))
+        except (KeyError, TypeError, ValueError):
+            faults.append('%s: chunk %d holds no bytes' % (name, i))
+            continue
+        if off != 0 or size != have:
+            faults.append('%s: it spans bytes %r..+%r of chunk %d, which holds %d' % (name, off, size, i, have))
+    return faults
+
+
 def check(files_dir, json_dir):
     faults = []
     rel = files_under(files_dir)
@@ -128,6 +164,7 @@ def check(files_dir, json_dir):
             if sorted(names) != sorted(CLIPS):
                 faults.append('%s: clips %s, want exactly %s' % (r, sorted(names), sorted(CLIPS)))
             faults += ['%s: %s' % (r, f) for f in fallback_faults(root)]
+            faults += ['%s: %s' % (r, f) for f in chunk_faults(root)]
         elif ext == '.ent':
             comps = root.get('components', [])
             ctypes = [c.get('$type') for c in comps]

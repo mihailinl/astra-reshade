@@ -82,9 +82,16 @@ New-Item -ItemType Directory -Force "$Out\check\files", "$Out\check\json" | Out-
 & $WolvenKit convert serialize "$Out\check\files" -o "$Out\check\json" | Select-Object -Last 1; Must 'serialize the archive'
 py -I "$here\check_release.py" "$Out\check\files" "$Out\check\json"; Must 'release check (archive)'
 
-$md5 = (Get-FileHash -Algorithm MD5 "$Out\archive\astra_pet.archive").Hash
-$files = Get-ChildItem -Recurse -File "$Out\pack" | ForEach-Object { "  $($_.FullName.Substring("$Out\pack\".Length)) $((Get-FileHash -Algorithm MD5 $_.FullName).Hash)" }
-@("astra_pet.archive $md5", "built from astra-reshade $commit (runners/redengine/cyberpunk/tools/pet)",
-	"at $(Get-Date -Format 'yyyy-MM-dd HH:mm') with WolvenKit $((Get-Item (Get-Command $WolvenKit).Source).VersionInfo.ProductVersion)", 'files:') + $files |
-	Set-Content -LiteralPath "$Out\RELEASE.txt" -Encoding utf8
+# RELEASE.txt, as it is copied beside the archive into pet/: what it is, from which commit; no date (git has it)
+$a = "$Out\archive\astra_pet.archive"
+$sha = (Get-FileHash -Algorithm SHA256 $a).Hash.ToLower()
+$md5 = (Get-FileHash -Algorithm MD5 $a).Hash
+$wk = (Get-Item (Get-Command $WolvenKit).Source).VersionInfo.ProductVersion
+$files = Get-ChildItem -Recurse -File "$Out\pack" | Sort-Object FullName | ForEach-Object {
+	"  {0,-30} {1}" -f $_.FullName.Substring("$Out\pack\".Length), (Get-FileHash -Algorithm MD5 $_.FullName).Hash }
+$lines = @("astra_pet.archive  sha256 $sha  md5 $md5",
+	"built by runners/redengine/cyberpunk/tools/pet/build_release.ps1 from astra-reshade $commit",
+	"with WolvenKit $wk, gated by check_release.py. Our work (MIT): the petting clip on V's rig and its device.",
+	'files:') + $files
+[IO.File]::WriteAllText("$Out\RELEASE.txt", (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
 Get-Content -LiteralPath "$Out\RELEASE.txt"

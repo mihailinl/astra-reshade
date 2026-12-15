@@ -8,9 +8,12 @@ def cname(v):
     return {"$type": "CName", "$storage": "string", "$value": v}
 
 
+# WolvenKit's JSON header, the same at every build: no export date (make_prod.py's HEADER)
+HEADER = {"WolvenKitVersion": "9.1.1", "WKitJsonVersion": "0.0.9", "GameVersion": 2310, "DataType": "CR2W",
+          "ArchiveFileName": ""}
+
 doc = {
-    "Header": {"WolvenKitVersion": "9.1.1", "WKitJsonVersion": "0.0.9", "GameVersion": 2310,
-               "ExportedDateTime": "2026-12-12T00:00:00Z", "DataType": "CR2W", "ArchiveFileName": ""},
+    "Header": HEADER,
     "Data": {
         "Version": 195,
         "BuildVersion": 0,
