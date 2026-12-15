@@ -2912,7 +2912,11 @@ Handle<IScriptable> pet_prompt_widget()
 			g_prompt.widget = root;
 		return w;
 	}
-	logf("prompt: its widget is not among the HUD's %u: it stands at its own place", all.size());
+	std::string names;
+	for (auto &one : all)
+		if (const Handle<IScriptable> c(one); c && names.size() < 1500)
+			names += std::string(names.empty() ? "" : ", ") + c->GetType()->name.ToString();
+	logf("prompt: its widget is not among the HUD's %u (%s): it stands at its own place", all.size(), names.c_str());
 	return {};
 }
 
