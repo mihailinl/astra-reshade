@@ -1,7 +1,7 @@
 #!/bin/bash
 # build/astra-gi-witcher3.zip, the release asset of "Astra in The Witcher 3" (runners/redengine/witcher3/astra-gi.toml),
 # staged in build/astra-gi-witcher3/ as the manifest lays it out:
-#   game/      into the game (launcher 0.9.0's ${game_root}, so Astra 0.2.10): bin/x64_dx12/dsound.dll, the loader, and
+#   game/      into the game (launcher 0.9.0's ${game_root}, so Astra 0.2.9): bin/x64_dx12/dsound.dll, the loader, and
 #              mods/modAstra/, the script mod
 #   reshade/   into the profile: ReShade 6.8.0 Addon's ReShade64.dll under the loaders' name for it
 #              (loader/loader_rules.h::kOurReShadeFile), our add-on and the provider (AstraW3.addon64) beside it,

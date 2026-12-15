@@ -18,8 +18,8 @@
 # no Astra. The player's own ReShade beside the exe keeps her out (two ReShades cannot share a process):
 # ${profile}/astra-loader-status.json says foreign-reshade, ${profile}/astra-loader.log says why.
 #
-# The game's files name its install folder, ${game_root} (launcher 0.9.0, so Astra 0.2.10 and a catalogue entry's
-# min_astra = "0.2.10"): RED4ext finds its folder from the exe's path only (<root>/red4ext/, its plugins below it;
+# The game's files name its install folder, ${game_root} (launcher 0.9.0, so Astra 0.2.9 and a catalogue entry's
+# min_astra = "0.2.9"): RED4ext finds its folder from the exe's path only (<root>/red4ext/, its plugins below it;
 # WopsS/RED4ext src/dll/Paths.cpp, read 2026-12-09), two folders above ${game}. A RED4ext the player already has is
 # SHARED (launcher 0.9.0: its loader beside the exe is RED4ext's, by its version resource, and red4ext/RED4ext.dll is
 # there): only our plugin is placed, and RED4ext refuses a plugin built for another of its versions itself. Ours stays
@@ -31,9 +31,9 @@ schema = 1
 id = "astra.cyberpunk2077"
 name = "Astra in Cyberpunk 2077"
 version = "0.3.0"
-# The Astra this release needs: ${game_root} below is launcher 0.9.0's (Astra 0.2.10). The catalogue's entry takes its
+# The Astra this release needs: ${game_root} below is launcher 0.9.0's (Astra 0.2.9). The catalogue's entry takes its
 # min_astra from here (else 0.2.8), so an older Astra is never offered a release its launcher cannot place.
-min_astra = "0.2.10"
+min_astra = "0.2.9"
 authors = ["KNICE", "mihailinl"]
 license = "MIT AND BSD-3-Clause AND CC0-1.0" # ours and RED4ext: MIT; ReShade: BSD-3-Clause; ReShade.fxh: CC0-1.0
 repo = "https://github.com/mihailinl/astra-reshade"
