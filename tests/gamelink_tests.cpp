@@ -391,6 +391,23 @@ static void test_calls()
 	s.on_open(33000, kNowUnix);
 	s.on_text(welcome("r2", "{\"tools\":[\"game_0123abcd_money\"]}"), 33100);
 	expect(!s.take_call(c, 33100) && !s.result("q0", true, "{}", 33100), "a dropped connection forgets its calls");
+
+	// only what the person granted (#8's review): the daemon leaves a `game` tool out of the list while "She may act in
+	// the game" is off, so a call for one all the same never reaches the provider; a `grants` that takes a tool away
+	// answers its calls not taken yet
+	s.on_text(call_msg("g1", "game_0123abcd_radio", "{\"do\":\"next\"}"), 33200);
+	expect(has(s.take_outgoing(33200), "\"id\":\"g1\",\"ok\":false,\"error\":\"unknown_tool\"") && !s.take_call(c, 33200),
+		"a tool the provider runs but the person did not grant: unknown_tool at once, never the provider's");
+	s.on_text(call_msg("g2", "game_0123abcd_money", "{}"), 33300);
+	s.on_text(call_msg("g3", "game_0123abcd_money", "{}"), 33300);
+	expect(s.take_call(c, 33300) && c.id == "g2", "a granted one is taken");
+	s.on_text("{\"t\":\"grants\",\"granted\":{\"tools\":[\"game_0123abcd_radio\"]}}", 33400);
+	out = s.take_outgoing(33400);
+	expect(has(out, "\"id\":\"g3\",\"ok\":false,\"error\":\"unknown_tool\"") && !has(out, "\"id\":\"g2\"") && !s.take_call(c, 33400),
+		"switched off: its call not taken is answered unknown_tool; the taken one stays the provider's");
+	expect(s.result("g2", true, "{\"eddies\":1}", 33500), "and the provider still answers it");
+	s.on_text(call_msg("g4", "game_0123abcd_radio", "{\"do\":\"off\"}"), 33600);
+	expect(s.take_call(c, 33600) && c.id == "g4" && c.tool == "radio", "a tool granted by a later grants is taken");
 }
 
 // `world` (link-v1.md §4): whether the player is alone, while "She may act in the game" is granted; "not alone" never

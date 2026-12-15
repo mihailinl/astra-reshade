@@ -27,10 +27,27 @@ namespace gamelink
 		std::atomic<bool> g_stop{false};
 		std::atomic<bool> g_noFile{false}; // looked, found none: Link is off for this process
 		std::wstring g_filePath;
-		// the provider's newest context, quiet, tools and world from before the session was made (under g_lock)
-		std::optional<std::string> g_pendingContext;
-		int g_pendingQuiet = -1, g_pendingWorld = -1;
-		std::optional<std::vector<std::string>> g_pendingTools;
+		// the provider's newest context, quiet, tools and world from before the session was made (under g_lock): the
+		// session takes them when it is made (take_pending)
+		struct Pending
+		{
+			std::optional<std::string> context;
+			std::optional<bool> quiet, world;
+			std::optional<std::vector<std::string>> tools;
+		} g_pending;
+
+		void take_pending(Session &made)
+		{
+			if (g_pending.context)
+				made.context(*g_pending.context);
+			if (g_pending.quiet)
+				made.quiet(*g_pending.quiet);
+			if (g_pending.tools)
+				made.tools(*g_pending.tools);
+			if (g_pending.world)
+				made.world(*g_pending.world);
+			g_pending = Pending();
+		}
 
 		int64_t now_ms()
 		{
@@ -161,18 +178,7 @@ namespace gamelink
 					f.path.c_str());
 				std::lock_guard<std::mutex> lock(g_lock);
 				// what the provider said before there was a session (it starts before the file is found): its newest
-				if (g_pendingContext)
-					made->context(*g_pendingContext);
-				if (g_pendingQuiet >= 0)
-					made->quiet(g_pendingQuiet != 0);
-				if (g_pendingTools)
-					made->tools(*g_pendingTools);
-				if (g_pendingWorld >= 0)
-					made->world(g_pendingWorld != 0);
-				g_pendingContext.reset();
-				g_pendingQuiet = -1;
-				g_pendingTools.reset();
-				g_pendingWorld = -1;
+				take_pending(*made);
 				g_session = std::move(made);
 				s = g_session.get();
 			}
@@ -285,23 +291,36 @@ namespace gamelink
 			std::lock_guard<std::mutex> lock(g_lock);
 			return g_session.get(); // never freed once made: safe to use outside the lock
 		}
+
+		/// `v` to the session through `to`; while none is made yet, kept in `pending` (the newest one; only when
+		/// `keep` says so, under g_lock) for the session to take when it is made.
+		template <class T, class To, class Keep>
+		void give(std::optional<T> &pending, T v, To to, Keep keep)
+		{
+			Session *s;
+			{
+				std::lock_guard<std::mutex> lock(g_lock);
+				s = g_session.get();
+				if (s == nullptr)
+				{
+					if (keep(v))
+						pending = std::move(v);
+					return;
+				}
+			}
+			to(*s, v);
+		}
+		template <class T, class To>
+		void give(std::optional<T> &pending, T v, To to)
+		{
+			give(pending, std::move(v), to, [](const T &) { return true; });
+		}
 	}
 
 	void context(const char *json)
 	{
-		const std::string v = json != nullptr ? json : "";
-		Session *s;
-		{
-			std::lock_guard<std::mutex> lock(g_lock);
-			s = g_session.get();
-			if (s == nullptr)
-			{
-				if (!g_noFile && v.size() <= gamelink_rules::kMaxContextBytes)
-					g_pendingContext = v; // checked when the session takes it
-				return;
-			}
-		}
-		s->context(v);
+		give(g_pending.context, std::string(json != nullptr ? json : ""), [](Session &s, const std::string &v) { s.context(v); },
+			[](const std::string &v) { return !g_noFile && v.size() <= gamelink_rules::kMaxContextBytes; }); // checked when taken
 	}
 
 	void event(const char *word, const char *json)
@@ -312,17 +331,7 @@ namespace gamelink
 
 	void quiet(int on)
 	{
-		Session *s;
-		{
-			std::lock_guard<std::mutex> lock(g_lock);
-			s = g_session.get();
-			if (s == nullptr)
-			{
-				g_pendingQuiet = on != 0 ? 1 : 0;
-				return;
-			}
-		}
-		s->quiet(on != 0);
+		give(g_pending.quiet, on != 0, [](Session &s, bool v) { s.quiet(v); });
 	}
 
 	void tools(const char *names)
@@ -343,17 +352,7 @@ namespace gamelink
 			else if (n.size() <= 32)
 				n += *p; // a longer one is not a tool name: kept just long enough for the session to refuse it
 		}
-		Session *s;
-		{
-			std::lock_guard<std::mutex> lock(g_lock);
-			s = g_session.get();
-			if (s == nullptr)
-			{
-				g_pendingTools = list;
-				return;
-			}
-		}
-		s->tools(list);
+		give(g_pending.tools, std::move(list), [](Session &s, const std::vector<std::string> &v) { s.tools(v); });
 	}
 
 	namespace
@@ -394,17 +393,7 @@ namespace gamelink
 
 	void world(int alone)
 	{
-		Session *s;
-		{
-			std::lock_guard<std::mutex> lock(g_lock);
-			s = g_session.get();
-			if (s == nullptr)
-			{
-				g_pendingWorld = alone != 0 ? 1 : 0;
-				return;
-			}
-		}
-		s->world(alone != 0);
+		give(g_pending.world, alone != 0, [](Session &s, bool v) { s.world(v); });
 	}
 
 	int state()

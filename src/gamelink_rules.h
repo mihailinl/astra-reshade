@@ -5,8 +5,7 @@
 // A port of the Unity foundation's LinkClient (astra-bepinex src/Astra.Bridge.Core/LinkClient.cs, its rules and its
 // margins under the daemon's limits). Its tools are the provider's: a call waits until the provider takes it on the
 // game's thread, and is answered for it when it does not answer in time.
-//   Json, parse()      a small JSON reader for the daemon's messages and the link file (size and depth bounded)
-//   quote(), dump()    a JSON string; a value written back as JSON (a call's args, for the provider)
+//   Json, parse()      link_json.h's, for the daemon's messages and the link file (quote(), dump() too)
 //   local_tool_name()  a tool's declared name, from the one Astra's AI calls it by (game_<hash8>_<name>)
 //   LinkFile           astra-link.json: where the daemon listens, a one-time token, for which integration (§2)
 //   Grants             what the person switched on for the game (`welcome`, `grants`)
@@ -14,6 +13,8 @@
 //   flat_object()      what a provider hands over as an event's data or the context: one JSON object of plain values
 //   Session            hello, welcome, resume, end, refusals; the context, events and quiet a provider hands over, the
 //                      tool calls it takes and answers, and whether the player is alone in the world (`world`)
+#include "link_json.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -69,359 +70,12 @@ namespace gamelink_rules
 		return "unknown";
 	}
 
-	// ---- JSON ----------------------------------------------------------------------------------------------------
+	// ---- JSON (link_json.h) ---------------------------------------------------------------------------------------
 
-	struct Json
-	{
-		enum Kind
-		{
-			Null,
-			Bool,
-			Number,
-			String,
-			Array,
-			Object
-		} kind = Null;
-		bool b = false;
-		double n = 0;
-		std::string s;
-		std::vector<Json> items;
-		std::vector<std::pair<std::string, Json>> members;
-
-		const Json *get(const char *key) const
-		{
-			if (kind != Object)
-				return nullptr;
-			for (const auto &m : members)
-				if (m.first == key)
-					return &m.second;
-			return nullptr;
-		}
-		/// The member `key` when it is a string; nullptr otherwise.
-		const std::string *str(const char *key) const
-		{
-			const Json *v = get(key);
-			return v != nullptr && v->kind == String ? &v->s : nullptr;
-		}
-		/// The member `key` when it is a number.
-		bool num(const char *key, double &out) const
-		{
-			const Json *v = get(key);
-			if (v == nullptr || v->kind != Number)
-				return false;
-			out = v->n;
-			return true;
-		}
-		/// The member `key` is `true` (absent, or anything else, is false).
-		bool flag(const char *key) const
-		{
-			const Json *v = get(key);
-			return v != nullptr && v->kind == Bool && v->b;
-		}
-	};
-
-	class JsonReader
-	{
-	public:
-		JsonReader(const char *p, const char *end) : m_p(p), m_end(end) {}
-
-		bool document(Json &out)
-		{
-			if (!value(out, 0))
-				return false;
-			space();
-			return m_p == m_end;
-		}
-
-	private:
-		static constexpr int kMaxDepth = 16;
-		const char *m_p, *m_end;
-
-		void space()
-		{
-			while (m_p < m_end && (*m_p == ' ' || *m_p == '\t' || *m_p == '\n' || *m_p == '\r'))
-				++m_p;
-		}
-		bool literal(const char *word)
-		{
-			for (const char *w = word; *w != 0; ++w, ++m_p)
-				if (m_p >= m_end || *m_p != *w)
-					return false;
-			return true;
-		}
-		static void utf8(std::string &s, uint32_t c)
-		{
-			if (c < 0x80)
-				s += char(c);
-			else if (c < 0x800)
-			{
-				s += char(0xC0 | (c >> 6));
-				s += char(0x80 | (c & 0x3F));
-			}
-			else if (c < 0x10000)
-			{
-				s += char(0xE0 | (c >> 12));
-				s += char(0x80 | ((c >> 6) & 0x3F));
-				s += char(0x80 | (c & 0x3F));
-			}
-			else
-			{
-				s += char(0xF0 | (c >> 18));
-				s += char(0x80 | ((c >> 12) & 0x3F));
-				s += char(0x80 | ((c >> 6) & 0x3F));
-				s += char(0x80 | (c & 0x3F));
-			}
-		}
-		bool hex4(uint32_t &out)
-		{
-			out = 0;
-			for (int i = 0; i < 4; ++i, ++m_p)
-			{
-				if (m_p >= m_end)
-					return false;
-				const char c = *m_p;
-				out <<= 4;
-				if (c >= '0' && c <= '9')
-					out |= uint32_t(c - '0');
-				else if (c >= 'a' && c <= 'f')
-					out |= uint32_t(c - 'a' + 10);
-				else if (c >= 'A' && c <= 'F')
-					out |= uint32_t(c - 'A' + 10);
-				else
-					return false;
-			}
-			return true;
-		}
-		bool string(std::string &out)
-		{
-			if (m_p >= m_end || *m_p != '"')
-				return false;
-			++m_p;
-			while (m_p < m_end)
-			{
-				const unsigned char c = static_cast<unsigned char>(*m_p++);
-				if (c == '"')
-					return true;
-				if (c < 0x20)
-					return false;
-				if (c != '\\')
-				{
-					out += char(c);
-					continue;
-				}
-				if (m_p >= m_end)
-					return false;
-				const char e = *m_p++;
-				switch (e)
-				{
-				case '"': out += '"'; break;
-				case '\\': out += '\\'; break;
-				case '/': out += '/'; break;
-				case 'b': out += '\b'; break;
-				case 'f': out += '\f'; break;
-				case 'n': out += '\n'; break;
-				case 'r': out += '\r'; break;
-				case 't': out += '\t'; break;
-				case 'u':
-				{
-					uint32_t u;
-					if (!hex4(u))
-						return false;
-					if (u >= 0xD800 && u <= 0xDBFF)
-					{
-						uint32_t lo;
-						if (m_end - m_p < 6 || m_p[0] != '\\' || m_p[1] != 'u')
-							return false;
-						m_p += 2;
-						if (!hex4(lo) || lo < 0xDC00 || lo > 0xDFFF)
-							return false;
-						u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
-					}
-					else if (u >= 0xDC00 && u <= 0xDFFF)
-						return false;
-					utf8(out, u);
-					break;
-				}
-				default: return false;
-				}
-			}
-			return false;
-		}
-		bool number(double &out)
-		{
-			const char *start = m_p;
-			if (m_p < m_end && *m_p == '-')
-				++m_p;
-			if (m_p >= m_end || *m_p < '0' || *m_p > '9')
-				return false;
-			while (m_p < m_end && ((*m_p >= '0' && *m_p <= '9') || *m_p == '.' || *m_p == 'e' || *m_p == 'E' || *m_p == '+' || *m_p == '-'))
-				++m_p;
-			// from_chars, never strtod: a game may have set a locale whose decimal mark is a comma
-			const auto r = std::from_chars(start, m_p, out);
-			return r.ec == std::errc() && r.ptr == m_p && std::isfinite(out);
-		}
-		bool value(Json &out, int depth)
-		{
-			if (depth > kMaxDepth)
-				return false;
-			space();
-			if (m_p >= m_end)
-				return false;
-			switch (*m_p)
-			{
-			case 'n': out.kind = Json::Null; return literal("null");
-			case 't': out.kind = Json::Bool; out.b = true; return literal("true");
-			case 'f': out.kind = Json::Bool; out.b = false; return literal("false");
-			case '"': out.kind = Json::String; return string(out.s);
-			case '[':
-			{
-				out.kind = Json::Array;
-				++m_p;
-				space();
-				if (m_p < m_end && *m_p == ']')
-				{
-					++m_p;
-					return true;
-				}
-				for (;;)
-				{
-					out.items.emplace_back();
-					if (!value(out.items.back(), depth + 1))
-						return false;
-					space();
-					if (m_p >= m_end)
-						return false;
-					if (*m_p == ']')
-					{
-						++m_p;
-						return true;
-					}
-					if (*m_p++ != ',')
-						return false;
-				}
-			}
-			case '{':
-			{
-				out.kind = Json::Object;
-				++m_p;
-				space();
-				if (m_p < m_end && *m_p == '}')
-				{
-					++m_p;
-					return true;
-				}
-				for (;;)
-				{
-					space();
-					std::string key;
-					if (!string(key))
-						return false;
-					space();
-					if (m_p >= m_end || *m_p++ != ':')
-						return false;
-					out.members.emplace_back(std::move(key), Json());
-					if (!value(out.members.back().second, depth + 1))
-						return false;
-					space();
-					if (m_p >= m_end)
-						return false;
-					if (*m_p == '}')
-					{
-						++m_p;
-						return true;
-					}
-					if (*m_p++ != ',')
-						return false;
-				}
-			}
-			default: out.kind = Json::Number; return number(out.n);
-			}
-		}
-	};
-
-	/// `text` as one JSON value (nothing after it but white space). False: not JSON, or nested deeper than 16.
-	inline bool parse(const std::string &text, Json &out)
-	{
-		out = Json();
-		JsonReader r(text.data(), text.data() + text.size());
-		return r.document(out);
-	}
-
-	/// `s` as a JSON string, quotes included.
-	inline std::string quote(const std::string &s)
-	{
-		std::string out = "\"";
-		for (const char ch : s)
-		{
-			const unsigned char c = static_cast<unsigned char>(ch);
-			if (c == '"' || c == '\\')
-			{
-				out += '\\';
-				out += char(c);
-			}
-			else if (c < 0x20)
-			{
-				char u[8];
-				std::snprintf(u, sizeof u, "\\u%04x", c);
-				out += u;
-			}
-			else
-				out += char(c);
-		}
-		return out + "\"";
-	}
-
-	/// `v` written back as JSON: what was read, in its order (a key twice stays twice); a number in its shortest form
-	/// that reads back the same, and one that is not finite (read from 1e999) as null, never a word JSON has not.
-	inline void dump(const Json &v, std::string &out)
-	{
-		switch (v.kind)
-		{
-		case Json::Null:
-			out += "null";
-			break;
-		case Json::Bool:
-			out += v.b ? "true" : "false";
-			break;
-		case Json::Number:
-		{
-			char b[40];
-			const auto r = std::to_chars(b, b + sizeof b, v.n);
-			out += std::isfinite(v.n) && r.ec == std::errc() ? std::string(b, r.ptr) : std::string("null");
-			break;
-		}
-		case Json::String:
-			out += quote(v.s);
-			break;
-		case Json::Array:
-			out += '[';
-			for (size_t i = 0; i < v.items.size(); ++i)
-			{
-				if (i > 0)
-					out += ',';
-				dump(v.items[i], out);
-			}
-			out += ']';
-			break;
-		case Json::Object:
-			out += '{';
-			for (size_t i = 0; i < v.members.size(); ++i)
-			{
-				if (i > 0)
-					out += ',';
-				out += quote(v.members[i].first) + ':';
-				dump(v.members[i].second, out);
-			}
-			out += '}';
-			break;
-		}
-	}
-	inline std::string dump(const Json &v)
-	{
-		std::string out;
-		dump(v, out);
-		return out;
-	}
+	using link_json::Json;
+	using link_json::parse;
+	using link_json::quote;
+	using link_json::dump;
 
 	/// The name a tool was declared with (`manifest.md` §2.6), from the one Astra's AI calls it by: the daemon sends
 	/// `game_<hash8>_<name>` (link-v1.md §5 "Tools"); any other name as it is (LinkClient.LocalToolName).
@@ -577,6 +231,15 @@ namespace gamelink_rules
 		bool context = false, skill = false, speaks = false, talk = false, acts = false;
 
 		bool has_event(const std::string &w) const { return std::find(events.begin(), events.end(), w) != events.end(); }
+		/// `name` (as declared) is granted: the daemon lists the exposed names (game_<hash8>_<name>), and only the
+		/// `game` tools "She may act in the game" allows - so this is the `acts` check too (link-v1.md §5 item 4).
+		bool has_tool(const std::string &name) const
+		{
+			for (const std::string &t : tools)
+				if (local_tool_name(t) == name)
+					return true;
+			return false;
+		}
 		std::string describe() const
 		{
 			auto list = [](const std::vector<std::string> &v) {
@@ -787,6 +450,7 @@ namespace gamelink_rules
 				if (!m_live)
 					return;
 				m_grants = grants_of(m.get("granted"));
+				drop_uncallable_locked(now_ms); // a tool switched off: its calls still waiting are not run
 				say_states_again(false); // a switch turned on again knows nothing yet
 				say("granted now: " + m_grants.describe());
 			}
@@ -827,8 +491,8 @@ namespace gamelink_rules
 				const std::string *exposed = m.str("tool");
 				const std::string name = exposed != nullptr ? local_tool_name(*exposed) : std::string();
 				const Json *args = m.get("args");
-				if (std::find(m_tools.begin(), m_tools.end(), name) == m_tools.end())
-					reply_locked(*id, false, "unknown_tool", now_ms);
+				if (!callable_locked(name))
+					reply_locked(*id, false, "unknown_tool", now_ms); // not run here, or not granted (switched off)
 				else if (args != nullptr && args->kind != Json::Object)
 					reply_locked(*id, false, "bad_args", now_ms); // the daemon sends an object (its params schema's)
 				else if (m_calls.size() >= kMaxWaitingCalls)
@@ -996,8 +660,8 @@ namespace gamelink_rules
 		}
 
 		/// The tools the provider runs, by their declared names (tool_name(); others are skipped, said once): a call
-		/// for any other is answered `unknown_tool` at once, and so is every call until the provider names one. Each
-		/// call replaces the list.
+		/// for any other - or for one the person did not grant (welcome / grants) - is answered `unknown_tool` at once,
+		/// and so is every call until the provider names one. Each call replaces the list.
 		void tools(const std::vector<std::string> &names)
 		{
 			std::lock_guard<std::mutex> lock(m_lock);
@@ -1160,6 +824,26 @@ namespace gamelink_rules
 			m_replies.push_back(std::move(msg));
 		}
 		/// Calls that waited kCallWithinMs are answered for the provider and forgotten.
+		/// A call for `name` may reach the provider: it runs that tool, and the person granted it.
+		bool callable_locked(const std::string &name) const
+		{
+			return std::find(m_tools.begin(), m_tools.end(), name) != m_tools.end() && m_grants.has_tool(name);
+		}
+		/// The calls not taken yet whose tool is no longer callable, answered `unknown_tool` (one taken is the
+		/// provider's: it answers it, or the 9 s do).
+		void drop_uncallable_locked(int64_t now_ms)
+		{
+			for (auto it = m_calls.begin(); it != m_calls.end();)
+			{
+				if (it->taken || callable_locked(it->call.tool))
+				{
+					++it;
+					continue;
+				}
+				reply_locked(it->call.id, false, "unknown_tool", now_ms);
+				it = m_calls.erase(it);
+			}
+		}
 		void expire_calls_locked(int64_t now_ms)
 		{
 			for (auto it = m_calls.begin(); it != m_calls.end();)

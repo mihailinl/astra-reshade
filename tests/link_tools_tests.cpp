@@ -14,6 +14,11 @@
 using namespace astra::link_tools;
 
 static int fails = 0, checks = 0;
+/// A refusal code as text: "(none)" for no refusal, so a check of one never reads a null pointer.
+static std::string code(const char *c)
+{
+	return c != nullptr ? c : "(none)";
+}
 static void expect(bool ok, const char *what)
 {
 	++checks;
@@ -135,6 +140,66 @@ int main()
 	expect(radio_do("{\"do\":\"loud\"}") == RadioDo::bad && radio_do("{}") == RadioDo::bad && radio_do("") == RadioDo::bad &&
 			radio_do(nullptr) == RadioDo::bad && radio_do("{\"do\":next}") == RadioDo::bad,
 		"anything else is bad_args");
+	// #8's review: only the top level's `do`, alone (radio.json: one member, no other)
+	expect(radio_do("{\"a\":{\"do\":\"off\"}}") == RadioDo::bad && radio_do("{\"x\":\"\\\"do\\\":\\\"off\\\"\"}") == RadioDo::bad &&
+			radio_do("[{\"do\":\"off\"}]") == RadioDo::bad && radio_do("{\"do\":\"off\",\"n\":1}") == RadioDo::bad &&
+			radio_do("{\"do\":\"off\"} x") == RadioDo::bad && radio_do("{\"do\":[\"off\"]}") == RadioDo::bad,
+		"a `do` nested, inside a string, in an array, beside another member, or not a string: bad_args");
+
+	// what a call gets (serve_tools' decision)
+	CallFacts here;
+	here.found = true;
+	here.in_vehicle = true;
+	expect(plan(Tool::money, play, "{}", here).run && plan(Tool::call_car, play, "{}", here).run, "a read or a car call: its handler");
+	expect(plan(Tool::stop, menu, "{}", here).data == "{\"status\":\"stopped\"}", "stop answers at once, even in the menu");
+	expect(code(plan(Tool::money, menu, "{}", here).refused) == "not_in_world", "the moment's refusal comes first");
+	CallFacts missing = here;
+	missing.found = false;
+	expect(code(plan(Tool::money, play, "{}", missing).refused) == "unknown_tool" &&
+			code(plan(Tool::none, play, "{}", here).refused) == "unknown_tool",
+		"a tool not found, or none: unknown_tool");
+	const Plan next = plan(Tool::radio, play, "{\"do\":\"next\"}", here);
+	expect(next.radio == RadioDo::next && !next.run && next.refused == nullptr && next.data.empty(), "the radio in the car: its switch");
+	expect(code(plan(Tool::radio, play, "{\"a\":{\"do\":\"off\"}}", here).refused) == "bad_args", "unreadable args: bad_args");
+	CallFacts walking = here;
+	walking.in_vehicle = false;
+	expect(plan(Tool::radio, play, "{\"do\":\"on\"}", walking).data == "{\"status\":\"not_in_vehicle\",\"playing\":false}",
+		"on foot: not_in_vehicle, at once");
+	CallFacts waiting = here;
+	waiting.radio_waiting = true;
+	expect(code(plan(Tool::radio, play, "{\"do\":\"off\"}", waiting).refused) == "busy", "its last call still answering: busy");
+	expect(code(plan(Tool::radio, scene, "{\"do\":\"off\"}", here).refused) == "busy" &&
+			code(plan(Tool::radio, dead, "{\"do\":\"off\"}", walking).refused) == "player_dead",
+		"an action in a cutscene or dead: the moment's refusal, before the car is asked");
+
+	// the radio's answer, 0.6 s after the switch: what the car says then (#9's review: core.cpp's radio_now)
+	expect(radio_answer(true, true, true, "jazz").data == "{\"status\":\"done\",\"playing\":true,\"station\":\"jazz\"}" &&
+			radio_answer(true, true, false, "").data == "{\"status\":\"done\",\"playing\":false}",
+		"the car read: playing or not, as it says");
+	expect(radio_answer(false, false, true, "jazz").data == "{\"status\":\"not_in_vehicle\",\"playing\":false}",
+		"V out of the car by then: not_in_vehicle, never the playing that was asked for");
+	expect(code(radio_answer(true, false, true, "").refused) == "failed" && radio_answer(true, false, true, "").data.empty(),
+		"the car's radio not read: failed, never the state that was asked for");
+
+	// the objective's filter (#9's review: only a Bool field gets a 1)
+	uint8_t filter[8] = {};
+	pins_not_finished({ { "inactive", "Bool", 0 }, { "active", "Bool", 1 }, { "succeeded", "Bool", 2 }, { "failed", "Bool", 3 } },
+		filter, sizeof filter);
+	expect(filter[0] == 1 && filter[1] == 1 && filter[2] == 0 && filter[3] == 0, "inactive and active: 1; succeeded, failed: 0");
+	uint8_t odd[8] = {};
+	pins_not_finished({ { "inactive", "Int32", 0 }, { "active", "Float", 4 }, { "active", "Bool", 8 } }, odd, sizeof odd);
+	bool untouched = true;
+	for (uint8_t b : odd)
+		untouched = untouched && b == 0;
+	expect(untouched, "a field of another type, or past the buffer: left alone");
+
+	// how the switch is made
+	const RadioSwitch on_off = radio_switch(RadioDo::on, false), on_on = radio_switch(RadioDo::on, true);
+	expect(on_off.toggle && on_off.want && !on_off.next && !on_on.toggle, "on: toggled only when it was off");
+	const RadioSwitch off_on = radio_switch(RadioDo::off, true), off_off = radio_switch(RadioDo::off, false);
+	expect(off_on.toggle && !off_on.want && off_off.toggle && !off_off.want, "off: always told off");
+	const RadioSwitch next_off = radio_switch(RadioDo::next, false), next_on = radio_switch(RadioDo::next, true);
+	expect(next_off.toggle && next_off.want && next_off.next && !next_on.toggle && next_on.next, "next: on first if off, then the next station");
 
 	// the sun (Cyberpunk's path: latitude 42, declination 24, noon at 12)
 	const astra::sun::Path cp{ 42, 24, 0, 12 };
