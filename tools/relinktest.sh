@@ -15,7 +15,7 @@ mkdir -p "$OUT"
 (cd "$OUT" && clang-cl --target=x86_64-pc-windows-msvc /nologo /O1 /MT /EHsc /std:c++20 /DNOMINMAX /DWIN32_LEAN_AND_MEAN -fuse-ld=lld-link \
 	-Wno-unused-command-line-argument /imsvc "$X/crt/include" /imsvc "$X/sdk/include/ucrt" /imsvc "$X/sdk/include/um" /imsvc "$X/sdk/include/shared" \
 	/I "$HERE/src" /I "$HERE/include" /I "$HERE/tests" /I "$MC/ds/src" \
-	"$HERE/tests/relink_tests.cpp" "$HERE/tests/layer_stub.cpp" "$HERE/src/link.cpp" "$HERE/src/provider.cpp" "$HERE/src/pipe.cpp" "$HERE/src/lines.cpp" \
+	"$HERE/tests/relink_tests.cpp" "$HERE/tests/layer_stub.cpp" "$HERE/src/link.cpp" "$HERE/src/provider.cpp" "$HERE/src/gamelink.cpp" "$HERE/src/pipe.cpp" "$HERE/src/lines.cpp" \
 	"$MC/ds/src/ws.cpp" /Fe"relink_tests.exe" \
 	/link /libpath:"$X/crt/lib/x86_64" /libpath:"$X/sdk/lib/um/x86_64" /libpath:"$X/sdk/lib/ucrt/x86_64" >/dev/null
 	rm -f ./*.obj)
