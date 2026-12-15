@@ -84,6 +84,8 @@ namespace layer
 		double g_feet[3] = {};
 		uint64_t g_feetFrame = 0;
 		bool g_feetKnown = false;
+		// the last touch on her a provider told (its point, absolute world): what touches her hides her exactly
+		provider::Touch g_touch;
 		constexpr double kStepM = 0.75; // further in one frame is no step but a teleport: she is taken as standing still
 		// ... and the game's tone curve measured (ASTRASHOWN, shown_at_present): the picture it presented, copied at the
 		// Present after a pass into the upscaler's input ran - the effect pairs it with the scene colour it sampled in that
@@ -511,10 +513,10 @@ namespace layer
 			out.ok = true;
 		}
 
-		/// Her feet as the picture just taken shows them (its bone section), absolute world and moved along with her as the
-		/// picture is, for the provider's rays down (astra_provider_feet). A frame without them leaves the last feet to age
-		/// out (provider::kFeetStaleMs).
-		void publish_feet(const ring::Frame &f)
+		/// Her feet and head as the picture just taken shows them (its bone section), absolute world and moved along with her
+		/// as the picture is, for the provider's rays down (astra_provider_feet) and its player's touch (astra_provider_head).
+		/// A frame without them leaves the last ones to age out (provider::kFeetStaleMs).
+		void publish_bones(const ring::Frame &f)
 		{
 			view::Pose pose;
 			float aspect = 1.0f;
@@ -523,10 +525,17 @@ namespace layer
 				return;
 			enginelink::moved_since(f.host_frame, moved);
 			provider::Feet feet;
-			if (!feet_rules::feet_from(f.bones, enginelink::bones_rev(), origin, moved, feet))
-				return;
-			feet.at_ms = provider::now_ms();
-			provider::state().feet.write(feet);
+			if (feet_rules::feet_from(f.bones, enginelink::bones_rev(), origin, moved, feet))
+			{
+				feet.at_ms = provider::now_ms();
+				provider::state().feet.write(feet);
+			}
+			provider::Head head;
+			if (feet_rules::head_from(f.bones, enginelink::bones_rev(), origin, moved, head))
+			{
+				head.at_ms = provider::now_ms();
+				provider::state().head.write(head);
+			}
 		}
 
 		/// The fetched picture (if any) and the frame's values (when they changed) into their textures, in the command
@@ -576,7 +585,7 @@ namespace layer
 			{
 				g_lastPublish = next.frame.publish;
 				g_frame = next.frame;
-				publish_feet(next.frame);
+				publish_bones(next.frame);
 				g_hasFrame = true;
 				++g_frames;
 				++g_statPictures;
@@ -797,6 +806,19 @@ namespace layer
 					v.shadow = shadow;
 				}
 				v.sun = sun_map;
+
+				// what touches her: its place in the presented camera's space, and how far around it the bias is off
+				provider::Touch touch;
+				if (provider::state().touch.read(touch) && touch.on)
+					g_touch = touch;
+				if (g_touch.on)
+				{
+					const float d[3] = {float(g_touch.pos[0] - host.pos[0]), float(g_touch.pos[1] - host.pos[1]), float(g_touch.pos[2] - host.pos[2])};
+					to_camera(host, d, v.touch);
+					v.touch_reach = provider::touch_reach(g_touch.r, provider::now_ms() - g_touch.at_ms);
+					if (v.touch_reach <= 0.0f)
+						g_touch.on = false;
+				}
 			}
 			// the game's upscaler's jitter: where in each pixel its depth was sampled this frame (asked at every run: it ages there)
 			{

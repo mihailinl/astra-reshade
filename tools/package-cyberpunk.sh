@@ -2,7 +2,8 @@
 # build/astra-gi-cyberpunk.zip, the release asset of "Astra in Cyberpunk 2077" (runners/redengine/cyberpunk/astra-gi.toml),
 # staged in build/astra-gi-cyberpunk/ as the manifest lays it out:
 #   game/      into the game (launcher 0.9.0's ${game_root}, so Astra 0.2.10): RED4ext's loader (bin/x64/winmm.dll) and
-#              red4ext/RED4ext.dll, out of RED4ext's own release zip, and our plugin, red4ext/plugins/AstraRED4/
+#              red4ext/RED4ext.dll, out of RED4ext's own release zip, our plugin, red4ext/plugins/AstraRED4/, and our
+#              petting device, archive/pc/mod/astra_pet.archive (runners/redengine/cyberpunk/pet/, pinned in tools/pins.sh)
 #   reshade/   into the profile: ReShade 6.8.0 Addon's ReShade64.dll under the loader's name for it
 #              (loader/loader_rules.h::kOurReShadeFile), our add-on beside it, astra-reshade/Shaders/ (her effect, the
 #              foundation's empty game hooks, ReShade.fxh) - what our RED4ext plugin loads on Astra's own start
@@ -33,7 +34,7 @@ mkdir -p "$CACHE"
 [ "$(sha "$RED4EXT_ZIP")" = "$RED4EXT_ZIP_SHA256" ] || { echo "$RED4EXT_ZIP is not RED4ext $RED4EXT_VERSION's release zip"; exit 1; }
 
 rm -rf "$OUT"
-mkdir -p "$OUT/game/red4ext/plugins/AstraRED4" "$OUT/LICENSES"
+mkdir -p "$OUT/game/red4ext/plugins/AstraRED4" "$OUT/game/archive/pc/mod" "$OUT/LICENSES"
 # RED4ext's two files for the game and its licences, by name out of its zip (Git Bash may have no unzip)
 "$PYTHON" -I - "$RED4EXT_ZIP" "$OUT" <<'PY'
 import os, sys, zipfile
@@ -48,6 +49,8 @@ PY
 [ "$(sha "$OUT/game/bin/x64/winmm.dll")" = "$RED4EXT_LOADER_SHA256" ] || { echo "RED4ext's winmm.dll is not the pinned one"; exit 1; }
 [ "$(sha "$OUT/game/red4ext/RED4ext.dll")" = "$RED4EXT_DLL_SHA256" ] || { echo "RED4ext.dll is not the pinned one"; exit 1; }
 cp "$PLUGIN" "$OUT/game/red4ext/plugins/AstraRED4/AstraRED4.dll"
+[ "$(sha "$CP/pet/astra_pet.archive")" = "$PET_ARCHIVE_SHA256" ] || { echo "$CP/pet/astra_pet.archive is not the pinned build"; exit 1; }
+cp "$CP/pet/astra_pet.archive" "$OUT/game/archive/pc/mod/astra_pet.archive"
 reshade_stage "$OUT/reshade"
 cp -r "$CP/astra" "$OUT/astra"
 reshade_licenses "$OUT/LICENSES"

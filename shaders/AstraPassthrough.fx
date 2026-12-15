@@ -128,6 +128,7 @@ static const int AstraFramePrevClip2 = 20;
 static const int AstraFramePrevClip3 = 21;
 static const int AstraFrameMotion = 22;
 static const int AstraFrameHerMoved = 23;
+static const int AstraFrameTouch = 24;
 #define ASTRA_FRAME(i) tex2Dfetch(sAstraFrame, int2(i, 0))
 // drawn into the game's upscaler's input (before its antialiasing): each pixel is ONE sample of the frame, at its centre
 // moved by the upscaler's jitter, and the upscaler averages the samples over frames
@@ -146,6 +147,9 @@ static const int AstraFrameHerMoved = 23;
 // ... how far she moved since the pass before (the game camera's space, metres), and whether that is known
 #define AstraHerMoved ASTRA_FRAME(AstraFrameHerMoved).xyz
 #define AstraHerMovedKnown (ASTRA_FRAME(AstraFrameHerMoved).w > 0.5)
+// what touches her (the player's hand on her head): its point in the game camera's space, metres (xyz), and how far
+// around it she is tested with no depth bias (w; 0: nothing touches her)
+#define AstraTouch ASTRA_FRAME(AstraFrameTouch)
 // she is drawn this frame
 #define AstraActive (ASTRA_FRAME(AstraFramePlanes).w > 0.5)
 // drawn into the game's HDR scene colour, before its tonemapper (else onto the presented picture)
@@ -245,7 +249,7 @@ uniform float2 MotionSign < ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_st
 	ui_tooltip = "From this frame's pixel to the frame before's, times this, as the game's upscaler takes them. Check it with the debug\n"
 				 "view \"Motion vectors: the game's against its depth\": with the right one the still world shows no red while the camera turns."; > = float2(1.0, 1.0);
 uniform int DebugView < ui_type = "combo";
-	ui_items = "Composite\0Her depth (1 m bands)\0Game depth (1 m bands)\0Game depth, jitter undone by JitterSign (25 cm bands)\0How much of her shows (steadied)\0Game depth moved since the frame before (texels)\0The game's tone curve as measured (before its upscaler)\0Motion vectors as handed to the upscaler (hers where she is)\0Motion vectors: the game's against its depth (red: a pixel apart)\0"; > = 0;
+	ui_items = "Composite\0Her depth (1 m bands)\0Game depth (1 m bands)\0Game depth, jitter undone by JitterSign (25 cm bands)\0How much of her shows (steadied)\0Game depth moved since the frame before (texels)\0The game's tone curve as measured (before its upscaler)\0Motion vectors as handed to the upscaler (hers where she is)\0Motion vectors: the game's against its depth (red: a pixel apart)\0Contact: the game in front of her by under 12 cm (2 cm bands from red)\0"; > = 0;
 
 float src_linear(float d, float3 planes)
 {
@@ -1025,6 +1029,19 @@ sampler sAstraMask { Texture = AstraMaskTex; MinFilter = POINT; MagFilter = POIN
 texture AstraMaskPrevTex { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RG16F; };
 sampler sAstraMaskPrev { Texture = AstraMaskPrevTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
 
+/// How much of the depth bias holds at her point `z` metres off here: all of it, and none around what touches her. The
+/// bias lets her soles show through the ground they sink into; over a hand laid on her head it drew her hair on top of
+/// every part of the hand under 4 cm thick - the fingers and most of the palm - so the hand showed only while it hung in
+/// the air over her (V's hand in Cyberpunk).
+float bias_share(float2 uv, float z)
+{
+	const float4 touch = AstraTouch;
+	if (touch.w <= 0.0)
+		return 1.0;
+	const float3 p = float3((uv.x * 2.0 - 1.0) * AstraWarpTan.x * BUFFER_WIDTH * BUFFER_RCP_HEIGHT, (1.0 - uv.y * 2.0) * AstraWarpTan.x, -1.0) * z;
+	return smoothstep(touch.w, touch.w * 1.5, distance(p, touch.xyz));
+}
+
 /// Where she is under this pixel (her picture's uv, her depth, her coverage) and, this frame: how much of her shows in
 /// front of the game's surfaces (kNotHer where she isn't) and how much her shadow darkens the game's surface here.
 void PS_HerAt(float4 pos : SV_Position, float2 uv : TEXCOORD, out float4 outAt : SV_Target0, out float2 outMask : SV_Target1)
@@ -1077,7 +1094,10 @@ void PS_HerAt(float4 pos : SV_Position, float2 uv : TEXCOORD, out float4 outAt :
 	// behind the game's surfaces (and another compositor's, where it drew nearer)
 	float visible = 1.0;
 	if (astra.a > 0.0)
-		visible = input ? (za < zh + allow ? 1.0 : 0.0) : sampled ? her_visibility_sampled(uv, za, gz, allow) : her_visibility(uv, za, allow);
+	{
+		const float bias = allow * bias_share(suv, za);
+		visible = input ? (za < zh + bias ? 1.0 : 0.0) : sampled ? her_visibility_sampled(uv, za, gz, bias) : her_visibility(uv, za, bias);
+	}
 #ifdef ASTRA_OCCLUDER_TEX
 	if (AstraOccluderActive)
 	{
@@ -1527,6 +1547,27 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	if (DebugView == 1)
 	{
 		const float3 d = astra.a > 0.0 ? bands(za) : host_display(host) * 0.3;
+		return float4(AstraHdr ? display_to_scene(d) : d, host4.a);
+	}
+	// Contact (a lab check of a hand laid on her, e.g. V petting her head): where the game draws something in front of
+	// her, how far in front along the view, in 2 cm bands - red under 2 cm, orange 4, yellow 6, green 8, cyan 12; past
+	// that the game as drawn. Her own pixels grey, the rest dimmed. Seen from above, a hand ON her hair shows its own
+	// thickness (orange to yellow, red at its rim); a hand in the air above her shows green and cyan; grey inside the
+	// hand's outline is her hair through it (sunk in).
+	if (DebugView == 9)
+	{
+		float3 d = host_display(host) * 0.3;
+		if (astra.a > 0.0)
+		{
+			const float gap = za - game_depth(uv);
+			d = gap <= 0.0 ? 0.55.xxx
+				: gap < 0.02 ? float3(1.0, 0.0, 0.0)
+				: gap < 0.04 ? float3(1.0, 0.5, 0.0)
+				: gap < 0.06 ? float3(1.0, 1.0, 0.0)
+				: gap < 0.08 ? float3(0.0, 1.0, 0.0)
+				: gap < 0.12 ? float3(0.0, 1.0, 1.0)
+				: host_display(host);
+		}
 		return float4(AstraHdr ? display_to_scene(d) : d, host4.a);
 	}
 	const float2 mask = tex2Dlod(sAstraMask, float4(uv, 0, 0)).xy;

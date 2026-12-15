@@ -10,3 +10,6 @@ RED4EXT_VERSION=1.31.1
 RED4EXT_ZIP_SHA256=ce10bda503fd48c8674ef3e517d635636a262c089055f189caabeb300eef7932
 RED4EXT_LOADER_SHA256=531efcb3d50dbbd03abd385963cf6cea97a24cdbed4a45cbb1997733b8feaf47
 RED4EXT_DLL_SHA256=988f26cc714e795c5f4dbe93c381c8bf748551f4fd022d529a0d56e863d65d38
+# Ours: the petting device for Cyberpunk 2077 (runners/redengine/cyberpunk/pet/astra_pet.archive, MIT; its RELEASE.txt
+# names the commit it was built from by tools/pet/build_release.ps1). Pinned so a package never ships another build.
+PET_ARCHIVE_SHA256=7965db2f479370823aa50122e4b77674a0b0e9715e457c6f04cbe9e3a903ec91

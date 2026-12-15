@@ -153,6 +153,22 @@ namespace lines
 			sink.time(float(v));
 			return true;
 		}
+		case 'H':
+		{
+			// H <px> <py> <pz> <r> | H
+			if (f.n == 1)
+			{
+				sink.touch(nullptr, 0.0f);
+				return true;
+			}
+			if (f.n != 5)
+				return false;
+			double v[4];
+			if (!nums(f, 1, 4, v))
+				return false;
+			sink.touch(v, float(v[3]));
+			return true;
+		}
 		case 'V':
 		{
 			double v;

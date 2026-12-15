@@ -19,6 +19,8 @@ namespace lines
 		virtual void param(const char *name, float value) = 0;
 		/// scale NaN: "null" (the world runs at its own rate again)
 		virtual void time(float scale) = 0;
+		/// pos NULL: "H" alone (nothing touches her any more)
+		virtual void touch(const double *pos, float r) = 0;
 		virtual void visible(int on) = 0;
 		virtual void light(const float toward[3], const float color[3], float intensity, float visible) = 0;
 		virtual void cue(const char *kind, const char *name) = 0;
