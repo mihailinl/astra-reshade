@@ -22,7 +22,8 @@
 #      shadow, Cyberpunk's astronomical path; the world's rate (common/world_rate.hpp), V's health as raw facts
 #      (common/health_rules.hpp) and the ground under her feet (common/feet_ground.hpp) - native C++;
 #  11. Astra Link, the game's side (src/gamelink_rules.h: the link file, hello and resume, rates, the context, events,
-#      quiet) and what the REDengine providers tell her AI (common/link_facts.hpp) - native C++; then the add-on's real
+#      quiet), what the REDengine providers tell her AI (common/link_facts.hpp) and the tools they run for it
+#      (common/link_tools.hpp, against Cyberpunk's astra-gi.toml) - native C++; then the add-on's real
 #      Link thread and socket against a stand-in daemon (tools/link-mock.py), built and skipped as tools/wstest.sh
 #      (tools/linktest.sh).
 set -e
@@ -56,6 +57,8 @@ $CXX -std=c++20 -O1 -Wall -Wextra -pthread "$HERE/tests/gamelink_tests.cpp" -o "
 "$OUT/gamelink_tests"
 $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/link_facts_tests.cpp" -o "$OUT/link_facts_tests"
 "$OUT/link_facts_tests"
+$CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/link_tools_tests.cpp" -o "$OUT/link_tools_tests"
+"$OUT/link_tools_tests"
 "$HERE/tools/fxcheck.sh"
 # ...and with every game hook defined (tests/hooks/AstraGame.fxh in place of the foundation's empty one)
 mkdir -p "$OUT/hooks"

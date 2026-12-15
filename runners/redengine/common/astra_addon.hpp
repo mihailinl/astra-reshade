@@ -38,6 +38,11 @@ struct Addon
 	void (*link_event)(const char *, const char *) = nullptr;
 	void (*link_quiet)(int) = nullptr;
 	int (*link_state)(void) = nullptr;
+	// Astra Link tools (provider API 8): what her AI asks the game for
+	void (*link_tools)(const char *) = nullptr;
+	int (*link_take_call)(char *, int, char *, int, char *, int) = nullptr;
+	void (*link_result)(const char *, int, const char *) = nullptr;
+	void (*link_world)(int) = nullptr;
 	ULONGLONG next_try = 0;
 
 	/// True once the add-on is loaded and its two required functions are found.
@@ -74,6 +79,10 @@ struct Addon
 		get(link_event, "astra_provider_link_event");
 		get(link_quiet, "astra_provider_link_quiet");
 		get(link_state, "astra_provider_link_state");
+		get(link_tools, "astra_provider_link_tools");
+		get(link_take_call, "astra_provider_link_take_call");
+		get(link_result, "astra_provider_link_result");
+		get(link_world, "astra_provider_link_world");
 		if (!camera || !avatar)
 			return false;
 		mod = m;

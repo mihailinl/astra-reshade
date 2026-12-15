@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "do"
+  ],
+  "properties": {
+    "do": {
+      "type": "string",
+      "enum": [
+        "on",
+        "next",
+        "off"
+      ],
+      "description": "Switch on, go to the next station, or switch off"
+    }
+  }
+}

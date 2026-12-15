@@ -250,6 +250,29 @@ extern "C" int astra_provider_link_state(void)
 	return gamelink::state();
 }
 
+extern "C" void astra_provider_link_tools(const char *names)
+{
+	++provider::state().calls;
+	gamelink::tools(names);
+}
+
+extern "C" int astra_provider_link_take_call(char *id, int id_size, char *tool, int tool_size, char *args, int args_size)
+{
+	return gamelink::take_call(id, id_size, tool, tool_size, args, args_size);
+}
+
+extern "C" void astra_provider_link_result(const char *id, int ok, const char *json)
+{
+	++provider::state().calls;
+	gamelink::result(id, ok, json);
+}
+
+extern "C" void astra_provider_link_world(int alone)
+{
+	++provider::state().calls;
+	gamelink::world(alone);
+}
+
 extern "C" void astra_provider_on_present(void (*callback)(void *context), void *context)
 {
 	provider::State &s = provider::state();

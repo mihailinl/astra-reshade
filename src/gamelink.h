@@ -25,6 +25,16 @@ namespace gamelink
 	/// 0: no Link (no file yet, none at all, or ended), 1: connecting, 2: live.
 	int state();
 
+	// Version 8: the tools (link-v1.md §4-5), and whether the player is alone in the world.
+	/// The tools the provider runs, by their declared names, parted by commas or blanks.
+	void tools(const char *names);
+	/// The oldest call waiting for the provider into its buffers (`*_size` bytes each, the NUL included): 1, or 0
+	/// when none waits. A call that does not fit is answered `failed` for it.
+	int take_call(char *id, int id_size, char *tool, int tool_size, char *args, int args_size);
+	/// The answer to a call taken: `ok` with `json` its data, or a refusal with `json` its code.
+	void result(const char *id, int ok, const char *json);
+	void world(int alone);
+
 	/// One line for the overlay.
 	std::string status();
 }
