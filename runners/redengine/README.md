@@ -80,7 +80,7 @@ plugin registers nothing, the game runs as without her. A ReShade beside the exe
 hand install below) carries her in any start; the player's own ReShade alone keeps her out, armed or not. What it
 decided: `<profile>/astra-loader.log`, and for Astra's start `<profile>/astra-loader-status.json`.
 
-The game's files name its install folder, `${game_root}` (launcher 0.9.0, Astra 0.2.10): RED4ext 1.31.1's loader
+The game's files name its install folder, `${game_root}` (launcher 0.9.0, Astra 0.2.9): RED4ext 1.31.1's loader
 beside the exe and `red4ext/RED4ext.dll`, out of RED4ext's own release zip (pinned in `tools/pins.sh`), and
 `red4ext/plugins/AstraRED4/AstraRED4.dll`. A RED4ext the player already has is shared: only the plugin is placed, and
 RED4ext stays at uninstall while other plugins load through it. The plugin's folder is claimed: a hand-installed
@@ -98,7 +98,7 @@ imports it and deletes the file; a higher `version` replaces it in place, and an
 
 `witcher3/astra-gi.toml`, packed by `tools/package-witcher3.sh`. The owner's choice (2026-12-09), as Cyberpunk's: the
 game folder gets two files of ours, our loader as `bin\x64_dx12\dsound.dll` and the script mod
-(`${game_root}/mods/modAstra/`, launcher 0.9.0, Astra 0.2.10); ReShade (as `d3d_ReShade64.dll`), `astra.addon64`,
+(`${game_root}/mods/modAstra/`, launcher 0.9.0, Astra 0.2.9); ReShade (as `d3d_ReShade64.dll`), `astra.addon64`,
 `AstraW3.addon64` and her shaders stay in the profile (`reshade/`). The game imports `dsound.dll` (DirectSoundCreate8,
 by ordinal), and `dsound` is not one of Windows' KnownDLLs, so the copy beside the exe is the one loaded, before the
 game's renderer starts. It forwards all twelve exports, ordinals kept, to System32's own
@@ -189,7 +189,7 @@ stack and buffer.
   `player_dead`, `not_alone` and `busy` are checked by their tests only. Asking a door's key (`key_for`) and a map mark
   (`mark`) need another recon.
 - Both games through the launcher: the `[[game_files]]` need launcher 0.9.0 (`${game_root}`, a shared RED4ext), so
-  Astra 0.2.10, and each catalogue entry `min_astra = "0.2.10"`. Not yet installed by Astra itself: the test stand's
+  Astra 0.2.9, and each catalogue entry `min_astra = "0.2.9"`. Not yet installed by Astra itself: the test stand's
   releases are community ones (`knlce.*`), and 0.9.1 refuses their game files (the section above). The Witcher 3's
   loader is seen live (2026-12-09, the game folder laid out as the launcher lays it, a scratch profile, Steam's
   `-applaunch` with and without `-AstraConfig`): a plain start ran with our `dsound.dll` and no ReShade; Astra's start
@@ -206,7 +206,7 @@ stack and buffer.
   pack`, set aside in `.refused/`). The launcher's CLI put it into a fake companion root's inbox at install (with its
   hold) and, at uninstall, removed it unread and wrote `glitch.remove`; without a companion root the plan is
   `pack-inbox-unavailable` (Astra always names it: the daemon's `plan_as`). Not yet seen: an install by Astra itself
-  (it needs Astra 0.2.10's launcher and a first-party release).
+  (it needs Astra 0.2.9's launcher and a first-party release).
 - After the stage B security review (2026-12-10), every loader - Cyberpunk's plugin, The Witcher 3's dsound.dll, the
   Unreal games' dwmapi.dll - and the add-on take `-AstraConfig` only as a file in one of Astra's profiles,
   `<games root>\<profile>\<file>` on a local drive, judged by its full path (`steam_env::astra_config_path`), and the

@@ -20,7 +20,7 @@
 # ${profile}/astra-loader-status.json says foreign-reshade, ${profile}/astra-loader.log says why. A dsound.dll of the
 # player's own (an ASI loader) is never replaced: the install is refused foreign-loader.
 # The script mod lives in the game's install folder (<root>/mods/, two folders above the exe): ${game_root} names it
-# (launcher 0.9.0, so Astra 0.2.10 and a catalogue entry's min_astra = "0.2.10"). The game loads a mods\ folder only
+# (launcher 0.9.0, so Astra 0.2.9 and a catalogue entry's min_astra = "0.2.9"). The game loads a mods\ folder only
 # when its name starts with "mod".
 schema = 1
 
