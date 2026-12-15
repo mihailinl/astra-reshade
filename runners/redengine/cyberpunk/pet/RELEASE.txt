@@ -1,0 +1,7 @@
+astra_pet.archive  sha256 f75fd8f489ac8778d70098be4a8e7563cdf2a5501625a91f038e96571c997560  md5 7C6133377E082DB0AEBFA18A645C6593
+built by runners/redengine/cyberpunk/tools/pet/build_release.ps1 from astra-reshade fe5a716bf808f0892495846328876c6e31dbd6f1
+with WolvenKit 9.1.1, gated by check_release.py. Our work (MIT): the petting clip on V's rig and its device.
+files:
+  astra\pet\astra_pet.anims      A0CFB2817005CB13FD54F56CD691DB46
+  astra\pet\astra_pet.ent        7582B766BA9B760CCE2014215DDC06B8
+  astra\pet\astra_pet.workspot   99E9C2CD9EC633847B096F286F2B87CB

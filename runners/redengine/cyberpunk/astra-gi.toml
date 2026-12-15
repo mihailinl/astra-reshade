@@ -7,6 +7,9 @@
 #   ReShade (BSD-3)      ReShade64.dll as d3d_ReShade64.dll (and ReShade.fxh, CC0), in the PROFILE (${profile}/reshade/)
 #   astra.addon64 (ours) our ReShade add-on + AstraPassthrough.fx beside it: composites her with the game's depth,
 #                        and holds the Link session with Astra's daemon (src/gamelink.cpp)
+#   astra_pet (ours)     archive/pc/mod/astra_pet.archive in the GAME folder: V's petting clip and its device
+#                        (runners/redengine/cyberpunk/pet/). The pet itself needs Codeware (psiberx, MIT) installed by
+#                        the player; without it the game's prompt to pet her is not offered and the rest works.
 #
 # The owner's choice (2026-12-09, "1a"): the game folder gets RED4ext and our plugin only; ReShade and the add-on stay
 # in the profile, and the plugin loads them ONLY on Astra's own start - the argument below (-AstraConfig), or a fresh
@@ -27,7 +30,7 @@ schema = 1
 [integration]
 id = "astra.cyberpunk2077"
 name = "Astra in Cyberpunk 2077"
-version = "0.2.0"
+version = "0.3.0"
 authors = ["KNICE", "mihailinl"]
 license = "MIT AND BSD-3-Clause AND CC0-1.0" # ours and RED4ext: MIT; ReShade: BSD-3-Clause; ReShade.fxh: CC0-1.0
 repo = "https://github.com/mihailinl/astra-reshade"
@@ -36,8 +39,8 @@ repo = "https://github.com/mihailinl/astra-reshade"
 # characters, skills first and the Games switches they need last ("AI may act" opens every tool below, "She may act
 # in the game" the two `game` ones). A launcher that does not know the table ignores it.
 [integration.description]
-en = "Walks beside V, steps around cars and walls, rides in his car's passenger seat. Knows V's district, the hour, a fight and whether the police want him. Can tell how many eddies V has and how far the tracked objective is. Calls V's car and switches its radio when you ask. In Games turn on “AI may act”; the car and the radio also need “She may act in the game”."
-ru = "Ходит рядом с Ви, обходит машины и стены, садится к нему в машину. Знает, в каком районе Ви, который час, идёт ли бой и ищет ли его полиция. Скажет, сколько у Ви эдди и далеко ли до цели задания. По просьбе вызывает машину Ви и переключает в ней радио. В «Играх»: «ИИ может действовать»; машине и радио — ещё «Она может действовать в игре»."
+en = "Walks beside V, steps around cars and walls, rides in his car's passenger seat. V can pat her head: walk up to her and press F (needs Codeware). Knows V's district, the hour, a fight and whether the police want him. Can tell how many eddies V has and how far the tracked objective is. Calls V's car and switches its radio when you ask. In Games turn on “AI may act”; the car and the radio also need “She may act in the game”."
+ru = "Ходит рядом с Ви, обходит машины и стены, садится к нему в машину. Ви может погладить её по голове: подойди к ней и нажми F (нужен Codeware). Знает, в каком районе Ви, который час, идёт ли бой и ищет ли его полиция. Скажет, сколько у Ви эдди и далеко ли до цели задания. По просьбе вызывает машину Ви и переключает в ней радио. В «Играх»: «ИИ может действовать»; машине и радио — ещё «Она может действовать в игре»."
 
 # the [[config_writes]] row below hands the add-on the avatar bridge's ${bridge_token}: "presentation" allows it
 [integration.capabilities]
@@ -151,6 +154,13 @@ sha256 = "@sha256:game/red4ext/RED4ext.dll@"
 from = "game/red4ext/plugins/AstraRED4/AstraRED4.dll"
 to = "${game_root}/red4ext/plugins/AstraRED4/AstraRED4.dll"
 sha256 = "@sha256:game/red4ext/plugins/AstraRED4/AstraRED4.dll@"
+
+# our petting device (runners/redengine/cyberpunk/pet/, MIT): V's clip on his rig, its .ent and .workspot under astra\pet\,
+# loaded by the game itself from archive/pc/mod/ and spawned by our plugin through Codeware
+[[game_files]]
+from = "game/archive/pc/mod/astra_pet.archive"
+to = "${game_root}/archive/pc/mod/astra_pet.archive"
+sha256 = "@sha256:game/archive/pc/mod/astra_pet.archive@"
 
 # ---- the profile (Astra's own folder for this game) ----
 

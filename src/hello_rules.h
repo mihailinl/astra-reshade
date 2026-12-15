@@ -39,11 +39,13 @@ namespace hello_rules
 	}
 
 	/// The bones every hello asks the pose of (`bones`, flag 256 in the ring), by their place in this list: her feet, for
-	/// a provider that finds the ground under each (astra_provider_feet). An engine before `bones` ignores the field.
+	/// a provider that finds the ground under each (astra_provider_feet); her head, for a provider whose player touches it
+	/// (astra_provider_head). An engine before `bones` ignores the field.
 	enum Bone : uint16_t
 	{
 		kLeftFoot = 0,
 		kRightFoot = 1,
+		kHead = 2,
 	};
 
 	/// The hello (BRIDGE.md, game -> engine). `want` (when known): the largest picture this connection will ask for, so
@@ -52,7 +54,7 @@ namespace hello_rules
 		Size want)
 	{
 		std::string s = "{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/" + game + "\",\"game\":\"" + game + "\",\"foundation\":\"" + foundation +
-			"\",\"integration\":\"" + integration + "\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\"]";
+			"\",\"integration\":\"" + integration + "\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"]";
 		if (want.known())
 			s += ",\"want\":[" + std::to_string(want.w) + "," + std::to_string(want.h) + "]";
 		if (!token.empty())

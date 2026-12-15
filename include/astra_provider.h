@@ -28,6 +28,7 @@
  *   B <0|1>                                                                               astra_provider_carried
  *   K <name> <value|null>                                                                 astra_provider_param
  *   W <scale|null>                                                                        astra_provider_time
+ *   H <px> <py> <pz> <r> | H                                                              astra_provider_touch
  *   V <0|1>                                                                               astra_provider_visible
  *   L <tx> <ty> <tz> <r> <g> <b> <intensity> <visible>                                    astra_provider_light
  *   P <state> | T <token> | R                                                             astra_provider_cue
@@ -36,7 +37,7 @@
  *   M <text>                                                                              astra_provider_log
  * A frame's lines may come in one write ("A ...\nC ...\n"); send the avatar BEFORE the camera.
  * astra_provider_on_present has no line: a pipe cannot call back. Nor have astra_provider_feet and astra_provider_ground:
- * a pipe cannot read her feet back to cast its rays from.
+ * a pipe cannot read her feet back to cast its rays from; nor astra_provider_head.
  */
 #ifndef ASTRA_PROVIDER_H
 #define ASTRA_PROVIDER_H
@@ -52,9 +53,10 @@ extern "C" {
  * 5: + time.
  * 6: + feet, ground.
  * 7: + link_context, link_event, link_quiet, link_state.
- * 8: + link_tools, link_take_call, link_result, link_world. Look a newer function up by name: an older add-on has none
- *    (GetProcAddress gives NULL). */
-#define ASTRA_PROVIDER_VERSION 8
+ * 8: + link_tools, link_take_call, link_result, link_world.
+ * 9: + touch.
+ * 10: + head. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
+#define ASTRA_PROVIDER_VERSION 10
 
 #ifdef ASTRA_PROVIDER_EXPORTS
 #define ASTRA_PROVIDER_API __declspec(dllexport)
@@ -115,6 +117,12 @@ ASTRA_PROVIDER_API void astra_provider_time(float scale);
  * quarter of a second, a 2D character, an engine that streams no bones). Either pointer may be NULL. Version 6. */
 ASTRA_PROVIDER_API int astra_provider_feet(double left[3], double right[3]);
 
+/* Her head - the bone `head`, where her neck meets her skull - where the picture of her the add-on composited last shows it
+ * (absolute world, glTF metres; moved along with her as that picture is): for a player that touches it, say a hand held on
+ * her crown. Her crown is above it by her head's own height, which her body and size set. Returns 1 when it wrote pos; 0
+ * when not known (no picture of her for a quarter of a second, a 2D character, an engine that streams no bones). Version 10. */
+ASTRA_PROVIDER_API int astra_provider_head(double pos[3]);
+
 /* The ground under her feet, as the game found it - a ray down from a little above each foot (astra_provider_feet),
  * through the game's static world, never her own collider. Per foot six numbers: a point of the ground under it
  * (absolute world, glTF) and the ground's up there (its surface normal, any length; zero = straight up). mask: 1 = left
@@ -124,6 +132,18 @@ ASTRA_PROVIDER_API int astra_provider_feet(double left[3], double right[3]);
  * of a second and while her anchor is her feet: call it each frame you have rays, and stop while she is in the air or
  * seated (without it she stands on the flat floor at her `pos`). Version 6. */
 ASTRA_PROVIDER_API void astra_provider_ground(const double left[6], const double right[6], int mask);
+
+/* What TOUCHES her this frame - a raw fact: the player's hand on her head, stroking it. pos: where the touching thing is
+ * (absolute world, glTF metres: the palm, or the hand's bone); r: its size as a sphere, metres, 0 to 0.5 (about 0.08 for a
+ * hand around its wrist bone). NULL pos: nothing touches her any more. Call it every frame while it touches: one older
+ * than a quarter of a second is over. Her engine reads it as the desktop's mouse over her head, as CONTACT: a hand that
+ * moves on her head strokes it (her head_stroke_start / head_stroke_end, raised by her engine itself), her head gives
+ * the way the hand goes and her hair swings with it. Returns 1 when her engine reads touches (the link is up and its caps
+ * list `touch`): then never cue those two tokens yourself. 0: no engine that does (none connected yet, or an older one) -
+ * if your game knows she is being petted, say so with astra_provider_cue("trigger", "head_stroke_start"), and
+ * "head_stroke_end" when it is over. A NULL pos is a harmless way to ask. Refused (nothing kept): a non-finite point, a
+ * radius outside 0..0.5. Version 9. */
+ASTRA_PROVIDER_API int astra_provider_touch(const double pos[3], float r);
 
 /* 0: she is not shown (a menu, a loading screen, the game paused). Default 1. A provider that stops
  * sending cameras hides her too (after ~0.3 s). */

@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -98,6 +99,14 @@ struct Recorder : lines::Sink
 		calls.push_back("time");
 		value = s;
 	}
+	void touch(const double *at, float r) override
+	{
+		calls.push_back(at ? "touch" : "touch-end");
+		value = r;
+		if (at)
+			for (int i = 0; i < 3; ++i)
+				pos[i] = at[i];
+	}
 	void visible(int on) override { calls.push_back(on ? "visible1" : "visible0"); }
 	void light(const float t[3], const float c[3], float i, float v) override
 	{
@@ -168,6 +177,9 @@ static void test_lines()
 	CHECK(parse(r, "W 0.3") && r.calls.back() == "time" && near(r.value, 0.3));
 	CHECK(parse(r, "W null") && r.calls.back() == "time" && r.value != r.value); // NaN: the world's own rate again
 	CHECK(!parse(r, "W") && !parse(r, "W slow") && !parse(r, "W 0.3 1"));
+	CHECK(parse(r, "H 1.5 2 -3 0.08") && r.calls.back() == "touch" && near(r.value, 0.08) && r.pos[0] == 1.5 && r.pos[2] == -3.0);
+	CHECK(parse(r, "H") && r.calls.back() == "touch-end");
+	CHECK(!parse(r, "H 1 2 3") && !parse(r, "H 1 2 3 x") && !parse(r, "H 1 2 3 0.1 9"));
 	CHECK(parse(r, "V 0") && r.calls.back() == "visible0");
 	CHECK(parse(r, "V 1") && r.calls.back() == "visible1");
 	CHECK(parse(r, "L 0 1 0 1 0.9 0.8 1.0 0.5") && r.calls.back() == "light" && near(r.fwd[0], 0) && near(r.vel[0], 1) && near(r.scale, 0.5));
@@ -357,6 +369,12 @@ static void test_provider()
 	CHECK(!st.set_time(-0.1f) && !st.set_time(INFINITY) && st.time() == 0.3f);
 	CHECK(st.set_time(9.0f) && st.time() == provider::State::kMaxTime);
 	CHECK(st.set_time(NAN) && st.time() != st.time());
+	// a touch: a finite point and a radius within the engine's bound; no point is the end and always taken
+	{
+		const double at[3] = {1.0, 2.0, 3.0}, bad[3] = {1.0, NAN, 3.0};
+		CHECK(provider::touch_ok(at, 0.08f) && provider::touch_ok(at, 0.0f) && provider::touch_ok(nullptr, -1.0f));
+		CHECK(!provider::touch_ok(bad, 0.08f) && !provider::touch_ok(at, -0.01f) && !provider::touch_ok(at, 0.6f) && !provider::touch_ok(at, NAN));
+	}
 	// the present callback: one at a time, the last registration wins, NULL unregisters
 	static int called = 0;
 	struct Cb
@@ -727,7 +745,7 @@ static void test_feet_rules()
 	b.origin[0] = 1, b.origin[1] = 2, b.origin[2] = 3;
 	b.bone[0] = { hello_rules::kRightFoot, true, { 0.1f, 0.08f, 0.2f }, { 0, 0, 0, 1 } };
 	b.bone[1] = { hello_rules::kLeftFoot, true, { -0.1f, 0.09f, -0.2f }, { 0, 0, 0, 1 } };
-	b.bone[2] = { 7, true, { 9, 9, 9 }, { 0, 0, 0, 1 } }; // no foot
+	b.bone[2] = { 7, true, { 9, 9, 9 }, { 0, 0, 0, 1 } }; // no foot, no head
 	const double origin[3] = { 1000, 0, -2000 }, moved[3] = { 0.5, 0, 0 };
 	provider::Feet f;
 	// absolute: the floating origin + the section's origin + the bone, moved along with her as the picture is
@@ -743,6 +761,23 @@ static void test_feet_rules()
 	b.valid = false;
 	b.bone[0].valid = b.bone[1].valid = true;
 	CHECK(!feet_rules::feet_from(b, 3, origin, moved, f));
+
+	// her head, the same way; a section without it, of another revision, or not valid: not known
+	provider::Head h;
+	b.valid = true;
+	CHECK(!feet_rules::head_from(b, 3, origin, moved, h));
+	b.bone[2] = { hello_rules::kHead, true, { 0.02f, 1.18f, 0.05f }, { 0, 0, 0, 1 } };
+	CHECK(feet_rules::head_from(b, 3, origin, moved, h));
+	CHECK(near(h.pos[0], 1001.52) && near(h.pos[1], 3.18) && near(h.pos[2], -1996.95));
+	CHECK(feet_rules::feet_from(b, 3, origin, moved, f) && f.mask == 3); // the feet beside it are read as before
+	CHECK(!feet_rules::head_from(b, 4, origin, moved, h));
+	b.bone[2].valid = false;
+	CHECK(!feet_rules::head_from(b, 3, origin, moved, h));
+	b.bone[2].pos[1] = std::numeric_limits<float>::infinity();
+	b.bone[2].valid = true;
+	CHECK(!feet_rules::head_from(b, 3, origin, moved, h));
+	b.valid = false;
+	CHECK(!feet_rules::head_from(b, 3, origin, moved, h));
 
 	// what a provider gives: its up made a unit vector, a zero or unusable one straight up (the engine refuses a zero up
 	// and with it her whole placement); a side whose point is not finite is dropped
@@ -1360,16 +1395,17 @@ static void test_hello_rules()
 			CHECK(p.w >= 16 && p.h >= 16 && p.w <= hello_rules::kMaxW && p.h <= hello_rules::kMaxH && p.w <= std::max(w, 16) && p.h <= std::max(h, 16));
 		}
 
-	// the hello's bytes: her feet's bones and `want` after `crop`, the token last; no `want` before the back buffer is known
+	// the hello's bytes: her feet's and head's bones and `want` after `crop`, the token last; no `want` before the back buffer
+	// is known
 	CHECK(hello_rules::hello("ScarletSkips", "0.2.0", "astra.unreal", "", Size{ 2560, 1440 }) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/ScarletSkips\",\"game\":\"ScarletSkips\",\"foundation\":\"0.2.0\",\"integration\":"
-		"\"astra.unreal\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\"],\"want\":[2560,1440]}");
+		"\"astra.unreal\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"want\":[2560,1440]}");
 	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "t0k", Size{ 3840, 1080 }) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
-		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\"],\"want\":[3840,1080],\"token\":\"t0k\"}");
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"want\":[3840,1080],\"token\":\"t0k\"}");
 	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "", Size{}) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
-		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\"]}");
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"]}");
 
 	// the reply (BRIDGE.md's own example), an engine before `want`, and `want` outside caps is not the word
 	hello_rules::Reply r = hello_rules::read_reply("{\"t\":\"hello\",\"v\":1,\"engine\":\"astra-avatar-engine\",\"ver\":\"0.2.0\",\"shm\":\"/dev/shm/astra-frame\","
@@ -1806,8 +1842,8 @@ static void test_her_edge()
 	// the filtered test at presentation and before a tonemapper; the one hard test only into the upscaler's input, where each
 	// pixel is one sample and the upscaler averages them (a hard test of a pixel's centre cut her feet into blocks in
 	// Scarlet Skips)
-	CHECK(std::regex_search(fx, std::regex(R"(visible = input \? \(za < zh \+ allow \? 1\.0 : 0\.0\) : sampled \? her_visibility_sampled\(uv, za, gz, allow\) : her_visibility\(uv, za, allow\);)")));
-	CHECK(fx.find("za < zh + allow ?") == fx.rfind("za < zh + allow ?"));
+	CHECK(std::regex_search(fx, std::regex(R"(visible = input \? \(za < zh \+ bias \? 1\.0 : 0\.0\) : sampled \? her_visibility_sampled\(uv, za, gz, bias\) : her_visibility\(uv, za, bias\);)")));
+	CHECK(fx.find("za < zh + bias ?") == fx.rfind("za < zh + bias ?"));
 	// the effect's cover_scene is tone::cover_scene: both ends exact, the mix in display space, each end's round trip error
 	// carried by its own weight
 	const auto body = [&fx](const char *head) {
@@ -2351,6 +2387,18 @@ static void test_frame_meta()
 	mv.input = true, mv.motion = false; // no matrix known: neither her vectors nor her step
 	frame_meta::pack(mv, t);
 	CHECK(at(frame_meta::kMotion, 2) == 0.0f && at(frame_meta::kHerMoved, 3) == 0.0f);
+	// what touches her: nothing by default; then its place and how far around it the depth bias is off
+	CHECK(at(frame_meta::kTouch, 3) == 0.0f);
+	mv.touch[1] = -0.4f, mv.touch[2] = -0.7f, mv.touch_reach = 0.27f;
+	frame_meta::pack(mv, t);
+	CHECK(at(frame_meta::kTouch, 1) == -0.4f && at(frame_meta::kTouch, 2) == -0.7f && at(frame_meta::kTouch, 3) == 0.27f);
+	// ...whole while the touch is told and a little after, then down to nothing with no step
+	CHECK(provider::touch_reach(0.12f, 0) == 0.12f + provider::kTouchReach);
+	CHECK(provider::touch_reach(0.12f, provider::kTouchHoldMs) == 0.12f + provider::kTouchReach);
+	CHECK(provider::touch_reach(0.12f, 2 * provider::kTouchHoldMs) == 0.0f && provider::touch_reach(0.12f, 1000000) == 0.0f);
+	for (int64_t ms = 0; ms < 2 * provider::kTouchHoldMs; ms += 10)
+		CHECK(provider::touch_reach(0.12f, ms) >= provider::touch_reach(0.12f, ms + 10) &&
+			  provider::touch_reach(0.12f, ms) - provider::touch_reach(0.12f, ms + 10) < 0.02f);
 
 	std::ifstream f(ASTRA_FX);
 	CHECK(f.good());
@@ -2368,7 +2416,7 @@ static void test_frame_meta()
 		{"SunParams", frame_meta::kSunParams}, {"DepthScale", frame_meta::kDepthScale}, {"Jitter", frame_meta::kJitter},
 		{"JitterPrev", frame_meta::kJitterPrev}, {"Input", frame_meta::kInput}, {"PrevClip0", frame_meta::kPrevClip0},
 		{"PrevClip1", frame_meta::kPrevClip1}, {"PrevClip2", frame_meta::kPrevClip2}, {"PrevClip3", frame_meta::kPrevClip3},
-		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}};
+		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}, {"Touch", frame_meta::kTouch}};
 	for (const auto &x : texels)
 	{
 		std::smatch m;
@@ -2391,7 +2439,8 @@ static void test_frame_meta()
 		{"AstraInput", "Input", "x"}, {"AstraInputDepth", "Input", "y"}, {"AstraTonePair", "Input", "z"}, {"AstraInputMv", "Input", "w"},
 		{"AstraPrevClip0", "PrevClip0", ""}, {"AstraPrevClip1", "PrevClip1", ""}, {"AstraPrevClip2", "PrevClip2", ""},
 		{"AstraPrevClip3", "PrevClip3", ""}, {"AstraMvecScale", "Motion", "xy"}, {"AstraMotionKnown", "Motion", "z"},
-		{"AstraCameraMotion", "Motion", "w"}, {"AstraHerMoved", "HerMoved", "xyz"}, {"AstraHerMovedKnown", "HerMoved", "w"}};
+		{"AstraCameraMotion", "Motion", "w"}, {"AstraHerMoved", "HerMoved", "xyz"}, {"AstraHerMovedKnown", "HerMoved", "w"},
+		{"AstraTouch", "Touch", ""}};
 	for (const auto &r : reads)
 	{
 		const std::string want = std::string(R"(#define )") + r.macro + R"(\s+\(?ASTRA_FRAME\(AstraFrame)" + r.texel + R"(\))" +
