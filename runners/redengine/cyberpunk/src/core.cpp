@@ -2611,24 +2611,28 @@ bool pet_play(const Handle<IScriptable> &player)
 
 bool hand_full(const Handle<IScriptable> &player);
 
-// Why V may not be taken into the pet now, or kept in it (`in_clip`: in its workspot, whose locomotion is its own);
-// nullptr when he may. What the prompt asks (pet_prompt_step), asked again between the press and the clip and through
-// it: a fight, a car, a scene, a menu or a weapon drawn after the press puts no V into the workspot.
+// Why V may not be taken into the pet now, or kept in it (`in_clip`: in its workspot); nullptr when he may. Before the
+// clip it is what the prompt asks (pet_prompt_step), asked again between the press and the workspot: a fight, a car, a
+// scene, a menu or a weapon drawn after the press puts no V into it. In the clip only a fight is asked: his locomotion,
+// scene tier and hand slots are then the workspot's to set, and a scene that wants him takes him out of it, which
+// Playing reads apart (pet_in_workspot).
 const char *pet_busy(const Handle<IScriptable> &player, bool in_clip)
 {
 	const auto &v = g_facts.value;
 	const auto &ok = g_facts.ok;
 	if (!player)
 		return "no V";
-	if (!in_clip && !g_world_now)
-		return "his world is not on screen";
 	if (ok[0] && v[0] == kInCombat)
 		return "a fight";
-	if (!in_clip && (!ok[0] || !ok[1] || !ok[2]))
+	if (in_clip)
+		return nullptr;
+	if (!g_world_now)
+		return "his world is not on screen";
+	if (!ok[0] || !ok[1] || !ok[2])
 		return "his state is not known";
-	if (ok[2] && v[2] > kSceneTier1)
+	if (v[2] > kSceneTier1)
 		return "a scene";
-	if (!in_clip && v[1] != kLocomotionDefault)
+	if (v[1] != kLocomotionDefault)
 		return "he is not on foot";
 	if (hand_full(player))
 		return "his hands are full";
