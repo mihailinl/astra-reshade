@@ -133,6 +133,38 @@ title = "Cyberpunk 2077: glitches"
 credit = "KNICE, mihailinl; clips from Quaternius' Universal Animation Library"
 licence = "MIT AND CC0-1.0"
 
+# Codeware (psiberx, MIT): petting spawns its entity through it, and vanilla Cyberpunk has no spawner. It is never in
+# this zip: a launcher that knows [[integration.third_party]] (astra-game-launcher 0.10.0) downloads this release
+# from its author's GitHub after the integration is installed, checks the digest and size, and unpacks it as is into
+# the folder below; a copy the player already has is used and left alone. At uninstall it stays while either folder
+# of keep_if_others_in holds another mod (that mod may need it). An older launcher ignores the table, and everything
+# but petting works without Codeware.
+[[integration.third_party]]
+id = "codeware"
+name = "Codeware"
+author = "psiberx"
+license = "MIT"
+page = "https://github.com/psiberx/cp2077-codeware/releases/tag/v1.21.6"
+url = "https://github.com/psiberx/cp2077-codeware/releases/download/v1.21.6/Codeware-1.21.6.zip"
+version = "1.21.6"
+sha256 = "dcbd70c75ea9c73c5e6ae9ff098762a3cce6308e6ad20f8e21b3055937029502"
+size = 2878615
+folder = "red4ext/plugins/Codeware"
+keep_if_others_in = ["red4ext/plugins", "r6/scripts"]
+
+[integration.third_party.why]
+en = "Petting needs Codeware."
+ru = "Для поглаживания нужен Codeware."
+uk = "Для погладжування потрібен Codeware."
+de = "Zum Streicheln wird Codeware benötigt."
+es = "Para acariciarla hace falta Codeware."
+fr = "Les caresses nécessitent Codeware."
+pt = "Para fazer carinho nela, é preciso o Codeware."
+ja = "なでるには Codeware が必要です。"
+ko = "쓰다듬으려면 Codeware가 필요합니다."
+zh = "抚摸功能需要 Codeware。"
+kk = "Сипау үшін Codeware керек."
+
 [target]
 steam_appid = 1091500
 exe = "bin/x64/Cyberpunk2077.exe" # relative to the game folder; ${game} is the folder holding it
