@@ -40,6 +40,8 @@
 #define AstraLightTex ASTRA_SIZED(AstraLight_)
 #define AstraLightBlurTex ASTRA_SIZED(AstraLightBlur_)
 #define AstraLightMeanTex ASTRA_SIZED(AstraLightMean_)
+#define AstraLightWTex ASTRA_SIZED(AstraLightW_)
+#define AstraHerDepthTex ASTRA_SIZED(AstraHerDepth_)
 #define AstraDepthPrevTex ASTRA_SIZED(AstraDepthPrev_)
 #define AstraHerAtTex ASTRA_SIZED(AstraHerAt_)
 #define AstraMaskNowTex ASTRA_SIZED(AstraMaskNow_)
@@ -69,8 +71,15 @@ texture FogPrevTex { Width = 1; Height = 1; Format = RGBA16F; };
 sampler sFogPrev { Texture = FogPrevTex; MinFilter = POINT; MagFilter = POINT; };
 // the game's picture (as shown: sRGB) at quarter size with its depth (alpha, metres: whose light it is - light_near),
 // then 1/32 (the light around her where nothing is near her) and its mean (its grade)
-texture AstraLightTex { Width = BUFFER_WIDTH / 4; Height = BUFFER_HEIGHT / 4; Format = RGBA16F; MipLevels = 6; }; // (light_near reads its mips)
+texture AstraLightTex { Width = BUFFER_WIDTH / 4; Height = BUFFER_HEIGHT / 4; Format = RGBA16F; };
 sampler sAstraLight { Texture = AstraLightTex; AddressU = CLAMP; AddressV = CLAMP; };
+// the same picture weighed by how near each pixel's surface is to her (rgb * w, w; PS_Light): its mips average the
+// weighed light, so light_near reads it smooth at any scale (light_near)
+texture AstraLightWTex { Width = BUFFER_WIDTH / 4; Height = BUFFER_HEIGHT / 4; Format = RGBA16F; MipLevels = 6; };
+sampler sAstraLightW { Texture = AstraLightWTex; AddressU = CLAMP; AddressV = CLAMP; };
+// her mean depth (metres) over her pixels, the frame before (PS_HerDepth; 0: none of her) - what PS_Light weighs by
+texture AstraHerDepthTex { Width = 1; Height = 1; Format = R32F; };
+sampler sAstraHerDepth { Texture = AstraHerDepthTex; MinFilter = POINT; MagFilter = POINT; };
 texture AstraLightBlurTex { Width = BUFFER_WIDTH / 32; Height = BUFFER_HEIGHT / 32; Format = RGBA16F; MipLevels = 4; }; // (light_near's fallback reads a mip)
 sampler sAstraLightBlur { Texture = AstraLightBlurTex; AddressU = CLAMP; AddressV = CLAMP; };
 texture AstraLightMeanTex { Width = 1; Height = 1; Format = RGBA16F; };
@@ -837,31 +846,24 @@ float3 light_tint(float3 L, float lum, float3 M)
 /// shape (Cyberpunk, 2026-12-06). 5 x 7 taps over 1.2 m across and from 0.4 m above to 1.9 m below the point at her
 /// depth (her feet's ground is below every point of her), each weighed by how near its surface is to her (half per
 /// metre); where none is (she stands against the sky), the coarse light of the whole picture there.
-/// Each tap's COLOUR is the picture averaged over about its own spacing (a mip): read at one pixel's worth, ~90 px from
-/// the next tap, a thin dark edge right behind her darkened her only where one of the seven rows fell on it - evenly
-/// spaced dark bands across her, one per row (Astroneer: a platform's edges behind her legs). Its DEPTH stays the
-/// pixel's own: a mip's mean depth over ground and sky is neither, and the weight, steep in depth, then jumped at every
-/// mip texel's edge - dark squares on her the size of the texels. Where no surface is near her depth (against the
-/// sky) the light is the picture's coarse one over a few hundred pixels: the blur right behind her drew the clouds'
-/// outlines on her.
+/// The light is read from the picture WEIGHED by each pixel's nearness to her depth (AstraLightW: rgb * w and w, so its
+/// mips average the weighed light, not the colour and the depth apart) at the mip whose texel is about a tap apart -
+/// smooth wherever her pixel lies. Taps read at one pixel's worth, ~90 px apart, flipped as a row crossed a thin edge
+/// (a platform's dark edge, a branch against the sky) and drew evenly spaced bands across her; a mip of the colour and
+/// of the depth apart drew squares, a mean depth over ground and sky being neither. Where no surface is near her
+/// depth (against the sky) the light is the picture's coarse one over a few hundred pixels.
 float3 light_near(float2 uv, float z)
 {
 	const float per_m = 1.0 / max(z * 2.0 * AstraWarpTan.x, 1e-3); // uv of the picture's height per metre at her depth
 	const float sx = min(0.3 * per_m, 0.05) * BUFFER_HEIGHT * BUFFER_RCP_WIDTH, sy = min(0.383 * per_m, 0.08);
 	const float spacing = max(sx * BUFFER_WIDTH, sy * BUFFER_HEIGHT) / 4.0; // in the light picture's texels
-	const float lod = clamp(log2(max(spacing, 1.0)) - 0.5, 0.0, 5.0);
-	float3 sum = 0.0;
-	float wsum = 0.0;
+	const float lod = clamp(log2(max(spacing, 1.0)), 0.0, 5.0);
+	float4 s = 0.0;
 	[unroll] for (int y = -1; y <= 5; ++y)
 		[unroll] for (int x = -2; x <= 2; ++x)
-		{
-			const float2 tuv = uv + float2(x * sx, y * sy);
-			const float w = exp2(-abs(tex2Dlod(sAstraLight, float4(tuv, 0, 0)).a - z));
-			sum += tex2Dlod(sAstraLight, float4(tuv, 0, lod)).rgb * w;
-			wsum += w;
-		}
+			s += tex2Dlod(sAstraLightW, float4(uv + float2(x * sx, y * sy), 0, lod));
 	const float k = 0.05; // the coarse light's weight: a single tap 4 m off her depth already outweighs it
-	return (sum + tex2Dlod(sAstraLightBlur, float4(uv, 0, 3)).rgb * k) / (wsum + k);
+	return (s.rgb + tex2Dlod(sAstraLightBlur, float4(uv, 0, 3)).rgb * k) / (s.a + k);
 }
 
 /// Her own shading stays; the game's local light darkens and tints her a little, its grade colours her, its fog too.
@@ -998,9 +1000,16 @@ float4 PS_FogKeep(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	return tex2Dfetch(sFogParams, int2(0, 0));
 }
 
-float4 PS_Light(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+void PS_Light(float4 pos : SV_Position, float2 uv : TEXCOORD, out float4 light : SV_Target0, out float4 weighed : SV_Target1)
 {
-	return float4(host_display(tex2D(ReShade::BackBuffer, uv).rgb), min(game_depth(uv), 60000.0)); // (half float's range)
+	const float3 c = host_display(tex2D(ReShade::BackBuffer, uv).rgb);
+	const float d = min(game_depth(uv), 60000.0); // (half float's range)
+	light = float4(c, d);
+	// weighed by how near this surface is to her (half per metre; her mean depth the frame before - she moves little
+	// in a frame, and across her body far less than the metres the weight falls over)
+	const float her = tex2Dfetch(sAstraHerDepth, int2(0, 0)).x;
+	const float w = her > 0.0 ? exp2(-abs(d - her)) : 0.0;
+	weighed = float4(c * w, w);
 }
 
 /// The light around her: 8 x 8 cells of the quarter picture per texel (16 bilinear taps of 2 x 2).
@@ -1062,6 +1071,24 @@ float bias_share(float2 uv, float z)
 
 /// Where she is under this pixel (her picture's uv, her depth, her coverage) and, this frame: how much of her shows in
 /// front of the game's surfaces (kNotHer where she isn't) and how much her shadow darkens the game's surface here.
+/// Her mean depth over a 64 x 36 grid of her pixels (AstraHerAt: z, where her alpha is over half): what the next
+/// frame's light is weighed by (PS_Light). 0: she is on none of them.
+float4 PS_HerDepth(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+	float sum = 0.0, n = 0.0;
+	for (int y = 0; y < 36; ++y)
+		for (int x = 0; x < 64; ++x)
+		{
+			const float4 at = tex2Dlod(sAstraHerAt, float4((float2(x, y) + 0.5) / float2(64.0, 36.0), 0, 0));
+			if (at.w > 0.5 && at.z < 1e8)
+			{
+				sum += at.z;
+				n += 1.0;
+			}
+		}
+	return float4(n > 0.0 ? sum / n : 0.0, 0.0, 0.0, 1.0);
+}
+
 void PS_HerAt(float4 pos : SV_Position, float2 uv : TEXCOORD, out float4 outAt : SV_Target0, out float2 outMask : SV_Target1)
 {
 	outAt = float4(0.0, 0.0, 1e9, 0.0);
@@ -1718,7 +1745,8 @@ technique AstraPassthrough < enabled = true; ui_tooltip = "Astra, drawn by her e
 	{
 		VertexShader = PostProcessVS;
 		PixelShader = PS_Light;
-		RenderTarget = AstraLightTex;
+		RenderTarget0 = AstraLightTex;
+		RenderTarget1 = AstraLightWTex;
 	}
 	pass LightBlur
 	{
@@ -1738,6 +1766,12 @@ technique AstraPassthrough < enabled = true; ui_tooltip = "Astra, drawn by her e
 		PixelShader = PS_HerAt;
 		RenderTarget0 = AstraHerAtTex;
 		RenderTarget1 = AstraMaskNowTex;
+	}
+	pass HerDepth // her mean depth, for the next frame's light (PS_Light)
+	{
+		VertexShader = PostProcessVS;
+		PixelShader = PS_HerDepth;
+		RenderTarget = AstraHerDepthTex;
 	}
 	pass MaskSteady
 	{
