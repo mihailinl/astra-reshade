@@ -645,6 +645,21 @@ function make_world(opts)
             w.traces = w.traces + 1
             if w.trace_error then error("LineTraceSingle is not a function in this game") end
             w.trace_args = { context = context, from = from, to = to, channel = channel, ignore = ignore, ignore_self = ignore_self }
+            if w.planet then
+                -- a round planet (w.planet: centre cx, cy, cz and radius r, cm): the segment's first point on its surface
+                local P = w.planet
+                local dx, dy, dz = to.X - from.X, to.Y - from.Y, to.Z - from.Z
+                local mx, my, mz = from.X - P.cx, from.Y - P.cy, from.Z - P.cz
+                local a, b, c = dx * dx + dy * dy + dz * dz, 2 * (mx * dx + my * dy + mz * dz), mx * mx + my * my + mz * mz - P.r * P.r
+                local disc = b * b - 4 * a * c
+                if a <= 0 or disc < 0 then return false end
+                local t = (-b - math.sqrt(disc)) / (2 * a)
+                if t < 0 or t > 1 then return false end
+                w.ground_hits = (w.ground_hits or 0) + 1
+                hit.ImpactPoint = { X = from.X + dx * t, Y = from.Y + dy * t, Z = from.Z + dz * t }
+                hit.bBlockingHit = true
+                return true
+            end
             if to.Z > from.Z then return w.sun_blocked == true end -- a trace up toward the sun
             if w.ground == nil or w.ground > from.Z or w.ground < to.Z then return false end
             hit.ImpactPoint = { X = from.X, Y = from.Y, Z = w.ground }
@@ -705,7 +720,9 @@ function make_world(opts)
     })
     local pawn = object({
         K2_GetActorLocation = function() return w.pawn_loc or { X = 1000, Y = 2000, Z = 188 } end,
-        K2_GetActorRotation = function() return { Pitch = 0, Yaw = 90, Roll = 0 } end,
+        K2_GetActorRotation = function() return w.pawn_rot or { Pitch = 0, Yaw = 90, Roll = 0 } end,
+        -- w.pawn_up (settable): his up, else the world's +Z (a planet's player is tilted: the planet test below)
+        GetActorUpVector = function() return w.pawn_up or { X = 0, Y = 0, Z = 1 } end,
         GetVelocity = function() return w.pawn_vel or { X = 0, Y = 0, Z = 0 } end,
         CapsuleComponent = object({ GetScaledCapsuleHalfHeight = function() return 88 end }),
         CharacterMovement = object({ IsFalling = function() return false end }),
@@ -2181,6 +2198,146 @@ do
     end
     check(not frozen_rescue, "review fix: a tight room, the player pacing - no stuck teleport leaves her within 1 cm of where she was")
     check(not entered_wall, "review fix: a tight room, the player pacing - she never enters a wall")
+end
+
+-------------------------------------------------------------------------------- her frame: his own up (a planet)
+do
+    local function unit(x, y, z) local n = math.sqrt(x * x + y * y + z * z) return x / n, y / n, z / n end
+    local function dot(a, b) return a[1] * b[1] + a[2] * b[2] + a[3] * b[3] end
+
+    -- the world's up gives back the world's axes, and no frame is taken for it
+    local F = M.make_frame(0, 0, 0, 0, 0, 1, 1, 0, 0)
+    check(near(F.ex[1], 1) and near(F.ey[2], 1) and near(F.ez[3], 1), "a frame on the world's up has the world's axes (X, Y, Z: UE's handedness)")
+    check(M.next_frame(nil, 5, 6, 7, 0.01, 0, 1, 1, 0, 0) == nil, "an up within UP_ENGAGE of +Z keeps the world's axes (every ordinary game)")
+    check(M.next_frame(nil, 5, 6, 7, nil, nil, nil, 1, 0, 0) == nil, "an up that cannot be read keeps the world's axes")
+    local a, b, c = M.to_local(nil, 1, 2, 3)
+    check(a == 1 and b == 2 and c == 3, "the world's axes change nothing")
+
+    -- a tilted up: an orthonormal frame, ez along it, ex along his forward laid flat, points there and back
+    local ux, uy, uz = unit(math.sin(math.rad(40)), 0, math.cos(math.rad(40)))
+    F = M.next_frame(nil, 100, 200, 300, ux, uy, uz, 0.2, 1, 0)
+    check(F ~= nil, "an up 40 degrees off +Z takes her own frame")
+    check(near(dot(F.ez, { ux, uy, uz }), 1) and near(dot(F.ex, F.ey), 0) and near(dot(F.ex, F.ez), 0) and near(dot(F.ey, F.ez), 0)
+        and near(dot(F.ex, F.ex), 1) and near(dot(F.ey, F.ey), 1), "her frame is orthonormal, ez his up")
+    local cx, cy, cz = F.ex[2] * F.ey[3] - F.ex[3] * F.ey[2], F.ex[3] * F.ey[1] - F.ex[1] * F.ey[3], F.ex[1] * F.ey[2] - F.ex[2] * F.ey[1]
+    check(near(cx, F.ez[1]) and near(cy, F.ez[2]) and near(cz, F.ez[3]), "ex x ey = ez: the world's handedness, no mirror")
+    local lx, ly, lz = M.to_local(F, 100, 200, 300)
+    check(near(lx, 0) and near(ly, 0) and near(lz, 0), "his feet are her frame's origin")
+    lx, ly, lz = M.to_local(F, 100 + ux * 50, 200 + uy * 50, 300 + uz * 50)
+    check(near(lx, 0) and near(ly, 0) and near(lz, 50), "50 cm along his up is 50 cm up in her frame")
+    local wx, wy, wz = M.to_world(F, M.to_local(F, 1234, -567, 89))
+    check(near(wx, 1234, 1e-6) and near(wy, -567, 1e-6) and near(wz, 89, 1e-6), "a point goes to her frame and back unchanged")
+    check(M.next_frame(F, 0, 0, 0, unit(math.sin(math.rad(42)), 0, math.cos(math.rad(42)))) == F, "an up turned less than UP_REANCHOR keeps her frame")
+    local G = M.next_frame(F, 0, 0, 0, unit(math.sin(math.rad(45)), 0, math.cos(math.rad(45))))
+    check(G ~= F and G ~= nil, "an up turned past UP_REANCHOR sets her frame again at his feet")
+
+    -- re-expressed in another frame, she stays where she was in the world, facing and moving the same way
+    local s = { x = 120, y = -40, z = 3, yaw = 30, heading = math.rad(30), vx = 50, vy = 10, ground = 2, goal_x = 300, goal_y = 0,
+        trace = { x = 120, y = -40, z = 2 } }
+    local before = { M.to_world(F, s.x, s.y, s.z) }
+    local fwd = { M.dir_to_world(F, math.cos(math.rad(30)), math.sin(math.rad(30)), 0) }
+    local vel = { M.dir_to_world(F, 50, 10, 0) }
+    M.reframe(s, F, G)
+    local after = { M.to_world(G, s.x, s.y, s.z) }
+    check(near(after[1], before[1], 1e-6) and near(after[2], before[2], 1e-6) and near(after[3], before[3], 1e-6),
+        "a new frame never moves her in the world")
+    local fwd2 = { M.dir_to_world(G, math.cos(math.rad(s.yaw)), math.sin(math.rad(s.yaw)), 0) }
+    check(dot(fwd, fwd2) > 0.998, "a new frame keeps the way she faces (within its 5 degree turn)")
+    local vel2 = { M.dir_to_world(G, s.vx, s.vy, 0) }
+    check(dot({ unit(vel[1], vel[2], vel[3]) }, { unit(vel2[1], vel2[2], vel2[3]) }) > 0.998, "... and the way she moves")
+    local gw = { M.to_world(G, s.trace.x, s.trace.y, s.trace.z) }
+    local gb = { M.to_world(F, 120, -40, 2) }
+    check(near(gw[1], gb[1], 1e-6) and near(gw[3], gb[3], 1e-6), "her last ground hit is re-expressed with her")
+    local s2 = { x = 10, y = 20, z = 30, yaw = 45 }
+    M.reframe(s2, nil, nil)
+    check(s2.x == 10 and s2.y == 20 and s2.z == 30 and near(s2.yaw, 45), "the world's axes to the world's: nothing changes")
+end
+
+-------------------------------------------------------------------------------- a planet, a whole run through UE4SS's stub
+do
+    local written = {}
+    local fake_pipe = { write = function(self, s) written[#written + 1] = s return self end, setvbuf = function() end, close = function() end }
+    local real_open, real_clock, real_print = io.open, os.clock, print
+    io.open = function(name, mode)
+        if name == M.PIPE then return fake_pipe end
+        return real_open(name, mode)
+    end
+    local clock = 500.0
+    os.clock = function() return clock end
+    local logs = {}
+    print = function(s) logs[#logs + 1] = s end
+    local world = make_world()
+    -- a small planet (50 m: its curve shows within her few metres) centred below the origin; he stands 100 degrees
+    -- round it from its top (past its equator: a ray down the world's -Z there never meets it), his up away from its\n    -- centre, facing along +Y (round the planet's side)
+    local R, C = 5000, { 0, 0, -5000 }
+    world.planet = { cx = C[1], cy = C[2], cz = C[3], r = R }
+    local function stand(deg)
+        local ux, uz = math.sin(math.rad(deg)), math.cos(math.rad(deg))
+        world.pawn_up = { X = ux, Y = 0, Z = uz }
+        world.pawn_loc = { X = C[1] + ux * (R + 88), Y = C[2], Z = C[3] + uz * (R + 88) }
+        world.pawn_rot = { Pitch = 0, Yaw = 90, Roll = 0 }
+        -- the camera 3 m behind him (round the planet: -Y) and 2 m up his up, looking along +Y
+        world.cam_loc = { X = C[1] + ux * (R + 200), Y = C[2] - 300, Z = C[3] + uz * (R + 200) }
+    end
+    stand(100)
+    local loop
+    LoopInGameThreadAfterFrames = function(_, fn) loop = fn end
+    local Mw = dofile(path)
+    local function run(n)
+        for _ = 1, n do
+            world.frame = world.frame + 1
+            clock = clock + 1 / 60
+            loop()
+        end
+    end
+    run(240)
+    local said = false
+    for _, l in ipairs(logs) do if l:find("she follows his own up", 1, true) then said = true end end
+    check(said and Mw.frame ~= nil, "a player 100 degrees round a planet: she takes his up for hers (and says so)")
+    -- her feet from her A line (glTF metres in her frame) back to the world: on the planet's surface, beside him
+    local function her_world()
+        local a
+        for i = #written, 1, -1 do
+            a = written[i]:match("\nA [^\n]+") or written[i]:match("^A [^\n]+")
+            if a then break end
+        end
+        local f = {}
+        for v in a:gmatch("%S+") do f[#f + 1] = tonumber(v) or v end
+        return Mw.to_world(Mw.frame, f[2] * 100, f[4] * 100, f[3] * 100)
+    end
+    local hx, hy, hz = her_world()
+    local r = math.sqrt((hx - C[1]) ^ 2 + (hy - C[2]) ^ 2 + (hz - C[3]) ^ 2)
+    local feet = { world.pawn_loc.X - world.pawn_up.X * 88, world.pawn_loc.Y, world.pawn_loc.Z - world.pawn_up.Z * 88 }
+    local apart = math.sqrt((hx - feet[1]) ^ 2 + (hy - feet[2]) ^ 2 + (hz - feet[3]) ^ 2)
+    check(math.abs(r - R) < 5, string.format("she stands on the planet's surface, not in the air or inside it (%.1f cm off)", r - R))
+    check(apart > 50 and apart < 600, string.format("she stands beside him (%.0f cm)", apart))
+    check((world.ground_hits or 0) > 0, "her ground rays hit the planet (along his up, not the world's -Z)")
+    -- the camera and she, as the add-on is told: the same distance apart as in the world (one rigid change of axes)
+    local c
+    for i = #written, 1, -1 do c = written[i]:match("\nC [^\n]+") or written[i]:match("^C [^\n]+") if c then break end end
+    local cf = {}
+    for v in c:gmatch("%S+") do cf[#cf + 1] = tonumber(v) or v end
+    local cwx, cwy, cwz = Mw.to_world(Mw.frame, cf[3] * 100, cf[5] * 100, cf[4] * 100)
+    check(near(cwx, world.cam_loc.X, 0.5) and near(cwy, world.cam_loc.Y, 0.5) and near(cwz, world.cam_loc.Z, 0.5),
+        "the camera line is the camera, in her frame")
+
+    -- he walks round the planet 8 degrees (about 7 m): her frame is set again at his feet, she keeps to the surface
+    local F0 = Mw.frame
+    for i = 1, 80 do
+        stand(100 + i * 0.1)
+        run(3)
+    end
+    run(240)
+    local u = world.pawn_up
+    check(Mw.frame ~= F0 and Mw.angle_deg(Mw.frame.ez[1], Mw.frame.ez[2], Mw.frame.ez[3], u.X, u.Y, u.Z) <= Mw.UP_REANCHOR,
+        "walking round the planet sets her frame again near his up")
+    hx, hy, hz = her_world()
+    r = math.sqrt((hx - C[1]) ^ 2 + (hy - C[2]) ^ 2 + (hz - C[3]) ^ 2)
+    feet = { world.pawn_loc.X - u.X * 88, world.pawn_loc.Y, world.pawn_loc.Z - u.Z * 88 }
+    apart = math.sqrt((hx - feet[1]) ^ 2 + (hy - feet[2]) ^ 2 + (hz - feet[3]) ^ 2)
+    check(math.abs(r - R) < 5, string.format("after his walk she is still on the surface (%.1f cm off)", r - R))
+    check(apart < 600, string.format("after his walk she is still beside him (%.0f cm)", apart))
+    io.open, os.clock, print = real_open, real_clock, real_print
 end
 
 io.stdout:write(string.format("AstraUE: %d checks, %d failed\n", checks, failed))

@@ -98,11 +98,18 @@ in `~/.xwin` (or `XWIN=`).
 AstraUE (the Unreal provider) also traces the ground under her (`LineTraceSingle` down, 4-20 times a second) and
 reads the game's sun (its main `DirectionalLightComponent`), sent as `astra_provider_light`.
 
+"Down" is the player's own: in a game whose player stands on a planet (his up more than 2 degrees off the world's +Z,
+as in Astroneer) AstraUE works in a frame of his up, set at his feet and set again as he walks round the planet; her
+feet, the camera and the sun are all given in that frame, which the add-on draws exactly as before (one rigid change
+of axes for everything it is told). Her capsule sweep and the navmesh hint are off in such a frame: she takes the
+straight step. A game whose player's up stays +Z never leaves the world's axes.
+
 ## The provider API
 
 A provider calls these once per game frame, from any thread (the add-on reads them at presentation behind
 seqlocks — a writer never blocks it, it never sees half a write). Coordinates are **glTF's** (right-handed, +Y up,
-metres), the game's absolute world position; the add-on keeps a floating origin near her.
+metres), the game's absolute world position (AstraUE on a planet: its frame of the player's up, above); the add-on
+keeps a floating origin near her.
 
 ```c
 astra_provider_avatar(feet, fwd, up, vel, speed_m_s, airborne, scale);   // where she stands (first)

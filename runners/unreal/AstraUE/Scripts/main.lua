@@ -239,10 +239,13 @@ function M.projected_tan_v(project, x, y, z, fx, fy, fz, ux, uy, uz)
     return t
 end
 
---- The camera line: C <frame> <pos gl m> <fwd gl> <up gl> <fov> <h|v> <aspect> <near m>
-function M.camera_line(frame, loc, rot, fov, horizontal, aspect, near_cm)
-    local px, py, pz = M.to_gl(loc.X, loc.Y, loc.Z)
+--- The camera line: C <frame> <pos gl m> <fwd gl> <up gl> <fov> <h|v> <aspect> <near m>; F: her frame (nil, the
+--- world's axes), the camera given in it as she is
+function M.camera_line(frame, loc, rot, fov, horizontal, aspect, near_cm, F)
+    local px, py, pz = M.to_gl(M.to_local(F, loc.X, loc.Y, loc.Z))
     local fx, fy, fz, ux, uy, uz = M.rotator_axes(rot.Pitch, rot.Yaw, rot.Roll)
+    fx, fy, fz = M.dir_to_local(F, fx, fy, fz)
+    ux, uy, uz = M.dir_to_local(F, ux, uy, uz)
     fx, fy, fz = M.dir_to_gl(fx, fy, fz)
     ux, uy, uz = M.dir_to_gl(ux, uy, uz)
     return string.format("C %d %.4f %.4f %.4f %s %s %s %s %s %s %.4f %s %.5f %.4f\n", frame, px, py, pz, fmt(fx), fmt(fy), fmt(fz), fmt(ux),
@@ -264,6 +267,148 @@ function M.turn(from, to, step)
     local d = (to - from + 540) % 360 - 180
     if d > step then d = step elseif d < -step then d = -step end
     return (from + d + 540) % 360 - 180
+end
+
+---------------------------------------------------------------------------------------------------- her frame: his own up
+
+--- Everything she does assumes UE's +Z is up: she walks in the XY plane, traces the ground straight down along -Z. A
+--- game whose player stands on a planet (Astroneer: small round planets, gravity toward each one's centre) breaks
+--- that - off the planet's pole his up is tilted, her ground rays miss every time (73 of 73 in Astroneer's menu,
+--- 2026-12-21) and she stands at his height in the world's XY plane: in the air or inside the planet, never beside
+--- him. So her own frame follows HIS up (the actor's up vector): an origin and three axes, ez his up, in which all of
+--- her maths runs unchanged; her pipe lines, the camera's and the sun's are given in it too, so what the add-on draws
+--- is the same picture (one rigid change of axes for everything it is told). M.frame nil is the world's own axes:
+--- every game whose player's up stays within UP_ENGAGE of +Z never leaves it, so nothing changes there. Once his up
+--- leaves it, the frame is set at his feet; it stays put (a moving origin would read his walk as standing still) and
+--- is set again at his feet when his up has turned UP_REANCHOR away from its ez (about 150 m of walking on a 3 km
+--- planet), her state re-expressed in the new one exactly (M.reframe) - no jump. While in her own frame the capsule
+--- sweep (always upright in the world) and the navmesh hint (world points) are off: the straight step, as without them.
+M.UP_ENGAGE = 2.0   -- degrees between his up and the world's +Z before her frame leaves the world's axes
+M.UP_REANCHOR = 3.0 -- degrees his up may turn from her frame's before the frame is set again at his feet
+
+local function dot3(ax, ay, az, bx, by, bz) return ax * bx + ay * by + az * bz end
+
+--- The angle between two unit vectors, in degrees.
+function M.angle_deg(ax, ay, az, bx, by, bz)
+    return math.deg(math.acos(math.max(-1, math.min(1, dot3(ax, ay, az, bx, by, bz)))))
+end
+
+--- A frame at (ox, oy, oz) whose ez is (ux, uy, uz) (normalised here) and whose ex is (fx, fy, fz) laid flat on the
+--- plane across ez (the world's X, else Y, when that is nearly along ez); ey = ez x ex, UE's own handedness (the world's
+--- axes give back X, Y, Z). nil when the up has no length.
+function M.make_frame(ox, oy, oz, ux, uy, uz, fx, fy, fz)
+    local n = math.sqrt(dot3(ux, uy, uz, ux, uy, uz))
+    if not (n > 1e-6) then return nil end
+    ux, uy, uz = ux / n, uy / n, uz / n
+    local function flat(x, y, z)
+        local d = dot3(x, y, z, ux, uy, uz)
+        x, y, z = x - d * ux, y - d * uy, z - d * uz
+        local m = math.sqrt(dot3(x, y, z, x, y, z))
+        if m < 1e-3 then return nil end
+        return x / m, y / m, z / m
+    end
+    local ex, ey, ez = flat(fx or 1, fy or 0, fz or 0)
+    if ex == nil then ex, ey, ez = flat(1, 0, 0) end
+    if ex == nil then ex, ey, ez = flat(0, 1, 0) end
+    return {
+        ox = ox, oy = oy, oz = oz,
+        ex = { ex, ey, ez },
+        ey = { uy * ez - uz * ey, uz * ex - ux * ez, ux * ey - uy * ex },
+        ez = { ux, uy, uz },
+    }
+end
+
+--- A world point (UE cm) in frame F, and back; F nil: the world's axes, unchanged.
+function M.to_local(F, x, y, z)
+    if F == nil then return x, y, z end
+    local dx, dy, dz = x - F.ox, y - F.oy, z - F.oz
+    return dot3(dx, dy, dz, F.ex[1], F.ex[2], F.ex[3]), dot3(dx, dy, dz, F.ey[1], F.ey[2], F.ey[3]),
+        dot3(dx, dy, dz, F.ez[1], F.ez[2], F.ez[3])
+end
+
+function M.to_world(F, x, y, z)
+    if F == nil then return x, y, z end
+    return F.ox + x * F.ex[1] + y * F.ey[1] + z * F.ez[1], F.oy + x * F.ex[2] + y * F.ey[2] + z * F.ez[2],
+        F.oz + x * F.ex[3] + y * F.ey[3] + z * F.ez[3]
+end
+
+--- A direction in frame F, and back (no origin).
+function M.dir_to_local(F, x, y, z)
+    if F == nil then return x, y, z end
+    return dot3(x, y, z, F.ex[1], F.ex[2], F.ex[3]), dot3(x, y, z, F.ey[1], F.ey[2], F.ey[3]), dot3(x, y, z, F.ez[1], F.ez[2], F.ez[3])
+end
+
+function M.dir_to_world(F, x, y, z)
+    if F == nil then return x, y, z end
+    return x * F.ex[1] + y * F.ey[1] + z * F.ez[1], x * F.ex[2] + y * F.ey[2] + z * F.ez[2], x * F.ex[3] + y * F.ey[3] + z * F.ez[3]
+end
+
+--- The frame she uses now, given the one she used (F, nil: the world's), his feet (ox, oy, oz), his up and forward:
+--- F itself while his up stays within UP_ENGAGE of the world's +Z (never left) or within UP_REANCHOR of F's ez,
+--- else a new frame at his feet. An up that cannot be read (nil, no length) keeps F.
+function M.next_frame(F, ox, oy, oz, ux, uy, uz, fx, fy, fz)
+    if ux == nil then return F end
+    local n = math.sqrt(dot3(ux, uy, uz, ux, uy, uz))
+    if not (n > 1e-6) then return F end
+    ux, uy, uz = ux / n, uy / n, uz / n
+    if F == nil then
+        if M.angle_deg(ux, uy, uz, 0, 0, 1) <= M.UP_ENGAGE then return nil end
+    elseif M.angle_deg(ux, uy, uz, F.ez[1], F.ez[2], F.ez[3]) <= M.UP_REANCHOR then
+        return F
+    end
+    return M.make_frame(ox, oy, oz, ux, uy, uz, fx, fy, fz) or F
+end
+
+-- Her state, as M.follow keeps it: places (an x and a y at her height), directions in her plane, angles.
+local REFRAME_POINTS = { { "x", "y" }, { "goal_x", "goal_y" }, { "hx", "hy" }, { "look_x", "look_y" }, { "roam_x", "roam_y" },
+    { "sample_x", "sample_y" } }
+local REFRAME_DIRS = { { "vx", "vy" }, { "pvx", "pvy" }, { "rvx", "rvy" }, { "slide_dir_x", "slide_dir_y" } }
+
+--- Re-expresses her state s, kept in frame A, in frame B (either nil: the world's axes): the same places and headings
+--- in the world, so a change of frame never moves her. Her height and ground go with her own place; a place she only
+--- keeps an x and y of is taken at her height. The ground trace's memory is re-expressed too (its last hit is still
+--- good for GROUND_KEEP).
+function M.reframe(s, A, B)
+    local hz = s.z or 0
+    local function point(x, y, z)
+        return M.to_local(B, M.to_world(A, x, y, z))
+    end
+    local function dir(x, y)
+        local wx, wy, wz = M.dir_to_world(A, x, y, 0)
+        local lx, ly = M.dir_to_local(B, wx, wy, wz)
+        return lx, ly
+    end
+    if type(s.ground) == "number" and type(s.x) == "number" and type(s.y) == "number" then
+        local _, _, gz = point(s.x, s.y, s.ground)
+        s.ground = gz
+    end
+    for _, k in ipairs(REFRAME_POINTS) do
+        local x, y = s[k[1]], s[k[2]]
+        if type(x) == "number" and type(y) == "number" then
+            local lx, ly, lz = point(x, y, hz)
+            s[k[1]], s[k[2]] = lx, ly
+            if k[1] == "x" then s.z = lz end
+        end
+    end
+    for _, k in ipairs(REFRAME_DIRS) do
+        local x, y = s[k[1]], s[k[2]]
+        if type(x) == "number" and type(y) == "number" then s[k[1]], s[k[2]] = dir(x, y) end
+    end
+    if type(s.yaw) == "number" then
+        local x, y = dir(math.cos(math.rad(s.yaw)), math.sin(math.rad(s.yaw)))
+        s.yaw = math.deg(math.atan(y, x))
+    end
+    if type(s.heading) == "number" then
+        local x, y = dir(math.cos(s.heading), math.sin(s.heading))
+        s.heading = math.atan(y, x)
+    end
+    local g = s.trace
+    if g ~= nil and type(g.x) == "number" and type(g.y) == "number" then
+        local gz = type(g.z) == "number" and g.z or hz
+        local lx, ly, lz = point(g.x, g.y, gz)
+        g.x, g.y = lx, ly
+        if type(g.z) == "number" then g.z = lz end
+    end
 end
 
 ---------------------------------------------------------------------------------------------------- the sun
@@ -308,10 +453,11 @@ function M.pick_sun(lights)
 end
 
 --- The light line: L <toward the sun, glTF> <linear colour> <intensity> <visible>. rot: the light component's rotation
---- (it shines along its forward axis); color: its FColor; temperature: kelvin or nil; lux: its Intensity.
-function M.light_line(rot, color, temperature, lux, visible)
+--- (it shines along its forward axis); color: its FColor; temperature: kelvin or nil; lux: its Intensity; F: her frame
+--- (nil, the world's axes), the direction given in it.
+function M.light_line(rot, color, temperature, lux, visible, F)
     local fx, fy, fz = M.rotator_axes(rot.Pitch, rot.Yaw, rot.Roll)
-    local tx, ty, tz = M.dir_to_gl(-fx, -fy, -fz)
+    local tx, ty, tz = M.dir_to_gl(M.dir_to_local(F, -fx, -fy, -fz))
     local r, g, b = M.srgb_to_linear(color.R or 255), M.srgb_to_linear(color.G or 255), M.srgb_to_linear(color.B or 255)
     if temperature then
         local kr, kg, kb = M.temperature_rgb(temperature)
@@ -1081,6 +1227,8 @@ local trace_broken = false
 local sun = { comp = nil, find_at = -1e9, sent_at = -1e9, said = nil, visible = 1 }
 local his_motion = {} -- M.real_velocity's state for the followed actor (a Pawn or a view target)
 local cam_motion = {} -- ... and for the camera-only fallback (no actor at all: GTA DE's Gameface, see player_actor)
+M.frame = nil -- her frame (see "her frame: his own up"): nil, the world's axes
+local frame_count = 0 -- how many frames of her own she has had (her first one included), for the log
 
 local function log(fmtstr, ...)
     print(string.format("[AstraUE] " .. fmtstr .. "\n", ...))
@@ -1156,6 +1304,14 @@ end
 --- blueprint-callable on every AActor, but defensively - a view target standing in for a missing Pawn may be
 --- a class that does not answer one of them the way a Character does. nil: the actor stopped answering even
 --- its location (gone mid-frame); the caller falls through to the camera-only placement.
+--- The actor's up (GetActorUpVector, blueprint-callable on every AActor), or nil when it does not answer one: then
+--- her frame stays as it is (the world's axes in a game that never gave one).
+local function actor_up(actor)
+    local ok, u = pcall(function() return actor:GetActorUpVector() end)
+    if not (ok and u ~= nil and type(u.X) == "number" and type(u.Y) == "number" and type(u.Z) == "number") then return nil end
+    return u
+end
+
 local function actor_state(actor)
     local ok, at = pcall(function() return actor:K2_GetActorLocation() end)
     if not (ok and at) then return nil end
@@ -1223,11 +1379,15 @@ local tracer, tracer_pawn = nil, nil
 local function trace_down(pawn)
     if tracer_pawn == pawn and tracer ~= nil then return tracer end
     tracer_pawn = pawn
+    -- (x, y, top, bottom: her frame's - M.frame, read at each call - the ray along its ez, the height it hits in it)
     tracer = function(x, y, top, bottom)
         if trace_broken then return nil end
+        local F = M.frame
         local hit = {}
+        local ax, ay, az = M.to_world(F, x, y, top)
+        local bx, by, bz = M.to_world(F, x, y, bottom)
         local ok, did = pcall(function()
-            return kismet:LineTraceSingle(pawn, { X = x, Y = y, Z = top }, { X = x, Y = y, Z = bottom }, M.TRACE_CHANNEL, false, { pawn }, 0, hit,
+            return kismet:LineTraceSingle(pawn, { X = ax, Y = ay, Z = az }, { X = bx, Y = by, Z = bz }, M.TRACE_CHANNEL, false, { pawn }, 0, hit,
                 true, NO_COLOR, NO_COLOR, 0.0)
         end)
         if not ok then
@@ -1238,7 +1398,10 @@ local function trace_down(pawn)
         if did ~= true then return nil end
         local point = hit.ImpactPoint or hit.Location
         local z = point ~= nil and point.Z or nil
-        return type(z) == "number" and z or nil
+        if F == nil or type(z) ~= "number" then return type(z) == "number" and z or nil end
+        if type(point.X) ~= "number" or type(point.Y) ~= "number" then return nil end
+        local _, _, lz = M.to_local(F, point.X, point.Y, z)
+        return lz
     end
     return tracer
 end
@@ -1279,6 +1442,7 @@ end
 local sweeper, sweeper_pawn, sweeper_half, sweep_broken = nil, nil, nil, false
 local function capsule_sweep(pawn, half_height)
     if sweep_broken then return nil end
+    if M.frame ~= nil then return nil end -- her own frame: the world-upright capsule would lie across a tilted ground
     local dscale = (half_height and half_height > 0) and (half_height / M.REF_HALF_HEIGHT) or 1.0
     local sweep_half = math.max(M.SWEEP_RADIUS, (M.SWEEP_BODY_HEIGHT * dscale - M.STEP_UP) / 2)
     local center = M.STEP_UP + sweep_half
@@ -1307,6 +1471,7 @@ end
 --- session (nav_broken, permanent) and `nil` is given to M.follow from then on - unchanged from today.
 local navsys, nav_broken, nav_at, nav_points = nil, false, nil, nil
 local function nav_update(pawn, fx, fy, fz, tx, ty, tz, now)
+    if M.frame ~= nil then return nil end -- her own frame: the navmesh answers in the world's
     if nav_broken or not M.nav_due(nav_at, now) then return nav_points end
     nav_at = now
     if navsys == nil then
@@ -1401,7 +1566,8 @@ local function sun_line(now, pawn)
         -- does it reach her? a trace from her chest toward it (the player ignored); a blocker within SUN_REACH: shade
         local fx, fy, fz = M.rotator_axes(rot.Pitch, rot.Yaw, rot.Roll)
         if not trace_broken then
-            local from = { X = her.x, Y = her.y, Z = her.z + M.SUN_CHEST }
+            local cx, cy, cz = M.to_world(M.frame, her.x, her.y, her.z + M.SUN_CHEST)
+            local from = { X = cx, Y = cy, Z = cz }
             local to = { X = from.X - fx * M.SUN_REACH, Y = from.Y - fy * M.SUN_REACH, Z = from.Z - fz * M.SUN_REACH }
             local hit = {}
             local tok, blocked = pcall(function()
@@ -1409,7 +1575,7 @@ local function sun_line(now, pawn)
             end)
             if tok then sun.visible = blocked == true and 0 or 1 end
         end
-        return M.light_line(rot, color, temperature, comp.Intensity, sun.visible)
+        return M.light_line(rot, color, temperature, comp.Intensity, sun.visible, M.frame)
     end)
     if not ok then
         if not sun.warned then
@@ -1551,9 +1717,32 @@ local function tick()
     if actor ~= nil then
         local at, prot, vel, falling = actor_state(actor)
         if at ~= nil then
+            -- her frame follows his up (M.next_frame: the world's axes in every game whose up is +Z); a new one
+            -- re-expresses her where she is (M.reframe), his pace starts over in it
+            local hu = actor_up(actor)
+            local hfx, hfy, hfz = M.rotator_axes(prot.Pitch or 0, prot.Yaw or 0, prot.Roll or 0)
+            local half = cache.half_height or 0
+            local F = M.next_frame(M.frame, at.X - (hu and hu.X or 0) * half, at.Y - (hu and hu.Y or 0) * half,
+                at.Z - (hu and hu.Z or 1) * half, hu and hu.X, hu and hu.Y, hu and hu.Z, hfx, hfy, hfz)
+            if F ~= M.frame then
+                M.reframe(her, M.frame, F)
+                if M.frame == nil then
+                    log("his up is %.1f degrees off the world's (a planet?): she follows his own up from here",
+                        M.angle_deg(F.ez[1], F.ez[2], F.ez[3], 0, 0, 1))
+                end
+                M.frame, frame_count, nav_points = F, frame_count + 1, nil
+                his_motion, cam_motion = { actor = actor }, {}
+            end
             if his_motion.actor ~= actor then his_motion = { actor = actor } end -- another actor: no speed from the switch
-            local vx, vy = M.real_velocity(his_motion, at.X, at.Y, vel.X, vel.Y, her_now)
-            p = { x = at.X, y = at.Y, z = at.Z - (cache.half_height or 0), yaw = prot.Yaw, vx = vx, vy = vy, falling = falling,
+            local lx, ly, lz = M.to_local(F, at.X, at.Y, at.Z)
+            local lvx, lvy = M.dir_to_local(F, vel.X or 0, vel.Y or 0, vel.Z or 0)
+            local yaw = prot.Yaw
+            if F ~= nil then
+                local dx, dy = M.dir_to_local(F, hfx, hfy, hfz)
+                yaw = math.deg(math.atan(dy, dx))
+            end
+            local vx, vy = M.real_velocity(his_motion, lx, ly, lvx, lvy, her_now)
+            p = { x = lx, y = ly, z = lz - half, yaw = yaw, vx = vx, vy = vy, falling = falling,
                 half_height = cache.half_height }
             source, tracer_actor = (actor == pawn and "pawn" or "view target"), actor
         else
@@ -1567,8 +1756,16 @@ local function tick()
         -- alone cannot tell an orbit round a still player from a player stepping sideways while the view turns (review
         -- r3 of 0.2.5: a two-ray pivot estimate failed both slow pans and strafing) - so this pace only counts as a walk
         -- past the higher CAMERA_WALKING (from_camera). A pawnless game wants a provider of its own (astra-gta-trilogy).
-        local vx, vy = M.real_velocity(cam_motion, loc.X, loc.Y, nil, nil, her_now)
-        p = { x = loc.X, y = loc.Y, z = loc.Z, yaw = rot.Yaw, vx = vx, vy = vy, falling = false, from_camera = true }
+        -- (in her frame, when she has one: the camera stands for him in it; it never sets the frame)
+        local cx, cy, cz = M.to_local(M.frame, loc.X, loc.Y, loc.Z)
+        local cyaw = rot.Yaw
+        if M.frame ~= nil then
+            local fx, fy, fz = M.rotator_axes(rot.Pitch, rot.Yaw, rot.Roll)
+            local dx, dy = M.dir_to_local(M.frame, fx, fy, fz)
+            cyaw = math.deg(math.atan(dy, dx))
+        end
+        local vx, vy = M.real_velocity(cam_motion, cx, cy, nil, nil, her_now)
+        p = { x = cx, y = cy, z = cz, yaw = cyaw, vx = vx, vy = vy, falling = false, from_camera = true }
         source, tracer_actor = "camera", pcm
     end
     -- her route to him (M.follow steers only by the path's bends, the corners round what stands between them - her
@@ -1583,7 +1780,7 @@ local function tick()
     -- her placement first, then her cues (her puff in is thrown where this frame puts her), the camera last (the
     -- engine draws when the camera comes)
     if send("V 1\n" .. sun_line(now, tracer_actor) .. M.avatar_line(her) .. cues .. M.camera_line(frame, loc, rot, send_fov, send_horizontal, cache.aspect,
-        cache.near)) then
+        cache.near, M.frame)) then
         stats.sent = stats.sent + 1
     end
     stats.frames = stats.frames + 1
@@ -1591,6 +1788,11 @@ local function tick()
     if now - stats.logged_at >= 10 then
         stats.logged_at = now
         local t = her.trace or {}
+        -- (the player and she are given in her frame; with one of her own, the log says so and the camera stays the world's)
+        if M.frame ~= nil then
+            log("her frame: his up %.3f %.3f %.3f at %.0f %.0f %.0f (%d frames so far)", M.frame.ez[1], M.frame.ez[2], M.frame.ez[3],
+                M.frame.ox, M.frame.oy, M.frame.oz, frame_count)
+        end
         log("frame %d  camera %.0f %.0f %.0f  pitch %.1f yaw %.1f roll %.1f  fov %.1f%s, drawn %s  %s %.0f %.0f %.0f%s %.0f cm/s  her %.0f %.0f %.0f %s %.0f cm/s, %d teleports  ground %s (%d traces, %d missed, %d objects)  collide %s (%d blocked, %d stuck)  %.3f ms/frame",
             frame, loc.X, loc.Y, loc.Z, rot.Pitch, rot.Yaw, rot.Roll, fov, cache.horizontal and "h" or "v",
             tan_v ~= nil and string.format("%.1fv", send_fov) or "not measured", source, p.x, p.y, p.z,
@@ -1618,3 +1820,5 @@ else
     LoopInGameThreadWithDelay(4, safe_tick) -- deduplicated by the frame counter
     log("started: EngineTick hook unavailable, polling every 4 ms on the game thread (ProcessEvent)")
 end
+
+return M -- (UE4SS ignores it; tests/astraue_tests.lua reads her frame, M.frame, through it)
