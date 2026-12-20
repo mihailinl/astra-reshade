@@ -2200,6 +2200,32 @@ do
     check(not entered_wall, "review fix: a tight room, the player pacing - she never enters a wall")
 end
 
+-------------------------------------------------------------------------------- her size against his (Astroneer)
+do
+    check(M.size_for(nil) == 1 and M.size_for(0) == 1, "no capsule read: her own size")
+    check(M.size_for(M.REF_HALF_HEIGHT) == 1 and M.size_for(M.REF_HALF_HEIGHT * 0.8) == 1 and M.size_for(M.REF_HALF_HEIGHT * 1.3) == 1,
+        "a capsule near a human's (Poppy Playtime's smaller one too): her own size")
+    check(near(M.size_for(M.REF_HALF_HEIGHT * 2), 2), "a capsule twice a human's: she is twice as tall")
+    check(near(M.size_for(M.REF_HALF_HEIGHT * 0.5), 0.5), "a capsule half a human's: she is half as tall")
+    check(M.size_for(M.REF_HALF_HEIGHT * 10) == M.SIZE_LIMITS[2] and M.size_for(1) == M.SIZE_LIMITS[1], "an absurd capsule: within SIZE_LIMITS")
+    local function last_field(s)
+        local f = {}
+        for v in M.avatar_line(s):gmatch("%S+") do f[#f + 1] = v end
+        return #f, tonumber(f[#f])
+    end
+    local base = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, speed = 0 }
+    local n, sc = last_field(base)
+    check(n == 16 and sc == 1, "her line without a size: 16 fields, scale 1 (what every add-on reads)")
+    base.scale = 2
+    n, sc = last_field(base)
+    check(n == 16 and near(sc, 2), "her line carries her size as its scale")
+    local s, p = {}, { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, half_height = M.REF_HALF_HEIGHT * 2 }
+    M.follow(s, p, 0, 100, nil, nil, nil)
+    check(near(s.scale, 2), "following a big player sets her size")
+    M.follow(s, { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, half_height = M.REF_HALF_HEIGHT }, 1 / 60, 100.02, nil, nil, nil)
+    check(s.scale == 1, "... and a human one gives her own size back")
+end
+
 -------------------------------------------------------------------------------- her frame: his own up (a planet)
 do
     local function unit(x, y, z) local n = math.sqrt(x * x + y * y + z * z) return x / n, y / n, z / n end

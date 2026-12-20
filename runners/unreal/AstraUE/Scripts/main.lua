@@ -252,14 +252,27 @@ function M.camera_line(frame, loc, rot, fov, horizontal, aspect, near_cm, F)
         fmt(uy), fmt(uz), fov, horizontal and "h" or "v", aspect or 0, (near_cm or 0) * 0.01)
 end
 
+--- Her size against the player's. A game whose person is far from a human's size (Astroneer's astronauts dwarf
+--- her) gets her scaled by his capsule against M.REF_HALF_HEIGHT's, so she stands beside him as tall as a person
+--- would; a capsule within SIZE_BAND of the reference (Poppy Playtime's smaller one included) keeps her own size.
+--- No capsule read: her own size.
+M.SIZE_BAND = { 0.7, 1.4 }
+M.SIZE_LIMITS = { 0.3, 3.0 }
+function M.size_for(half_height)
+    if type(half_height) ~= "number" or not (half_height > 0) then return 1 end
+    local r = half_height / M.REF_HALF_HEIGHT
+    if r >= M.SIZE_BAND[1] and r <= M.SIZE_BAND[2] then return 1 end
+    return math.max(M.SIZE_LIMITS[1], math.min(M.SIZE_LIMITS[2], r))
+end
+
 --- Her line: A <feet gl m> <fwd gl> <up gl> <vel gl m/s> <speed m/s> <airborne> <scale>
 function M.avatar_line(s)
     local px, py, pz = M.to_gl(s.x, s.y, s.z)
     local yr = math.rad(s.yaw)
     local fx, fy, fz = M.dir_to_gl(math.cos(yr), math.sin(yr), 0)
     local vx, vy, vz = M.dir_to_gl(s.vx * 0.01, s.vy * 0.01, 0)
-    return string.format("A %.4f %.4f %.4f %s %s %s 0 1 0 %.3f %.3f %.3f %.3f %d 1\n", px, py, pz, fmt(fx), fmt(fy), fmt(fz), vx, vy, vz,
-        s.speed, s.airborne and 1 or 0)
+    return string.format("A %.4f %.4f %.4f %s %s %s 0 1 0 %.3f %.3f %.3f %.3f %d %s\n", px, py, pz, fmt(fx), fmt(fy), fmt(fz), vx, vy, vz,
+        s.speed, s.airborne and 1 or 0, s.scale and s.scale ~= 1 and string.format("%.3f", s.scale) or "1")
 end
 
 --- Turns `from` toward `to` (degrees) by at most `step` degrees.
@@ -949,6 +962,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     ready(s)
     -- scale-aware distances (F): a smaller/taller capsule than the reference keeps her proportionally nearer/further
     local ds = (p.half_height and p.half_height > 0) and (p.half_height / M.REF_HALF_HEIGHT) or 1.0
+    s.scale = M.size_for(p.half_height) -- and her own size, when he is far from a human's (M.size_for)
     local keep, follow_start, roam_radius = M.KEEP * ds, M.FOLLOW_START * ds, M.ROAM_RADIUS * ds
     if not s.placed then
         -- the first time: put near him at once, on his right, in her puff in
@@ -1356,6 +1370,18 @@ local function refresh_cache(now, pcm, pawn)
     end
     cache.half_height = 0
     pcall(function() cache.half_height = pawn.CapsuleComponent:GetScaledCapsuleHalfHeight() end)
+    if cache.half_height ~= cache.said_half then
+        cache.said_half = cache.half_height
+        -- (with the player's whole height, his actor's bounds, to tell a big capsule from a big mesh on a human capsule)
+        local tall
+        pcall(function()
+            local origin, extent = {}, {}
+            pawn:GetActorBounds(false, origin, extent, false) -- every component, his mesh too, not his collision alone
+            if type(extent.Z) == "number" then tall = 2 * extent.Z end
+        end)
+        log("the player's capsule: half height %.0f cm (her size x%.2f), his bounds %s tall", cache.half_height,
+            M.size_for(cache.half_height), tall and string.format("%.0f cm", tall) or "unknown")
+    end
 end
 
 --- Is the game paused (its pause menu)? Read ten times a second: she hides as the menu opens. GameplayStatics'

@@ -104,6 +104,10 @@ feet, the camera and the sun are all given in that frame, which the add-on draws
 of axes for everything it is told). Her capsule sweep and the navmesh hint are off in such a frame: she takes the
 straight step. A game whose player's up stays +Z never leaves the world's axes.
 
+Her size follows the player's when his is far from a person's: a capsule outside 0.7..1.4 of a standard UE character's
+(88 cm half height; Astroneer's astronauts are far taller) scales her by the same ratio, within 0.3..3, as the last
+field of her `A` line. Closer to a person's she keeps her own size (her distances to him are scaled either way).
+
 ## The provider API
 
 A provider calls these once per game frame, from any thread (the add-on reads them at presentation behind
