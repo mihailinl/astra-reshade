@@ -307,6 +307,29 @@ function M.mesh_tall(mesh)
     return nil, "no bounds readable"
 end
 
+--- His mesh component and what it was found as: his `Mesh` (an ACharacter's), else the first component of each class
+--- in `classes` (UClass objects: a skeletal mesh component's, then a static one's) - Astroneer's player pawn has a
+--- capsule but no `Mesh` ("no mesh": her size stayed the capsule's). nil when none is valid.
+local function live(o)
+    if o == nil then return false end
+    local ok, v = pcall(function() return o:IsValid() end)
+    return ok and v == true
+end
+function M.player_mesh(pawn, classes)
+    if pawn == nil then return nil, "no pawn" end
+    local ok, m = pcall(function() return pawn.Mesh end)
+    if ok and live(m) then return m, "Mesh" end
+    for _, cls in ipairs(classes or {}) do
+        local okC, comp = pcall(function() return pawn:GetComponentByClass(cls) end)
+        if okC and live(comp) then
+            local name = "a component"
+            pcall(function() name = comp:GetFName():ToString() end)
+            return comp, name
+        end
+    end
+    return nil, "no mesh"
+end
+
 --- Her line: A <feet gl m> <fwd gl> <up gl> <vel gl m/s> <speed m/s> <airborne> <scale>
 function M.avatar_line(s)
     local px, py, pz = M.to_gl(s.x, s.y, s.z)
@@ -1418,11 +1441,19 @@ local function refresh_cache(now, pcm, pawn)
         -- read 94698 cm on Astroneer's planet - a tilted box round components far from him), times its scale
         cache.tall = nil
         local how = "no mesh"
+        if cache.mesh_classes == nil then
+            cache.mesh_classes = {}
+            for _, path in ipairs({ "/Script/Engine.SkeletalMeshComponent", "/Script/Engine.StaticMeshComponent" }) do
+                local okF, cls = pcall(function() return StaticFindObject(path) end)
+                if okF and live(cls) then cache.mesh_classes[#cache.mesh_classes + 1] = cls end
+            end
+        end
         pcall(function()
-            local mesh = pawn.Mesh
-            if mesh == nil or not mesh:IsValid() then return end
-            local t
-            t, how = M.mesh_tall(mesh)
+            local mesh, found = M.player_mesh(pawn, cache.mesh_classes)
+            how = found
+            if mesh == nil then return end
+            local t, from = M.mesh_tall(mesh)
+            how = found .. ", " .. from
             if t == nil then return end
             local sz = 1
             pcall(function()

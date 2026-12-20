@@ -2238,6 +2238,23 @@ do
         "empty bounds: unknown")
     check(M.mesh_tall(nil) == nil and M.mesh_tall({ GetLocalBounds = throws }) == nil, "no mesh, or nothing readable: unknown")
     check(near(M.size_for(150, 410), 410 / (2 * M.REF_HALF_HEIGHT)), "Astroneer: a 410 cm astronaut over a 150 cm half-height capsule")
+    -- his mesh component: an ACharacter's Mesh; else the first of each class asked (Astroneer's pawn has no Mesh)
+    local function comp(name, ok) return { IsValid = function() return ok ~= false end, GetFName = function() return { ToString = function() return name end } end } end
+    local skel_cls, static_cls = {}, {}
+    local character = { Mesh = comp("CharacterMesh0") }
+    local m, found = M.player_mesh(character, { skel_cls })
+    check(m == character.Mesh and found == "Mesh", "an ACharacter: its Mesh")
+    local astro_suit = comp("Body")
+    local no_mesh = setmetatable({ GetComponentByClass = function(_, c) if c == skel_cls then return astro_suit end return nil end },
+        { __index = function(_, k) error("no property " .. k) end })
+    m, found = M.player_mesh(no_mesh, { skel_cls, static_cls })
+    check(m == astro_suit and found == "Body", "no Mesh property: the first skeletal mesh component, named in the log")
+    local only_static = comp("Hull")
+    local pawn_static = { Mesh = comp("dead", false), GetComponentByClass = function(_, c) if c == static_cls then return only_static end return nil end }
+    m, found = M.player_mesh(pawn_static, { skel_cls, static_cls })
+    check(m == only_static and found == "Hull", "an invalid Mesh and no skeletal one: a static mesh component")
+    check(M.player_mesh({ GetComponentByClass = function() return nil end }, { skel_cls }) == nil and M.player_mesh(nil) == nil,
+        "nothing found: none")
     local function last_field(s)
         local f = {}
         for v in M.avatar_line(s):gmatch("%S+") do f[#f + 1] = v end
