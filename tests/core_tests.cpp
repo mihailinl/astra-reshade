@@ -852,7 +852,7 @@ namespace
 
 	passfind::Tex tex(uint64_t id, uint32_t w, uint32_t h, uint32_t dxgi, bool written = false)
 	{
-		return passfind::Tex{id, w, h, passfind::kind_of(dxgi), written};
+		return passfind::Tex{id, w, h, passfind::kind_of(dxgi), written, dxgi};
 	}
 
 	/// A draw as recorded: its targets, its viewport, its vertices and what it reads.
@@ -1017,6 +1017,27 @@ static void test_passfind()
 		CHECK(passfind::compute_scene(cs, 4, kOutW, kOutH).id == scene.id);
 		CHECK(passfind::compute_scene(tsr, 6, kOutW, kOutH).id == 0 && passfind::compute_scene(light, 3, kOutW, kOutH).id == 0);
 		CHECK(passfind::compute_scene(two, 4, kOutW, kOutH).id == 0);
+	}
+	// its bloom: the half-size HDR picture beside the scene colour (Scarlet Skips' tonemapper reads); not the exposure,
+	// not the 1x1, not the scene colour itself
+	{
+		const passfind::Tex reads[] = {white, exposure, bloom, scene};
+		const passfind::Bloom b = passfind::bloom_read(scene, reads, 4);
+		CHECK(b.tex.id == bloom.id && b.div == 2 && b.tex.format == kR11G11B10F);
+		// a quarter-size one, an odd size rounded up per halving (1366x768 / 4 = 342x192), and the larger of two
+		const passfind::Tex odd = tex(20, 1366, 768, kRGBA16F), quarter = tex(21, 342, 192, kRGBA16F), eighth = tex(22, 171, 96, kRGBA16F);
+		const passfind::Tex both[] = {eighth, odd, quarter};
+		const passfind::Bloom q = passfind::bloom_read(odd, both, 3);
+		CHECK(q.tex.id == quarter.id && q.div == 4);
+		// none: a picture of another shape, one written (not read), an LDR one, or no scene colour
+		const passfind::Tex none[] = {tex(23, 640, 540, kR11G11B10F), tex(24, 960, 540, kR11G11B10F, true), tex(25, 960, 540, kRGBA8),
+			tex(26, 1920, 1080, kRGBA16F, true), tex(27, 240, 135, kR11G11B10F)};
+		CHECK(passfind::bloom_read(scene, none, 4).tex.id == 0);
+		CHECK(passfind::bloom_read(scene, none, 5).tex.id == 27 && passfind::bloom_read(scene, none, 5).div == 8);
+		CHECK(passfind::bloom_read(passfind::Tex{}, reads, 4).tex.id == 0);
+		// a smaller texture that is no clean fraction of it (1920 / 7) is not bloom
+		const passfind::Tex seventh[] = {tex(28, 274, 154, kR11G11B10F)};
+		CHECK(passfind::bloom_read(scene, seventh, 1).tex.id == 0);
 	}
 }
 
@@ -2422,7 +2443,7 @@ static void test_frame_meta()
 		{"SunParams", frame_meta::kSunParams}, {"DepthScale", frame_meta::kDepthScale}, {"Jitter", frame_meta::kJitter},
 		{"JitterPrev", frame_meta::kJitterPrev}, {"Input", frame_meta::kInput}, {"PrevClip0", frame_meta::kPrevClip0},
 		{"PrevClip1", frame_meta::kPrevClip1}, {"PrevClip2", frame_meta::kPrevClip2}, {"PrevClip3", frame_meta::kPrevClip3},
-		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}, {"Touch", frame_meta::kTouch}};
+		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}, {"Touch", frame_meta::kTouch}, {"Bloom", frame_meta::kBloom}};
 	for (const auto &x : texels)
 	{
 		std::smatch m;
@@ -2446,7 +2467,7 @@ static void test_frame_meta()
 		{"AstraPrevClip0", "PrevClip0", ""}, {"AstraPrevClip1", "PrevClip1", ""}, {"AstraPrevClip2", "PrevClip2", ""},
 		{"AstraPrevClip3", "PrevClip3", ""}, {"AstraMvecScale", "Motion", "xy"}, {"AstraMotionKnown", "Motion", "z"},
 		{"AstraCameraMotion", "Motion", "w"}, {"AstraHerMoved", "HerMoved", "xyz"}, {"AstraHerMovedKnown", "HerMoved", "w"},
-		{"AstraTouch", "Touch", ""}};
+		{"AstraTouch", "Touch", ""}, {"AstraBloom", "Bloom", "x"}, {"AstraBloomDiv", "Bloom", "y"}, {"AstraBloomSize", "Bloom", "zw"}};
 	for (const auto &r : reads)
 	{
 		const std::string want = std::string(R"(#define )") + r.macro + R"(\s+\(?ASTRA_FRAME\(AstraFrame)" + r.texel + R"(\))" +
@@ -2465,6 +2486,15 @@ static void test_frame_meta()
 	CHECK(at(frame_meta::kPlanes, 0) == 11 && at(frame_meta::kPlanes, 1) == 12 && at(frame_meta::kPlanes, 2) == 13 && at(frame_meta::kPlanes, 3) == 1);
 	CHECK(at(frame_meta::kHost, 0) == 21 && at(frame_meta::kHost, 1) == 22 && at(frame_meta::kHost, 2) == 1 && at(frame_meta::kHost, 3) == 0);
 	CHECK(at(frame_meta::kSunCenter, 3) == 0.25f && at(frame_meta::kSunParams, 2) == 33 && at(frame_meta::kSunParams, 3) == 1);
+	// the bloom: on only before the tonemapper, with its divisor and size
+	CHECK(at(frame_meta::kBloom, 0) == 0.0f);
+	marks.bloom = true, marks.bloom_div = 2, marks.bloom_w = 960, marks.bloom_h = 540;
+	frame_meta::pack(marks, t);
+	CHECK(at(frame_meta::kBloom, 0) == 1.0f && at(frame_meta::kBloom, 1) == 2.0f && at(frame_meta::kBloom, 2) == 960.0f && at(frame_meta::kBloom, 3) == 540.0f);
+	marks.hdr = false; // at presentation the bloom is in the picture already: nothing to dim
+	frame_meta::pack(marks, t);
+	CHECK(at(frame_meta::kBloom, 0) == 0.0f && at(frame_meta::kBloom, 2) == 0.0f);
+	marks.hdr = true, marks.bloom = false;
 
 	// the add-on uploads the values only when they draw differently: the run alone is no change; anything else is
 	float a1[frame_meta::kTexels * 4], a2[frame_meta::kTexels * 4];

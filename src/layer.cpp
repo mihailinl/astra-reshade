@@ -78,6 +78,15 @@ namespace layer
 		InputCopy g_inDepth{"ASTRAINPUTDEPTH", "depth"};       // she is tested against it
 		InputCopy g_inMv{"ASTRAINPUTMV", "motion vectors"};     // kept where she is not, hers written where she is
 		bool g_motionPass = false;     // the pass about to run makes her motion vectors (write_input_mv copies them back)
+		// the game's bloom before its tonemapper (bloom_in, bloom_out): its image copied for the pass (ASTRABLOOM), the
+		// effect's dimmed one (AstraBloomOut_<w>_<h>) copied back into it
+		InputCopy g_bloom{"ASTRABLOOM", "bloom"};
+		bool g_bloomPass = false;                    // the pass about to run dims it (frame_meta::kBloom)
+		uint32_t g_bloomDiv = 0;                     // ...scene pixels per bloom texel
+		uint32_t g_bloomDefDiv = 2;                  // the effect's ASTRA_BLOOM_DIV / _FORMAT as compiled (its defaults
+		char g_bloomDefFx[16] = "R11G11B10F";        // until the add-on reads or sets them)
+		bool g_bloomDefRead = false, g_bloomSaid = false, g_bloomOutSaid = false;
+		std::atomic<unsigned long long> g_bloomWrites{0};
 		bool g_mvWriteSaid = false;    // (the first write, or why none, logged once)
 		unsigned long long g_mvWrites = 0;
 		// her feet at the last pass into the input (absolute world) and the present it ran in: how far she moved since
@@ -232,7 +241,7 @@ namespace layer
 			destroy(dev, g_sunMap);
 			destroy(dev, g_toneLut);
 			destroy(dev, g_frameMeta);
-			for (InputCopy *c : {&g_inDepth, &g_inMv})
+			for (InputCopy *c : {&g_inDepth, &g_inMv, &g_bloom})
 			{
 				destroy(dev, c->layer);
 				c->desc = resource_desc();
@@ -240,6 +249,8 @@ namespace layer
 				c->game = {0};
 			}
 			g_motionPass = false;
+			g_bloomPass = false;
+			g_bloomDefRead = false; // a new runtime: read what its effect was compiled with again
 			g_feetKnown = false;
 			destroy(dev, g_shown);
 			g_shownDesc = resource_desc();
@@ -306,6 +317,7 @@ namespace layer
 			runtime->update_texture_bindings("ASTRAFRAME", g_frameMeta.srv, g_frameMeta.srv);
 			runtime->update_texture_bindings(g_inDepth.semantic, g_inDepth.layer.srv, g_inDepth.layer.srv);
 			runtime->update_texture_bindings(g_inMv.semantic, g_inMv.layer.srv, g_inMv.layer.srv);
+			runtime->update_texture_bindings(g_bloom.semantic, g_bloom.layer.srv, g_bloom.layer.srv);
 			runtime->update_texture_bindings("ASTRASHOWN", g_shown.srv, g_shown.srv);
 			g_shownBind = false;
 		}
@@ -753,6 +765,10 @@ namespace layer
 			v.input = hdr && g_inputPass;
 			v.input_depth = v.input && g_inDepth.copied;
 			v.tone_pair = v.input && g_shownPair; // the picture shown after the pass before, of the scene it sampled
+			v.bloom = hdr && g_bloomPass && g_bloom.copied;
+			v.bloom_div = float(g_bloomDiv);
+			v.bloom_w = float(g_bloom.w);
+			v.bloom_h = float(g_bloom.h);
 			view::Pose host;
 			float shadow;
 			{
@@ -949,6 +965,8 @@ namespace layer
 			g_inDepth.copied = g_inMv.copied = false; // copied for one pass only
 			g_motionPass = false;
 		}
+		if (!hdr)
+			g_bloom.copied = g_bloomPass = false; // the bloom too: one pass
 	}
 
 	namespace
@@ -1086,6 +1104,175 @@ namespace layer
 		++g_mvWrites;
 		say_mv_once("layer: her motion vectors are written into the game's (%ux%u, format %u) before its upscaler", w, h, uint32_t(g.texture.format));
 		return true;
+	}
+
+	namespace
+	{
+		/// ReShade FX's name of a bloom format the effect can write back exactly (the copy back needs the same format).
+		const char *fx_format(format f)
+		{
+			switch (format_to_typeless(f))
+			{
+			case format::r11g11b10_float: return "R11G11B10F";
+			case format::r16g16b16a16_typeless: return "RGBA16F";
+			case format::r32g32b32a32_typeless: return "RGBA32F";
+			default: return nullptr;
+			}
+		}
+
+		void say_bloom_once(bool &said, const char *fmt, ...)
+		{
+			if (said)
+				return;
+			said = true;
+			char line[320];
+			va_list args;
+			va_start(args, fmt);
+			std::vsnprintf(line, sizeof line, fmt, args);
+			va_end(args);
+			logf("%s", line);
+		}
+	}
+
+	bool bloom_in(effect_runtime *runtime, command_list *cmd, uint64_t native, uint32_t state, uint32_t w, uint32_t h, uint32_t div)
+	{
+		g_bloomPass = false;
+		g_bloom.copied = false;
+		if (runtime == nullptr || cmd == nullptr || native == 0 || w == 0 || h == 0 || div == 0)
+			return false;
+		device *dev = cmd->get_device();
+		if (runtime->get_device() != dev)
+			return false;
+		const resource game = {native};
+		const resource_desc d = dev->get_resource_desc(game);
+		const format typeless = format_to_typeless(d.texture.format);
+		const format typed = format_to_default_typed(typeless);
+		const char *fx = fx_format(d.texture.format);
+		if (d.type != resource_type::texture_2d || d.texture.samples != 1 || d.texture.depth_or_layers != 1 || fx == nullptr ||
+			w > d.texture.width || h > d.texture.height)
+		{
+			say_bloom_once(g_bloomSaid, "layer: the game's bloom (format %u, %ux%u) is no texture her effect can write back: it is not dimmed "
+				"under her", uint32_t(d.texture.format), d.texture.width, d.texture.height);
+			return false;
+		}
+		// the effect's own bloom texture is made for one divisor and one format: read what it was compiled with once (a
+		// preset keeps them), and a new pair compiles it once more - nothing is dimmed until it has
+		if (!g_bloomDefRead)
+		{
+			g_bloomDefRead = true;
+			char v[16] = "";
+			if (runtime->get_preprocessor_definition_for_effect(kEffect, "ASTRA_BLOOM_DIV", v))
+				g_bloomDefDiv = uint32_t(std::strtoul(v, nullptr, 10));
+			char f[16] = "";
+			if (runtime->get_preprocessor_definition_for_effect(kEffect, "ASTRA_BLOOM_FORMAT", f) && f[0] != 0)
+				std::snprintf(g_bloomDefFx, sizeof g_bloomDefFx, "%s", f);
+		}
+		if (div != g_bloomDefDiv || std::strcmp(fx, g_bloomDefFx) != 0)
+		{
+			char v[16];
+			std::snprintf(v, sizeof v, "%u", div);
+			runtime->set_preprocessor_definition_for_effect(kEffect, "ASTRA_BLOOM_DIV", v);
+			runtime->set_preprocessor_definition_for_effect(kEffect, "ASTRA_BLOOM_FORMAT", fx);
+			runtime->reload_effect_next_frame(kEffect);
+			g_bloomDefDiv = div;
+			std::snprintf(g_bloomDefFx, sizeof g_bloomDefFx, "%s", fx);
+			logf("layer: the game's bloom is %ux%u (1/%u of the scene colour, format %u): her effect compiles once more for it", w, h, div,
+				uint32_t(d.texture.format));
+			return false;
+		}
+		InputCopy &c = g_bloom;
+		if (c.layer.tex.handle == 0 || c.desc.texture.width != w || c.desc.texture.height != h || c.desc.texture.format != typeless)
+		{
+			retire(c.layer); // a frame in flight may still read it
+			c.desc = resource_desc(w, h, 1, 1, typeless, 1, memory_heap::default_, resource_usage::shader_resource | resource_usage::copy_dest);
+			if (!dev->create_resource(c.desc, nullptr, resource_usage::shader_resource, &c.layer.tex))
+			{
+				c.layer = Layer();
+				c.desc = resource_desc();
+				return false;
+			}
+			dev->set_resource_name(c.layer.tex, "Astra: the game's bloom, for her pass to dim");
+			if (!dev->create_resource_view(c.layer.tex, resource_usage::shader_resource, resource_view_desc(typed), &c.layer.srv))
+			{
+				dev->destroy_resource(c.layer.tex); // never used by the GPU
+				c.layer = Layer();
+				c.desc = resource_desc();
+				return false;
+			}
+			runtime->update_texture_bindings(c.semantic, c.layer.srv, c.layer.srv);
+			logf("layer: the game's bloom (%ux%u of %ux%u, 1/%u of the scene colour, format %u) is dimmed under her before its tonemapper", w, h,
+				d.texture.width, d.texture.height, div, uint32_t(d.texture.format));
+		}
+		const bool d3d12 = dev->get_api() == device_api::d3d12; // D3D11 has no transitions
+		const resource_usage was = resource_usage(state);
+		const subresource_box box{0, 0, 0, w, h, 1};
+		if (d3d12)
+		{
+			const resource r[2] = {game, c.layer.tex};
+			const resource_usage from[2] = {was, resource_usage::shader_resource}, to[2] = {resource_usage::copy_source, resource_usage::copy_dest};
+			cmd->barrier(2, r, from, to);
+		}
+		cmd->copy_texture_region(game, 0, &box, c.layer.tex, 0, nullptr);
+		if (d3d12)
+		{
+			const resource r[2] = {game, c.layer.tex};
+			const resource_usage from[2] = {resource_usage::copy_source, resource_usage::copy_dest}, to[2] = {was, resource_usage::shader_resource};
+			cmd->barrier(2, r, from, to);
+		}
+		c.game = game;
+		c.state = was;
+		c.w = w;
+		c.h = h;
+		c.copied = true;
+		g_bloomDiv = div;
+		g_bloomPass = true;
+		return true;
+	}
+
+	bool bloom_out(effect_runtime *runtime, command_list *cmd, uint32_t vp_w, uint32_t vp_h)
+	{
+		const bool was_on = g_bloomPass && g_bloom.copied;
+		g_bloomPass = false;
+		if (!was_on || runtime == nullptr || cmd == nullptr)
+			return false;
+		// the effect's AstraBloomOut of this pass's target size (ASTRA_SIZED: ReShade makes a permutation per size)
+		char name[48];
+		std::snprintf(name, sizeof name, "AstraBloomOut_%u_%u", vp_w, vp_h);
+		resource_view srv = {0};
+		if (const effect_texture_variable t = runtime->find_texture_variable(kEffect, name); t.handle != 0)
+			runtime->get_texture_binding(t, &srv, nullptr);
+		device *dev = cmd->get_device();
+		const resource ours = srv.handle != 0 ? dev->get_resource_from_view(srv) : resource{0};
+		if (ours.handle == 0)
+		{
+			say_bloom_once(g_bloomOutSaid, "layer: the effect's %s is not found: the game's bloom is not dimmed under her", name);
+			return false;
+		}
+		const resource_desc o = dev->get_resource_desc(ours), g = dev->get_resource_desc(g_bloom.game);
+		if (format_to_typeless(o.texture.format) != format_to_typeless(g.texture.format) || o.texture.width < g_bloom.w ||
+			o.texture.height < g_bloom.h || g.texture.width < g_bloom.w || g.texture.height < g_bloom.h)
+		{
+			say_bloom_once(g_bloomOutSaid, "layer: the effect's %s (%ux%u, format %u) does not fit the game's bloom (%ux%u, format %u): it is not "
+				"dimmed under her", name, o.texture.width, o.texture.height, uint32_t(o.texture.format), g_bloom.w, g_bloom.h,
+				uint32_t(g.texture.format));
+			return false;
+		}
+		const bool d3d12 = dev->get_api() == device_api::d3d12;
+		const subresource_box box{0, 0, 0, g_bloom.w, g_bloom.h, 1};
+		const resource r[2] = {ours, g_bloom.game};
+		const resource_usage from[2] = {resource_usage::shader_resource, g_bloom.state}, to[2] = {resource_usage::copy_source, resource_usage::copy_dest};
+		if (d3d12)
+			cmd->barrier(2, r, from, to);
+		cmd->copy_texture_region(ours, 0, &box, g_bloom.game, 0, &box);
+		if (d3d12)
+			cmd->barrier(2, r, to, from);
+		++g_bloomWrites;
+		return true;
+	}
+
+	unsigned long long bloom_writes()
+	{
+		return g_bloomWrites;
 	}
 
 	void shown_at_present(command_queue *queue, swapchain *swap)

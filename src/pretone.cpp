@@ -161,8 +161,10 @@ namespace pretone
 		std::atomic<ULONGLONG> g_loggedNotMainAt{0};
 		ULONGLONG g_nextStats = 0;
 		bool g_loggedFound = false, g_loggedAmbiguous = false, g_loggedCompute = false, g_loggedHdr = false, g_loggedNone = false, g_loggedApi = false,
-			 g_loggedFail = false, g_loggedHold = false, g_loggedGiveUp = false, g_loggedDeferred = false, g_loggedResChanges = false;
+			 g_loggedFail = false, g_loggedHold = false, g_loggedGiveUp = false, g_loggedDeferred = false, g_loggedResChanges = false,
+			 g_loggedReads = false;
 		char g_status[260] = "drawn at presentation (over the game's UI): no frame yet";
+		unsigned long long g_bloomLogged = 0; // layer::bloom_writes() at the last 30-s line (the present thread's)
 
 		// ASTRA_PRETONE_TRACE=<frame>: that frame's command stream as the finder sees it, into the log (a game whose
 		// tonemapper is not found: what its post-processing looks like)
@@ -212,6 +214,7 @@ namespace pretone
 			t.w = d.texture.width;
 			t.h = d.texture.height;
 			t.kind = passfind::kind_of(uint32_t(d.texture.format));
+			t.format = uint32_t(d.texture.format);
 			return t;
 		}
 
@@ -498,6 +501,18 @@ namespace pretone
 					g_readState.clear(); // resources come and go: never grows without bound
 				g_readState[t.id] = uint32_t(new_states[i]);
 			}
+		}
+
+		/// The last shader-resource state `id` was put in (on_barrier tracks HDR textures of the presented aspect down to a
+		/// quarter of its width); false: none seen.
+		bool known_read_state(uint64_t id, uint32_t &state)
+		{
+			std::lock_guard<std::mutex> lock(g_stateLock);
+			const auto it = g_readState.find(id);
+			if (it == g_readState.end() || (it->second & uint32_t(resource_usage::shader_resource)) == 0)
+				return false;
+			state = it->second;
+			return true;
 		}
 
 		/// The state to take the scene colour out of: the last shader-resource one seen - with the pixel stage for a
@@ -1045,7 +1060,7 @@ namespace pretone
 		/// draw found in the command stream) or before its upscaler (at_upscaler: `depth`, the depth the game hands it, and
 		/// `mv`, its motion vectors, hers written into them) - the same copy, effects, copy back.
 		void draw_before(command_list *cmd, ListState &s, const passfind::Tex &scene, uint32_t scene_state, uint32_t image_w, uint32_t image_h,
-			const Tagged *depth = nullptr, const Tagged *mv = nullptr)
+			const Tagged *depth = nullptr, const Tagged *mv = nullptr, const passfind::Bloom *bloom = nullptr)
 		{
 			const bool upscaler = !at_tonemapper();
 			++g_found;
@@ -1165,6 +1180,17 @@ namespace pretone
 				layer::copy_input_depth(runtime, cmd, depth->native, depth->state, depth->w, depth->h);
 			if (upscaler && mv != nullptr)
 				layer::copy_input_mv(runtime, cmd, mv->native, mv->state, mv->w, mv->h);
+			// before the tonemapper: the game's bloom, which it adds over her, copied for the effect to dim under her (and
+			// copied back below once it ran)
+			// (Direct3D 12: only from a state seen - a transition out of a wrong one is undefined)
+			uint32_t bloom_state = 0;
+			if (!upscaler && bloom != nullptr && bloom->tex.id != 0 && bloom->div != 0 &&
+				(api != device_api::d3d12 || known_read_state(bloom->tex.id, bloom_state)))
+			{
+				const uint32_t bw = std::min((vp_w + bloom->div - 1) / bloom->div, bloom->tex.w);
+				const uint32_t bh = std::min((vp_h + bloom->div - 1) / bloom->div, bloom->tex.h);
+				layer::bloom_in(runtime, cmd, bloom->tex.id, bloom_state, bw, bh, bloom->div);
+			}
 			layer::set_hdr_pass(true, frame, vp_w, vp_h, upscaler);
 			runtime->render_effects(cmd, g_copyRtv, g_copyRtv);
 			// her technique drew - not: the effects compile for this target or reload. ReShade has marked this frame's
@@ -1174,6 +1200,9 @@ namespace pretone
 			// her motion into the game's motion vectors, before its upscaler reads them
 			if (upscaler && ran)
 				layer::write_input_mv(runtime, cmd, vp_w, vp_h);
+			// the bloom it dimmed, back into the game's before its tonemapper reads it
+			if (!upscaler && ran)
+				layer::bloom_out(runtime, cmd, vp_w, vp_h);
 			layer::set_hdr_pass(false, frame);
 			if (api == device_api::d3d12)
 			{
@@ -1307,7 +1336,20 @@ namespace pretone
 				g_loggedAmbiguous = true;
 				logf("pretone: the tonemapper reads more than one HDR picture of its size: the first one bound is taken");
 			}
-			draw_before(cmd, *s, scene, uint32_t(read_state(scene.id, true)), s->find.vp_w, s->find.vp_h);
+			// its bloom (added over the scene colour in this very draw): what else it reads, logged once - a game whose
+			// bloom is not found shows here what its tonemapper takes
+			const passfind::Bloom bloom = passfind::bloom_read(scene, reads, n);
+			if (!g_loggedReads)
+			{
+				g_loggedReads = true;
+				char line[1200];
+				int at = std::snprintf(line, sizeof line, "pretone: the tonemapper reads");
+				for (size_t i = 0; i < n && at > 0 && size_t(at) < sizeof line - 64; ++i)
+					at += std::snprintf(line + at, sizeof line - size_t(at), " [%ux%u format %u%s%s%s]", reads[i].w, reads[i].h, reads[i].format,
+						reads[i].id == scene.id ? " scene" : "", reads[i].id == bloom.tex.id ? " bloom" : "", reads[i].written ? " written" : "");
+				logf("%s%s", line, bloom.tex.id != 0 ? "" : "; no bloom among them: it is not dimmed under her");
+			}
+			draw_before(cmd, *s, scene, uint32_t(read_state(scene.id, true)), s->find.vp_w, s->find.vp_h, nullptr, nullptr, &bloom);
 			return false; // the game's draw always runs
 		}
 
@@ -1526,10 +1568,14 @@ namespace pretone
 			g_nextStats = now + 30000;
 			const uint64_t b = g_periodBefore.exchange(0), p = g_periodPresent.exchange(0), l = g_periodLost.exchange(0), c = g_contended.exchange(0);
 			if (b + p + l > 0)
+			{
+				const unsigned long long bloom = layer::bloom_writes(), bloom_period = bloom - g_bloomLogged;
+				g_bloomLogged = bloom;
 				logf("pretone: last 30 s: %llu frames drawn before the %s, %llu at presentation, %llu without effects (compiling); %llu "
-					 "passes met Present in progress",
+					 "passes met Present in progress; the game's bloom dimmed under her in %llu",
 					(unsigned long long)b, at_tonemapper() ? "tonemapper" : "upscaler", (unsigned long long)p, (unsigned long long)l,
-					(unsigned long long)c);
+					(unsigned long long)c, bloom_period);
+			}
 			if (g_found == 0 && !g_loggedNone && g_on.load() && at_tonemapper())
 			{
 				g_loggedNone = true;

@@ -129,6 +129,7 @@ static const int AstraFramePrevClip3 = 21;
 static const int AstraFrameMotion = 22;
 static const int AstraFrameHerMoved = 23;
 static const int AstraFrameTouch = 24;
+static const int AstraFrameBloom = 25;
 #define ASTRA_FRAME(i) tex2Dfetch(sAstraFrame, int2(i, 0))
 // drawn into the game's upscaler's input (before its antialiasing): each pixel is ONE sample of the frame, at its centre
 // moved by the upscaler's jitter, and the upscaler averages the samples over frames
@@ -150,6 +151,11 @@ static const int AstraFrameTouch = 24;
 // what touches her (the player's hand on her head): its point in the game camera's space, metres (xyz), and how far
 // around it she is tested with no depth bias (w; 0: nothing touches her)
 #define AstraTouch ASTRA_FRAME(AstraFrameTouch)
+// the game's bloom is bound for this pass (ASTRABLOOM) and goes back dimmed under her; scene pixels per bloom texel;
+// its image (texels)
+#define AstraBloom (ASTRA_FRAME(AstraFrameBloom).x > 0.5)
+#define AstraBloomDiv ASTRA_FRAME(AstraFrameBloom).y
+#define AstraBloomSize ASTRA_FRAME(AstraFrameBloom).zw
 // she is drawn this frame
 #define AstraActive (ASTRA_FRAME(AstraFramePlanes).w > 0.5)
 // drawn into the game's HDR scene colour, before its tonemapper (else onto the presented picture)
@@ -1600,6 +1606,51 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	return float4(saturate(c), host4.a);
 }
 
+// ---- the game's bloom under her ------------------------------------------------------------------------------------
+// The game adds its bloom over the scene colour IN its tonemapper, after her pass: a bright thing behind her glowed
+// through her (Astroneer's blue rings, Cyberpunk's neon). The add-on binds a copy of the bloom's image (ASTRABLOOM,
+// AstraBloom), this pass dims each texel by how much of what lies behind it she covers - her alpha times the share of
+// her that shows, as PS_Astra composites her - and the add-on copies the result back into the game's bloom before its
+// tonemapper reads it. Her own light does not bloom (she is not in the game's bloom chain).
+// ASTRA_BLOOM_DIV (scene pixels per bloom texel) and ASTRA_BLOOM_FORMAT (the game's bloom format: the copy back needs
+// it exact) are set by the add-on for the bloom it found; a new pair compiles the effect once more.
+#ifndef ASTRA_BLOOM_DIV
+	#define ASTRA_BLOOM_DIV 2
+#endif
+#ifndef ASTRA_BLOOM_FORMAT
+	#define ASTRA_BLOOM_FORMAT R11G11B10F
+#endif
+texture AstraGameBloomTex : ASTRABLOOM;
+sampler sAstraGameBloom { Texture = AstraGameBloomTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
+#define AstraBloomOutTex ASTRA_SIZED(AstraBloomOut_) // the add-on copies it into the game's bloom by this name
+texture AstraBloomOutTex
+{
+	Width = (BUFFER_WIDTH + ASTRA_BLOOM_DIV - 1) / ASTRA_BLOOM_DIV;
+	Height = (BUFFER_HEIGHT + ASTRA_BLOOM_DIV - 1) / ASTRA_BLOOM_DIV;
+	Format = ASTRA_BLOOM_FORMAT;
+};
+
+static const float2 kBloomTaps[4] = {float2(0.25, 0.25), float2(0.75, 0.25), float2(0.25, 0.75), float2(0.75, 0.75)};
+
+float4 PS_Bloom(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+	const int2 c = int2(pos.xy);
+	const float4 bloom = tex2Dfetch(sAstraGameBloom, c);
+	if (!AstraActive || !AstraBloom || any(float2(c) >= AstraBloomSize))
+		return bloom;
+	// four pixels of this texel's footprint on the scene colour's image (her pass's target), at their centres
+	float cover = 0.0;
+	[unroll] for (int i = 0; i < 4; ++i)
+	{
+		const float2 px = float2(c) * AstraBloomDiv + floor(kBloomTaps[i] * AstraBloomDiv) + 0.5;
+		const float2 suv = px / float2(BUFFER_WIDTH, BUFFER_HEIGHT);
+		const float4 at = tex2Dlod(sAstraHerAt, float4(suv, 0, 0));
+		if (at.w > 0.0)
+			cover += her_colour(at.xy).a * saturate(tex2Dlod(sAstraMask, float4(suv, 0, 0)).x);
+	}
+	return float4(bloom.rgb * saturate(1.0 - 0.25 * cover), bloom.a);
+}
+
 technique AstraPassthrough < enabled = true; ui_tooltip = "Astra, drawn by her engine from the game's camera (on while her engine is linked)."; >
 {
 	// the game's tone curve measured (her pass into its upscaler's input; elsewhere these write nothing used): first, as
@@ -1701,6 +1752,12 @@ technique AstraPassthrough < enabled = true; ui_tooltip = "Astra, drawn by her e
 	{
 		VertexShader = PostProcessVS;
 		PixelShader = PS_Astra;
+	}
+	pass Bloom // the game's bloom dimmed under her (before its tonemapper: the add-on copies it back)
+	{
+		VertexShader = PostProcessVS;
+		PixelShader = PS_Bloom;
+		RenderTarget = AstraBloomOutTex;
 	}
 	pass ToneSamples // this frame's scene colour, she in it (the next pass pairs it with what is shown)
 	{

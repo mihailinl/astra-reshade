@@ -62,6 +62,7 @@ namespace passfind
 		uint32_t w = 0, h = 0;
 		Kind kind = Kind::other;
 		bool written = false; // bound for writing (an unordered-access view), not only read
+		uint32_t format = 0;  // its DXGI format
 	};
 
 	/// One command list's view of the stream, fed by its events in order.
@@ -193,6 +194,42 @@ namespace passfind
 		if (ambiguous != nullptr)
 			*ambiguous = count > 1;
 		return found;
+	}
+
+	/// The game's BLOOM among what its tonemapper reads beside the scene colour: the tonemapper adds it over the scene
+	/// colour, so a bright thing behind her glows through her unless it is dimmed where she stands (pretone's bloom pass).
+	/// An HDR texture, read not written, not the scene colour, a whole 1, 2, 4 or 8 times smaller on both axes (Unreal
+	/// sizes its bloom chain from the scene colour's extent; a half-texel of rounding per halving allowed) and at least
+	/// 16 texels a side (an eye adaptation's 1x1 is none). The largest such; `div`: scene texels per bloom texel; none:
+	/// an empty `tex`.
+	struct Bloom
+	{
+		Tex tex;
+		uint32_t div = 0;
+	};
+	inline Bloom bloom_read(const Tex &scene, const Tex *reads, size_t n)
+	{
+		Bloom best;
+		if (scene.id == 0 || scene.w == 0 || scene.h == 0)
+			return best;
+		for (size_t i = 0; i < n; ++i)
+		{
+			const Tex &r = reads[i];
+			if (r.kind != Kind::hdr || r.written || r.id == 0 || r.id == scene.id || r.w < 16 || r.h < 16 || r.w > scene.w || r.h > scene.h)
+				continue;
+			const uint32_t div = (scene.w + r.w / 2) / r.w;
+			if ((div != 1 && div != 2 && div != 4 && div != 8) || (scene.h + r.h / 2) / r.h != div)
+				continue;
+			const long ew = long(r.w) * long(div) - long(scene.w), eh = long(r.h) * long(div) - long(scene.h);
+			if (ew < 0 || eh < 0 || ew >= long(div) * 2 || eh >= long(div) * 2)
+				continue; // ceil(scene / div) per halving: never smaller, at most a texel and a bit larger
+			if (best.tex.id == 0 || r.w > best.tex.w)
+			{
+				best.tex = r;
+				best.div = div;
+			}
+		}
+		return best;
 	}
 
 	/// A COMPUTE tonemapper (an engine that runs its post-processing in compute shaders - Unreal 5 does): a dispatch
