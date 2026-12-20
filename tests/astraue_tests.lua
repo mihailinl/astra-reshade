@@ -2214,6 +2214,30 @@ do
     check(near(M.size_for(big, 2 * big * 0.8), 1.7), "a mesh below his capsule: the capsule")
     check(near(M.size_for(big, 2 * big * 3), 1.7), "a mesh far past his capsule (a weapon, a cape): not believed")
     check(M.size_for(M.REF_HALF_HEIGHT, 2 * M.REF_HALF_HEIGHT * 1.5) == 1, "a human capsule keeps her own size, whatever his mesh")
+    -- his mesh's height: a static mesh's local bounds; a skeletal one (Astroneer's astronaut: GetLocalBounds is not a
+    -- function of it, the call throws) through its asset's imported bounds, extended bounds, or the property
+    local function throws() error("no such function") end
+    local static = { GetLocalBounds = function(_, lo, hi) lo.Z, hi.Z = -10, 170 end }
+    local t, how = M.mesh_tall(static)
+    check(t == 180 and how:find("static", 1, true) ~= nil, "a static mesh: its local bounds")
+    local function skeletal(asset_name, asset)
+        return setmetatable({ GetLocalBounds = throws }, { __index = function(_, k) if k == asset_name then return asset end error("no " .. k) end })
+    end
+    local astro = { IsValid = function() return true end, GetImportedBounds = function() return { BoxExtent = { Z = 205 } } end }
+    t, how = M.mesh_tall(skeletal("SkeletalMesh", astro))
+    check(t == 410 and how:find("GetImportedBounds", 1, true) ~= nil, "a skeletal mesh (UE4): its imported bounds, the box's full height")
+    local ue5 = { GetImportedBounds = throws, GetBounds = function() return { BoxExtent = { Z = 90 } } end }
+    t, how = M.mesh_tall(skeletal("SkeletalMeshAsset", ue5))
+    check(t == 180 and how:find("GetBounds", 1, true) ~= nil, "UE5's SkeletalMeshAsset, no imported-bounds function: its extended bounds")
+    local prop = { GetImportedBounds = throws, GetBounds = throws, ImportedBounds = { BoxExtent = { Z = 100 } } }
+    t, how = M.mesh_tall(skeletal("SkinnedAsset", prop))
+    check(t == 200 and how:find("ImportedBounds", 1, true) ~= nil, "no bounds function at all: the ImportedBounds property")
+    local invalid = { IsValid = function() return false end, GetImportedBounds = function() return { BoxExtent = { Z = 205 } } end }
+    check(M.mesh_tall(skeletal("SkeletalMesh", invalid)) == nil, "an invalid asset is not read")
+    check(M.mesh_tall(skeletal("SkeletalMesh", { GetImportedBounds = function() return { BoxExtent = { Z = 0 } } end })) == nil,
+        "empty bounds: unknown")
+    check(M.mesh_tall(nil) == nil and M.mesh_tall({ GetLocalBounds = throws }) == nil, "no mesh, or nothing readable: unknown")
+    check(near(M.size_for(150, 410), 410 / (2 * M.REF_HALF_HEIGHT)), "Astroneer: a 410 cm astronaut over a 150 cm half-height capsule")
     local function last_field(s)
         local f = {}
         for v in M.avatar_line(s):gmatch("%S+") do f[#f + 1] = v end

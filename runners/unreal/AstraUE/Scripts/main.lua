@@ -271,6 +271,42 @@ function M.size_for(half_height, tall)
     return math.max(M.SIZE_LIMITS[1], math.min(M.SIZE_LIMITS[2], his / (2 * M.REF_HALF_HEIGHT)))
 end
 
+--- His mesh's height in cm (unscaled; the caller multiplies by its component scale) and where it was read, else nil
+--- and why: a static mesh's local bounds (GetLocalBounds is a UStaticMeshComponent function only), else his skeletal
+--- mesh asset's imported bounds (Astroneer's astronaut is a skeletal mesh: GetLocalBounds failed on it and her size
+--- stayed the capsule's) - the function, else the extended bounds, else the property itself - the asset named
+--- SkeletalMesh (UE4), SkeletalMeshAsset or SkinnedAsset (UE5). Every step guarded: a missing one is only skipped.
+local function box_height(b)
+    if b == nil then return nil end
+    local ok, z = pcall(function() return b.BoxExtent.Z end)
+    if ok and type(z) == "number" and z > 0 then return 2 * z end
+    return nil
+end
+function M.mesh_tall(mesh)
+    if mesh == nil then return nil, "no mesh" end
+    local lo, hi = {}, {} -- out parameters: UE4SS fills the tables passed for them
+    local ok = pcall(function() mesh:GetLocalBounds(lo, hi) end)
+    if ok and type(lo.Z) == "number" and type(hi.Z) == "number" and hi.Z > lo.Z then return hi.Z - lo.Z, "its static mesh's bounds" end
+    for _, name in ipairs({ "SkeletalMesh", "SkeletalMeshAsset", "SkinnedAsset" }) do
+        local okA, asset = pcall(function() return mesh[name] end)
+        if okA and asset ~= nil then
+            local valid = true
+            pcall(function() if asset.IsValid ~= nil then valid = asset:IsValid() end end)
+            if valid then
+                for _, how in ipairs({ "GetImportedBounds", "GetBounds" }) do
+                    local okF, bounds = pcall(function() return asset[how](asset) end)
+                    local t = okF and box_height(bounds) or nil
+                    if t then return t, "its skeletal mesh's " .. how end
+                end
+                local okP, bounds = pcall(function() return asset.ImportedBounds end)
+                local t = okP and box_height(bounds) or nil
+                if t then return t, "its skeletal mesh's ImportedBounds" end
+            end
+        end
+    end
+    return nil, "no bounds readable"
+end
+
 --- Her line: A <feet gl m> <fwd gl> <up gl> <vel gl m/s> <speed m/s> <airborne> <scale>
 function M.avatar_line(s)
     local px, py, pz = M.to_gl(s.x, s.y, s.z)
@@ -1381,20 +1417,22 @@ local function refresh_cache(now, pcm, pawn)
         -- his mesh's height (M.size_for): its LOCAL bounds, upright whatever the world's up (his actor's world bounds
         -- read 94698 cm on Astroneer's planet - a tilted box round components far from him), times its scale
         cache.tall = nil
+        local how = "no mesh"
         pcall(function()
             local mesh = pawn.Mesh
             if mesh == nil or not mesh:IsValid() then return end
-            local lo, hi = {}, {}
-            mesh:GetLocalBounds(lo, hi)
+            local t
+            t, how = M.mesh_tall(mesh)
+            if t == nil then return end
             local sz = 1
             pcall(function()
                 local sc = mesh:GetComponentScale()
                 if type(sc.Z) == "number" and sc.Z ~= 0 then sz = math.abs(sc.Z) end
             end)
-            if type(lo.Z) == "number" and type(hi.Z) == "number" and hi.Z > lo.Z then cache.tall = (hi.Z - lo.Z) * sz end
+            cache.tall = t * sz
         end)
-        log("the player's capsule: half height %.0f cm, his mesh %s tall: her size x%.2f", cache.half_height,
-            cache.tall and string.format("%.0f cm", cache.tall) or "unknown", M.size_for(cache.half_height, cache.tall))
+        log("the player's capsule: half height %.0f cm, his mesh %s tall (%s): her size x%.2f", cache.half_height,
+            cache.tall and string.format("%.0f cm", cache.tall) or "unknown", how, M.size_for(cache.half_height, cache.tall))
     end
 end
 
