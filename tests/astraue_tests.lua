@@ -2208,6 +2208,12 @@ do
     check(near(M.size_for(M.REF_HALF_HEIGHT * 2), 2), "a capsule twice a human's: she is twice as tall")
     check(near(M.size_for(M.REF_HALF_HEIGHT * 0.5), 0.5), "a capsule half a human's: she is half as tall")
     check(M.size_for(M.REF_HALF_HEIGHT * 10) == M.SIZE_LIMITS[2] and M.size_for(1) == M.SIZE_LIMITS[1], "an absurd capsule: within SIZE_LIMITS")
+    -- his mesh standing above his capsule (Astroneer: suit, helmet, pack) sizes her by the mesh
+    local big = M.REF_HALF_HEIGHT * 1.7
+    check(near(M.size_for(big, 2 * big * 1.3), 1.7 * 1.3), "a mesh 1.3 times his capsule: she is sized by the mesh")
+    check(near(M.size_for(big, 2 * big * 0.8), 1.7), "a mesh below his capsule: the capsule")
+    check(near(M.size_for(big, 2 * big * 3), 1.7), "a mesh far past his capsule (a weapon, a cape): not believed")
+    check(M.size_for(M.REF_HALF_HEIGHT, 2 * M.REF_HALF_HEIGHT * 1.5) == 1, "a human capsule keeps her own size, whatever his mesh")
     local function last_field(s)
         local f = {}
         for v in M.avatar_line(s):gmatch("%S+") do f[#f + 1] = v end

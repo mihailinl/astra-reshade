@@ -253,16 +253,22 @@ function M.camera_line(frame, loc, rot, fov, horizontal, aspect, near_cm, F)
 end
 
 --- Her size against the player's. A game whose person is far from a human's size (Astroneer's astronauts dwarf
---- her) gets her scaled by his capsule against M.REF_HALF_HEIGHT's, so she stands beside him as tall as a person
---- would; a capsule within SIZE_BAND of the reference (Poppy Playtime's smaller one included) keeps her own size.
---- No capsule read: her own size.
+--- her) gets her scaled by his height against a standard UE character's (2 * M.REF_HALF_HEIGHT), so she stands
+--- beside him as she would beside a person; a capsule within SIZE_BAND of the reference (Poppy Playtime's smaller one
+--- included) keeps her own size. His height is his capsule's, or his mesh's when that is taller (`tall`, his
+--- skeletal mesh's local bounds): at x1.70 by Astroneer's 150 cm capsule she still stood well below the astronaut's
+--- shoulder - his suit, helmet and pack stand far above his capsule. A mesh more than SIZE_MESH_MAX times his capsule
+--- is not believed (a weapon, a cape in its bounds). No capsule read: her own size.
 M.SIZE_BAND = { 0.7, 1.4 }
 M.SIZE_LIMITS = { 0.3, 3.0 }
-function M.size_for(half_height)
+M.SIZE_MESH_MAX = 1.6
+function M.size_for(half_height, tall)
     if type(half_height) ~= "number" or not (half_height > 0) then return 1 end
     local r = half_height / M.REF_HALF_HEIGHT
     if r >= M.SIZE_BAND[1] and r <= M.SIZE_BAND[2] then return 1 end
-    return math.max(M.SIZE_LIMITS[1], math.min(M.SIZE_LIMITS[2], r))
+    local his = 2 * half_height
+    if type(tall) == "number" and tall > his and tall <= his * M.SIZE_MESH_MAX then his = tall end
+    return math.max(M.SIZE_LIMITS[1], math.min(M.SIZE_LIMITS[2], his / (2 * M.REF_HALF_HEIGHT)))
 end
 
 --- Her line: A <feet gl m> <fwd gl> <up gl> <vel gl m/s> <speed m/s> <airborne> <scale>
@@ -962,7 +968,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     ready(s)
     -- scale-aware distances (F): a smaller/taller capsule than the reference keeps her proportionally nearer/further
     local ds = (p.half_height and p.half_height > 0) and (p.half_height / M.REF_HALF_HEIGHT) or 1.0
-    s.scale = M.size_for(p.half_height) -- and her own size, when he is far from a human's (M.size_for)
+    s.scale = M.size_for(p.half_height, p.tall) -- and her own size, when he is far from a human's (M.size_for)
     local keep, follow_start, roam_radius = M.KEEP * ds, M.FOLLOW_START * ds, M.ROAM_RADIUS * ds
     if not s.placed then
         -- the first time: put near him at once, on his right, in her puff in
@@ -1370,17 +1376,25 @@ local function refresh_cache(now, pcm, pawn)
     end
     cache.half_height = 0
     pcall(function() cache.half_height = pawn.CapsuleComponent:GetScaledCapsuleHalfHeight() end)
-    if cache.half_height ~= cache.said_half then
-        cache.said_half = cache.half_height
-        -- (with the player's whole height, his actor's bounds, to tell a big capsule from a big mesh on a human capsule)
-        local tall
+    if cache.half_height ~= cache.said_half or pawn ~= cache.tall_of then
+        cache.said_half, cache.tall_of = cache.half_height, pawn
+        -- his mesh's height (M.size_for): its LOCAL bounds, upright whatever the world's up (his actor's world bounds
+        -- read 94698 cm on Astroneer's planet - a tilted box round components far from him), times its scale
+        cache.tall = nil
         pcall(function()
-            local origin, extent = {}, {}
-            pawn:GetActorBounds(false, origin, extent, false) -- every component, his mesh too, not his collision alone
-            if type(extent.Z) == "number" then tall = 2 * extent.Z end
+            local mesh = pawn.Mesh
+            if mesh == nil or not mesh:IsValid() then return end
+            local lo, hi = {}, {}
+            mesh:GetLocalBounds(lo, hi)
+            local sz = 1
+            pcall(function()
+                local sc = mesh:GetComponentScale()
+                if type(sc.Z) == "number" and sc.Z ~= 0 then sz = math.abs(sc.Z) end
+            end)
+            if type(lo.Z) == "number" and type(hi.Z) == "number" and hi.Z > lo.Z then cache.tall = (hi.Z - lo.Z) * sz end
         end)
-        log("the player's capsule: half height %.0f cm (her size x%.2f), his bounds %s tall", cache.half_height,
-            M.size_for(cache.half_height), tall and string.format("%.0f cm", tall) or "unknown")
+        log("the player's capsule: half height %.0f cm, his mesh %s tall: her size x%.2f", cache.half_height,
+            cache.tall and string.format("%.0f cm", cache.tall) or "unknown", M.size_for(cache.half_height, cache.tall))
     end
 end
 
@@ -1769,7 +1783,7 @@ local function tick()
             end
             local vx, vy = M.real_velocity(his_motion, lx, ly, lvx, lvy, her_now)
             p = { x = lx, y = ly, z = lz - half, yaw = yaw, vx = vx, vy = vy, falling = falling,
-                half_height = cache.half_height }
+                half_height = cache.half_height, tall = cache.tall }
             source, tracer_actor = (actor == pawn and "pawn" or "view target"), actor
         else
             actor = nil -- stopped answering mid-frame (gone): fall through to the camera-only placement

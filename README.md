@@ -105,8 +105,10 @@ of axes for everything it is told). Her capsule sweep and the navmesh hint are o
 straight step. A game whose player's up stays +Z never leaves the world's axes.
 
 Her size follows the player's when his is far from a person's: a capsule outside 0.7..1.4 of a standard UE character's
-(88 cm half height; Astroneer's astronauts are far taller) scales her by the same ratio, within 0.3..3, as the last
-field of her `A` line. Closer to a person's she keeps her own size (her distances to him are scaled either way).
+(88 cm half height; Astroneer's astronauts are far taller) scales her by his height against that character's 176 cm,
+within 0.3..3, as the last field of her `A` line. His height is his capsule's, or his skeletal mesh's (local bounds)
+when that stands taller, up to 1.6 times the capsule. Closer to a person's she keeps her own size (her distances to
+him are scaled either way).
 
 ## The provider API
 
