@@ -1024,6 +1024,19 @@ static void test_passfind()
 		const passfind::Tex reads[] = {white, exposure, bloom, scene};
 		const passfind::Bloom b = passfind::bloom_read(scene, reads, 4);
 		CHECK(b.tex.id == bloom.id && b.div == 2 && b.tex.format == kR11G11B10F);
+		// Astroneer (Unreal 4.27, D3D11): its tonemapper reads a full-size RGBA16F (a translucency layer: alpha) and two
+		// full-size 8-bit pictures beside the half-size R11G11B10 bloom
+		const passfind::Tex as = tex(40, 2560, 1440, kR11G11B10F), as_bloom = tex(41, 1280, 720, kR11G11B10F);
+		const passfind::Tex as_reads[] = {as, as_bloom, tex(42, 1, 1, kRGBA8), tex(43, 2560, 1440, 90), tex(44, 2560, 1440, 90),
+			tex(45, 1, 1, 90), tex(46, 2560, 1440, kRGBA16F)};
+		const passfind::Bloom ab = passfind::bloom_read(as, as_reads, 7);
+		CHECK(ab.tex.id == as_bloom.id && ab.div == 2);
+		// full size: only with no alpha (a convolution bloom), and only when there is no smaller one
+		const passfind::Tex full_alpha[] = {tex(47, 2560, 1440, kRGBA16F)}, full_r11[] = {tex(48, 2560, 1440, kR11G11B10F)};
+		CHECK(passfind::bloom_read(as, full_alpha, 1).tex.id == 0);
+		CHECK(passfind::bloom_read(as, full_r11, 1).tex.id == 48 && passfind::bloom_read(as, full_r11, 1).div == 1);
+		const passfind::Tex full_then_half[] = {tex(48, 2560, 1440, kR11G11B10F), as_bloom};
+		CHECK(passfind::bloom_read(as, full_then_half, 2).tex.id == as_bloom.id);
 		// a quarter-size one, an odd size rounded up per halving (1366x768 / 4 = 342x192), and the larger of two
 		const passfind::Tex odd = tex(20, 1366, 768, kRGBA16F), quarter = tex(21, 342, 192, kRGBA16F), eighth = tex(22, 171, 96, kRGBA16F);
 		const passfind::Tex both[] = {eighth, odd, quarter};
