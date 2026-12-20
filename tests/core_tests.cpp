@@ -394,6 +394,12 @@ static void test_provider()
 	CHECK(st.present_callback().fn == nullptr && st.present_callback().context == nullptr);
 	const double good[3] = {1, 2, 3}, bad[3] = {1, NAN, 3};
 	CHECK(provider::finite3(good) && !provider::finite3(bad));
+	// an upright up is no "up" for the engine (it reads any up as a tilt and turns off her stepped turns)
+	const float upright[3] = {0, 1, 0}, long_upright[3] = {0, 3, 0}, half_degree[3] = {0.0087f, 1, 0}, leaning[3] = {0.2f, 1, 0},
+				zero[3] = {0, 0, 0}, nan_up[3] = {0, NAN, 0};
+	CHECK(!provider::tilted(upright) && !provider::tilted(long_upright) && !provider::tilted(half_degree));
+	CHECK(provider::tilted(leaning));
+	CHECK(!provider::tilted(zero) && !provider::tilted(nan_up) && !provider::tilted(nullptr));
 }
 
 // ---- camera math -------------------------------------------------------------------------------------------

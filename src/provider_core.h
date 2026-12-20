@@ -6,6 +6,7 @@
 // sticky ones - her anchor, extra animator parameters, the present callback - behind a mutex).
 // Portable C++ (no Windows): tests/ builds it natively.
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -495,5 +496,17 @@ namespace provider
 	inline bool finite3(const float v[3])
 	{
 		return v != nullptr && v[0] - v[0] == 0 && v[1] - v[1] == 0 && v[2] - v[2] == 0;
+	}
+
+	/// Is `up` a tilt worth sending? The engine reads ANY "up" it is given as one (a vehicle's lean, a ladder): she then
+	/// faces exactly as the game asks, every frame, and her stepped turns and planted feet are off - a figure on a
+	/// turntable. AstraUE writes 0 1 0 in every A line, so in every Unreal game she spun on the spot. Within 1 degree of
+	/// +Y (glTF up) she stands upright: no "up" at all. Zero length: none either.
+	inline bool tilted(const float up[3])
+	{
+		if (up == nullptr || !finite3(up))
+			return false;
+		const float len = std::sqrt(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+		return len > 1e-6f && up[1] / len < 0.99985f; // cos 1 degree
 	}
 }
