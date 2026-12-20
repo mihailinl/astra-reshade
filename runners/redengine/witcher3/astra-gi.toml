@@ -28,6 +28,9 @@ schema = 1
 id = "astra.witcher3"
 name = "Astra in The Witcher 3"
 version = "0.1.1"
+# The Astra this release needs: ${game_root} below is launcher 0.9.0's (Astra 0.2.9). The catalogue's entry takes its
+# min_astra from here (else 0.2.8), so an older Astra is never offered a release its launcher cannot place.
+min_astra = "0.2.9"
 authors = ["KNICE", "mihailinl"]
 license = "MIT AND BSD-3-Clause AND CC0-1.0" # ours: MIT; ReShade: BSD-3-Clause; ReShade.fxh: CC0-1.0
 repo = "https://github.com/mihailinl/astra-reshade"
