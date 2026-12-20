@@ -17,6 +17,8 @@ namespace link_json
 {
 	struct Json
 	{
+		struct Member; // a key and its value, defined below Json: a std::pair<std::string, Json> here asks for Json
+		               // complete (clang with libstdc++ 13 and 14 refuses it), a vector of a type declared here does not
 		enum Kind
 		{
 			Null,
@@ -30,17 +32,10 @@ namespace link_json
 		double n = 0;
 		std::string s;
 		std::vector<Json> items;
-		std::vector<std::pair<std::string, Json>> members;
+		std::vector<Member> members;
 
-		const Json *get(const char *key) const
-		{
-			if (kind != Object)
-				return nullptr;
-			for (const auto &m : members)
-				if (m.first == key)
-					return &m.second;
-			return nullptr;
-		}
+		/// The member `key`; nullptr when this is no object or has no such member.
+		const Json *get(const char *key) const;
 		/// The member `key` when it is a string; nullptr otherwise.
 		const std::string *str(const char *key) const
 		{
@@ -63,6 +58,23 @@ namespace link_json
 			return v != nullptr && v->kind == Bool && v->b;
 		}
 	};
+
+	struct Json::Member
+	{
+		std::string first;
+		Json second;
+		Member(std::string key, Json value) : first(std::move(key)), second(std::move(value)) {}
+	};
+
+	inline const Json *Json::get(const char *key) const
+	{
+		if (kind != Object)
+			return nullptr;
+		for (const auto &m : members)
+			if (m.first == key)
+				return &m.second;
+		return nullptr;
+	}
 
 	class JsonReader
 	{

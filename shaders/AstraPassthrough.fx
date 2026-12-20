@@ -678,6 +678,9 @@ float3 srgb_encode(float3 c)
 #define TONE_H 27
 #define TONE_BINS 32
 #define TONE_N 64             // the tables' entries
+// The tone passes' loop counts, read from a uniform for the reason AstraLoops is (above): a [loop] the compiler is
+// told to keep gets ReShade's [fastopt], which Wine's d3dcompiler refuses (tools/winecheck.sh).
+uniform int3 AstraToneLoops < hidden = true; > = int3(TONE_W, TONE_H, TONE_BINS); // the cells of a row, rows, bins
 static const float ToneLo = -12.0, ToneStep = 0.5; // the bins: log2 of the scene value, from 2^-12, half a stop each
 static const float ToneLearn = 0.08;               // how far one frame's pairs move the kept curve
 static const float ToneMaxAge = 900.0;             // frames a bin no pair came into still counts (the exposure moves on)
@@ -1258,7 +1261,7 @@ void PS_ToneBins(float4 pos : SV_Position, float2 uv : TEXCOORD, out float4 sum 
 		return;
 	const int r = int(pos.y);
 	const float b = floor(pos.x);
-	[loop] for (int i = 0; i < TONE_W; ++i)
+	for (int i = 0; i < AstraToneLoops.x; ++i)
 	{
 		const float4 h = tex2Dfetch(sAstraToneHdr, int2(i, r));
 		const float4 s = tex2Dfetch(sAstraToneShown, int2(i, r));
@@ -1281,7 +1284,7 @@ float4 PS_ToneCurve(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	if (!AstraInput || !AstraTonePair)
 		return prev;
 	float3 sum = 0.0, count = 0.0;
-	[loop] for (int r = 0; r < TONE_H; ++r)
+	for (int r = 0; r < AstraToneLoops.y; ++r)
 	{
 		sum += tex2Dfetch(sAstraToneSum, int2(b, r)).rgb;
 		count += tex2Dfetch(sAstraToneCount, int2(b, r)).rgb;
@@ -1361,7 +1364,7 @@ float tone_forward_at(float x, float3 mask)
 {
 	float x0 = 0.0, y0 = 0.0, ymax = 0.0;
 	bool any = false;
-	[loop] for (int b = 0; b < TONE_BINS; ++b)
+	for (int b = 0; b < AstraToneLoops.z; ++b)
 	{
 		bool valid;
 		const float y = tone_bin(b, mask, valid);
@@ -1387,7 +1390,7 @@ float tone_inverse_at(float d, float3 mask)
 {
 	float x0 = 0.0, y0 = 0.0, ymax = 0.0;
 	bool any = false;
-	[loop] for (int b = 0; b < TONE_BINS; ++b)
+	for (int b = 0; b < AstraToneLoops.z; ++b)
 	{
 		bool valid;
 		const float y = tone_bin(b, mask, valid);
@@ -1410,7 +1413,7 @@ float tone_inverse_at(float d, float3 mask)
 bool tone_enough()
 {
 	float3 n = 0.0;
-	[loop] for (int b = 0; b < TONE_BINS; ++b)
+	for (int b = 0; b < AstraToneLoops.z; ++b)
 	{
 		const float4 v = tex2Dfetch(sAstraToneCurve, int2(b, 0));
 		n += step(1e-6, v.rgb) * step(v.w, ToneMaxAge);
