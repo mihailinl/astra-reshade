@@ -1,7 +1,7 @@
 #!/bin/bash
 # build/astra-gi-cyberpunk.zip, the release asset of "Astra in Cyberpunk 2077" (runners/redengine/cyberpunk/astra-gi.toml),
 # staged in build/astra-gi-cyberpunk/ as the manifest lays it out:
-#   game/      into the game (launcher 0.9.0's ${game_root}, so Astra 0.2.10): RED4ext's loader (bin/x64/winmm.dll) and
+#   game/      into the game (launcher 0.9.0's ${game_root}, so Astra 0.2.9): RED4ext's loader (bin/x64/winmm.dll) and
 #              red4ext/RED4ext.dll, out of RED4ext's own release zip, our plugin, red4ext/plugins/AstraRED4/, and our
 #              petting device, archive/pc/mod/astra_pet.archive (runners/redengine/cyberpunk/pet/, pinned in tools/pins.sh)
 #   reshade/   into the profile: ReShade 6.8.0 Addon's ReShade64.dll under the loader's name for it

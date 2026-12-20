@@ -18,8 +18,8 @@
 # no Astra. The player's own ReShade beside the exe keeps her out (two ReShades cannot share a process):
 # ${profile}/astra-loader-status.json says foreign-reshade, ${profile}/astra-loader.log says why.
 #
-# The game's files name its install folder, ${game_root} (launcher 0.9.0, so Astra 0.2.10 and a catalogue entry's
-# min_astra = "0.2.10"): RED4ext finds its folder from the exe's path only (<root>/red4ext/, its plugins below it;
+# The game's files name its install folder, ${game_root} (launcher 0.9.0, so Astra 0.2.9 and a catalogue entry's
+# min_astra = "0.2.9"): RED4ext finds its folder from the exe's path only (<root>/red4ext/, its plugins below it;
 # WopsS/RED4ext src/dll/Paths.cpp, read 2026-12-09), two folders above ${game}. A RED4ext the player already has is
 # SHARED (launcher 0.9.0: its loader beside the exe is RED4ext's, by its version resource, and red4ext/RED4ext.dll is
 # there): only our plugin is placed, and RED4ext refuses a plugin built for another of its versions itself. Ours stays
@@ -31,6 +31,9 @@ schema = 1
 id = "astra.cyberpunk2077"
 name = "Astra in Cyberpunk 2077"
 version = "0.3.0"
+# The Astra this release needs: ${game_root} below is launcher 0.9.0's (Astra 0.2.9). The catalogue's entry takes its
+# min_astra from here (else 0.2.8), so an older Astra is never offered a release its launcher cannot place.
+min_astra = "0.2.9"
 authors = ["KNICE", "mihailinl"]
 license = "MIT AND BSD-3-Clause AND CC0-1.0" # ours and RED4ext: MIT; ReShade: BSD-3-Clause; ReShade.fxh: CC0-1.0
 repo = "https://github.com/mihailinl/astra-reshade"
@@ -129,6 +132,38 @@ kind = "animations"
 title = "Cyberpunk 2077: glitches"
 credit = "KNICE, mihailinl; clips from Quaternius' Universal Animation Library"
 licence = "MIT AND CC0-1.0"
+
+# Codeware (psiberx, MIT): petting spawns its entity through it, and vanilla Cyberpunk has no spawner. It is never in
+# this zip: a launcher that knows [[integration.third_party]] (astra-game-launcher 0.10.0) downloads this release
+# from its author's GitHub after the integration is installed, checks the digest and size, and unpacks it as is into
+# the folder below; a copy the player already has is used and left alone. At uninstall it stays while either folder
+# of keep_if_others_in holds another mod (that mod may need it). An older launcher ignores the table, and everything
+# but petting works without Codeware.
+[[integration.third_party]]
+id = "codeware"
+name = "Codeware"
+author = "psiberx"
+license = "MIT"
+page = "https://github.com/psiberx/cp2077-codeware/releases/tag/v1.21.6"
+url = "https://github.com/psiberx/cp2077-codeware/releases/download/v1.21.6/Codeware-1.21.6.zip"
+version = "1.21.6"
+sha256 = "dcbd70c75ea9c73c5e6ae9ff098762a3cce6308e6ad20f8e21b3055937029502"
+size = 2878615
+folder = "red4ext/plugins/Codeware"
+keep_if_others_in = ["red4ext/plugins", "r6/scripts"]
+
+[integration.third_party.why]
+en = "Petting needs Codeware."
+ru = "Для поглаживания нужен Codeware."
+uk = "Для погладжування потрібен Codeware."
+de = "Zum Streicheln wird Codeware benötigt."
+es = "Para acariciarla hace falta Codeware."
+fr = "Les caresses nécessitent Codeware."
+pt = "Para fazer carinho nela, é preciso o Codeware."
+ja = "なでるには Codeware が必要です。"
+ko = "쓰다듬으려면 Codeware가 필요합니다."
+zh = "抚摸功能需要 Codeware。"
+kk = "Сипау үшін Codeware керек."
 
 [target]
 steam_appid = 1091500
