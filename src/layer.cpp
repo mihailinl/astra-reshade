@@ -328,10 +328,12 @@ namespace layer
 		}
 
 		/// On the present thread: through ReShade's immediate command list (as ReShade uploads its own textures - out of
-		/// the shader-resource state and back around the copy).
-		void upload_plane(effect_runtime *runtime, Layer &l, const void *data, uint32_t w, uint32_t h, uint32_t texel_bytes = 4)
+		/// the shader-resource state and back around the copy). `through`: that list instead - on D3D11/D3D10 the context
+		/// her pass before the game's tonemapper is recorded into, on the game's own thread (commit).
+		void upload_plane(effect_runtime *runtime, Layer &l, const void *data, uint32_t w, uint32_t h, uint32_t texel_bytes = 4,
+			command_list *through = nullptr)
 		{
-			command_list *imm = runtime->get_command_queue()->get_immediate_command_list();
+			command_list *imm = through != nullptr ? through : runtime->get_command_queue()->get_immediate_command_list();
 			if (imm == nullptr)
 				return;
 			subresource_data d;
@@ -561,7 +563,12 @@ namespace layer
 				planes[n++] = {&g_frameMeta, reinterpret_cast<const uint8_t *>(values), frame_meta::kTexels, 1, 16};
 			device *dev = runtime->get_device();
 			const bool staged = g_hdrPass || dev->get_api() == device_api::d3d12;
-			if (n > 0 && staged)
+			// D3D11/D3D10 cannot copy a buffer into a texture (ReShade's copy_buffer_to_texture is assert(false) there), so
+			// the staging ring never reaches her textures: her planes go through update_texture_region (UpdateSubresource)
+			// of the very context the effects are drawn in - before the tonemapper the game's, on its own thread; at
+			// Present the immediate one. Astroneer (UE 4.27, D3D11): 0 pictures uploaded in a whole session before this.
+			const bool no_buffer_copy = dev->get_api() == device_api::d3d11 || dev->get_api() == device_api::d3d10;
+			if (n > 0 && staged && !no_buffer_copy)
 			{
 				if (!upload_through(dev, cmd, planes, n))
 					return false;
@@ -569,8 +576,9 @@ namespace layer
 			}
 			else if (n > 0)
 			{
+				command_list *through = no_buffer_copy && g_hdrPass ? cmd : nullptr;
 				for (int i = 0; i < n; ++i)
-					upload_plane(runtime, *planes[i].layer, planes[i].data, planes[i].w, planes[i].h, planes[i].texel_bytes);
+					upload_plane(runtime, *planes[i].layer, planes[i].data, planes[i].w, planes[i].h, planes[i].texel_bytes, through);
 				g_upImmediate += unsigned(n);
 			}
 			if (values_changed)
