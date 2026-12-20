@@ -69,7 +69,7 @@ texture FogPrevTex { Width = 1; Height = 1; Format = RGBA16F; };
 sampler sFogPrev { Texture = FogPrevTex; MinFilter = POINT; MagFilter = POINT; };
 // the game's picture (as shown: sRGB) at quarter size with its depth (alpha, metres: whose light it is - light_near),
 // then 1/32 (the light around her where nothing is near her) and its mean (its grade)
-texture AstraLightTex { Width = BUFFER_WIDTH / 4; Height = BUFFER_HEIGHT / 4; Format = RGBA16F; };
+texture AstraLightTex { Width = BUFFER_WIDTH / 4; Height = BUFFER_HEIGHT / 4; Format = RGBA16F; MipLevels = 6; }; // (light_near reads its mips)
 sampler sAstraLight { Texture = AstraLightTex; AddressU = CLAMP; AddressV = CLAMP; };
 texture AstraLightBlurTex { Width = BUFFER_WIDTH / 32; Height = BUFFER_HEIGHT / 32; Format = RGBA16F; };
 sampler sAstraLightBlur { Texture = AstraLightBlurTex; AddressU = CLAMP; AddressV = CLAMP; };
@@ -831,16 +831,21 @@ float3 light_tint(float3 L, float lum, float3 M)
 /// shape (Cyberpunk, 2026-12-06). 5 x 7 taps over 1.2 m across and from 0.4 m above to 1.9 m below the point at her
 /// depth (her feet's ground is below every point of her), each weighed by how near its surface is to her (half per
 /// metre); where none is (she stands against the sky), the coarse light of the whole picture there.
+/// Each tap reads the picture averaged over its own spacing (the mip whose texel is about one tap apart): a tap read at
+/// one pixel's worth, ~90 px from the next, caught a thin dark edge right behind her only where one of its seven rows
+/// fell on it - evenly spaced dark bands across her, one per row (Astroneer: a platform's edges behind her legs).
 float3 light_near(float2 uv, float z)
 {
 	const float per_m = 1.0 / max(z * 2.0 * AstraWarpTan.x, 1e-3); // uv of the picture's height per metre at her depth
 	const float sx = min(0.3 * per_m, 0.05) * BUFFER_HEIGHT * BUFFER_RCP_WIDTH, sy = min(0.383 * per_m, 0.08);
+	const float spacing = max(sx * BUFFER_WIDTH, sy * BUFFER_HEIGHT) / 4.0; // in the light picture's texels
+	const float lod = clamp(log2(max(spacing, 1.0)), 0.0, 5.0);
 	float3 sum = 0.0;
 	float wsum = 0.0;
 	[unroll] for (int y = -1; y <= 5; ++y)
 		[unroll] for (int x = -2; x <= 2; ++x)
 		{
-			const float4 t = tex2Dlod(sAstraLight, float4(uv + float2(x * sx, y * sy), 0, 0));
+			const float4 t = tex2Dlod(sAstraLight, float4(uv + float2(x * sx, y * sy), 0, lod));
 			const float w = exp2(-abs(t.a - z));
 			sum += t.rgb * w;
 			wsum += w;
