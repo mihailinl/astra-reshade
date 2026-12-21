@@ -444,6 +444,22 @@ do
     her.x = p.x - M.TELEPORT - 500
     M.follow(her, p, 1 / 60)
     check(her.put_said ~= nil and her.put_said:find("too far: 35.0 m from him", 1, true) == 1, "a puff from 35 m says the 30 m rule: " .. tostring(her.put_said))
+    -- ...and beside a big player the 30 m are times his size: 50 m from a 2.26 one is no puff, 70 m is
+    local function put_from(size, far)
+        local q = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = M.REF_HALF_HEIGHT * size }
+        local h = fresh_her()
+        M.follow(h, q, 1 / 60)
+        h.x = q.x - far
+        local out0 = h.puffs_out
+        M.follow(h, q, 1 / 60)
+        return h.puffs_out - out0, h.put_said
+    end
+    local n50, s50 = put_from(2.26, 5000)
+    local n70, s70 = put_from(2.26, 7000)
+    local n35 = put_from(0.8, 3500)
+    check(n50 == 0 and n70 == 1 and s70 ~= nil and s70:find("(over 68 m)", 1, true) ~= nil,
+        string.format("beside a 2.26 player: 50 m is no puff (%d), 70 m is one: %s", n50, tostring(s70)))
+    check(n35 == 1, "beside a smaller player it is still 30 m, never less")
     puffs, furthest, last = turn_back(300, 1, 10)
     check(puffs == 0 and last < M.FAR_BEHIND, string.format("a standard walker turns round: she comes after him, no puff (furthest %.1f m, then %.1f m)", furthest / 100, last / 100))
 end

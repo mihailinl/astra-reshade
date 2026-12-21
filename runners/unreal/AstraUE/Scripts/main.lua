@@ -42,7 +42,9 @@ M.KEEP = 160.0                  -- her personal space: she never comes closer to
 M.FOLLOW_START = 350.0          -- how far he may walk off before she comes along
 M.ROAM_RADIUS = 500.0           -- how far from him she strolls on her own while he stands (0: she stays put)
 M.MAX_SPEED = 700.0             -- her top speed (cm/s) - unless he is faster (the top-speed rule in M.follow)
-M.TELEPORT = 3000.0             -- further than this from him: she is put near him, in a puff
+M.TELEPORT = 3000.0             -- further than this from him: she is put near him, in a puff (times his size, never
+                                 -- less: beside a big player 30 m was 13 m of a person's - Astroneer, 2.26 - and the
+                                 -- Unity games' own 20-60 m are a person's metres)
 M.FAR_BEHIND = 600.0            -- cm (times his size, ds): coming along with him and this far from where she is going,
                                  -- she is put near him in a puff - once he has stood FAR_STOPPED (her long walk-up from
                                  -- 10-26 m was ~5 s of her as a streak of light, Astroneer)...
@@ -1260,11 +1262,11 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     -- too far, a floor apart: near him again, in a puff (each rule that puts her says so in the log: put_said)
     local tx, ty = p.x - s.x, p.y - s.y
     local flat = hypot(tx, ty)
-    local apart = math.abs((s.ground or p.z) - s.z)
-    if flat > M.TELEPORT or apart > M.FLOOR_APART then
-        if flat > M.TELEPORT then
+    local apart, too_far = math.abs((s.ground or p.z) - s.z), M.TELEPORT * big
+    if flat > too_far or apart > M.FLOOR_APART then
+        if flat > too_far then
             s.put_said = string.format("too far: %.1f m from him (over %.0f m), his pace %.2f m/s, hers %.2f m/s, %s: put near him",
-                flat * 0.01, M.TELEPORT * 0.01, v * 0.01, (s.v or 0) * 0.01, s.mode or "-")
+                flat * 0.01, too_far * 0.01, v * 0.01, (s.v or 0) * 0.01, s.mode or "-")
         else
             s.put_said = string.format("a floor apart: the ground under her %.1f m off her feet (over %.0f m): put near him",
                 apart * 0.01, M.FLOOR_APART * 0.01)
