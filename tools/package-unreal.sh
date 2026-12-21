@@ -5,8 +5,8 @@
 #                            extra UE4SS_Signatures override (game-signatures/README.md explains why it is a
 #                            SEPARATE, exe-pinned package and not a file in the shared runner's ue4ss-overlay/)
 # from: our build (./build.sh -> build/astra.addon64 and build/dwmapi.dll, the game folder's loader), shaders/,
-# runners/unreal/ (AstraUE, the UE4SS mod list, the manifests); UE4SS (downloaded, digest-checked), ReShade 6.8.0
-# Addon + ReShade.fxh (the submodule's fetch_deps.sh, digest-checked here). Fills each manifest's @sha256:<path>@ with
+# runners/unreal/ (AstraUE, the UE4SS mod list, the manifests); UE4SS (downloaded, digest-checked), ReShade's Addon
+# build (tools/fetch-reshade.sh) and ReShade.fxh (the submodule's fetch_deps.sh), both digest-checked here. Fills each manifest's @sha256:<path>@ with
 # our files' digests. The staged layout is the manifest's: dwmapi.dll (the only game file), ue4ss/ and reshade/ (both
 # into the profile). No ReShade.ini: the add-on sets what her effect needs (src/config_rules.h), and sits beside
 # our ReShade in reshade/, ReShade's base path, where ReShade looks for add-ons by default.
@@ -25,16 +25,16 @@ UE4SS_SHA256=3c72142a383e25e9f9553ac9e4d5677aa572e98cb369cac57200efb2e381e603
 # is a ROLLING tag, so the pinned zip (digest below) is mirrored as an asset of our own v0.2.1 release, same as UE4SS_URL above.
 CGC_URL=${CGC_URL:-https://github.com/mihailinl/astra-reshade/releases/download/v0.2.1/zCustomGameConfigs.zip}
 CGC_SHA256=edb6445506c75a3b0c20c039eca41820e8a3aaa07a4559b519fe66020352b111
-# ReShade 6.8.0 Addon's ReShade64.dll and ReShade.fxh: RESHADE_DLL_SHA256, RESHADE_FXH_SHA256
+# ReShade's Addon build and ReShade.fxh: RESHADE_VERSION, RESHADE_DLL_SHA256, RESHADE_FXH_SHA256
 . "$HERE/tools/pins.sh"
 
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 need() { [ -f "$1" ] || { echo "missing $1 ($2)"; exit 1; }; }
 need "$HERE/build/astra.addon64" "run ./build.sh"
 need "$HERE/build/dwmapi.dll" "run ./build.sh"
-need "$TP/reshade-6.8.0-addon/ReShade64.dll" "run extern/minecraft-in-death-stranding/tools/fetch_deps.sh"
+need "$TP/reshade-$RESHADE_VERSION-addon/ReShade64.dll" "run tools/fetch-reshade.sh"
 need "$TP/shaders/ReShade.fxh" "run extern/minecraft-in-death-stranding/tools/fetch_deps.sh"
-[ "$(sha "$TP/reshade-6.8.0-addon/ReShade64.dll")" = "$RESHADE_DLL_SHA256" ] || { echo "ReShade64.dll is not 6.8.0 Addon's"; exit 1; }
+[ "$(sha "$TP/reshade-$RESHADE_VERSION-addon/ReShade64.dll")" = "$RESHADE_DLL_SHA256" ] || { echo "ReShade64.dll is not $RESHADE_VERSION Addon's"; exit 1; }
 [ "$(sha "$TP/shaders/ReShade.fxh")" = "$RESHADE_FXH_SHA256" ] || { echo "ReShade.fxh is not the pinned one (reshade-shaders slim fd00221)"; exit 1; }
 
 mkdir -p "$CACHE"
@@ -72,7 +72,7 @@ cp "$HERE/build/dwmapi.dll" "$OUT/dwmapi.dll"
 # under the loader's name for it (loader/loader_rules.h::kOurReShadeFile says why it starts with "d3d")
 RS_NAME=$(sed -n 's/.*kOurReShadeFile = L"\(.*\)";.*/\1/p' "$HERE/loader/loader_rules.h")
 [ -n "$RS_NAME" ] || { echo "no kOurReShadeFile in loader/loader_rules.h"; exit 1; }
-cp "$TP/reshade-6.8.0-addon/ReShade64.dll" "$OUT/reshade/$RS_NAME"
+cp "$TP/reshade-$RESHADE_VERSION-addon/ReShade64.dll" "$OUT/reshade/$RS_NAME"
 cp "$HERE/build/astra.addon64" "$OUT/reshade/astra.addon64"
 cp "$HERE/shaders/AstraPassthrough.fx" "$HERE/shaders/AstraGame.fxh" "$TP/shaders/ReShade.fxh" "$OUT/reshade/astra-reshade/Shaders/"
 cp "$HERE/LICENSE" "$OUT/LICENSES/astra-reshade-MIT.txt"
@@ -80,7 +80,7 @@ cp "$OUT/ue4ss/LICENSE" "$OUT/LICENSES/RE-UE4SS-MIT.txt"
 # the WebSocket client and the fault guard compiled into astra.addon64 come from this MIT repository (and its own lineage)
 cp "$HERE/extern/minecraft-in-death-stranding/LICENSE" "$OUT/LICENSES/minecraft-in-death-stranding-MIT.txt"
 cp "$HERE/extern/minecraft-in-death-stranding/mc/LICENSE.universal-modder" "$OUT/LICENSES/universal-modder-MIT.txt"
-[ -f "$CACHE/ReShade-LICENSE.md" ] || curl -fsSL -o "$CACHE/ReShade-LICENSE.md" https://raw.githubusercontent.com/crosire/reshade/v6.8.0/LICENSE.md
+[ -f "$CACHE/ReShade-LICENSE.md" ] || curl -fsSL -o "$CACHE/ReShade-LICENSE.md" https://raw.githubusercontent.com/crosire/reshade/v$RESHADE_VERSION/LICENSE.md
 cp "$CACHE/ReShade-LICENSE.md" "$OUT/LICENSES/ReShade-BSD-3-Clause.md"
 
 # the manifest: our digests in, every file it names staged and matching what it pins; then the zip (reproducible)

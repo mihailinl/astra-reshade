@@ -86,7 +86,8 @@ used as a git submodule.
 
 ```bash
 git clone --recursive <this repo> && cd astra-reshade
-extern/minecraft-in-death-stranding/tools/fetch_deps.sh   # ReShade 6.8.0 headers + DLL, ReShade.fxh, imgui
+extern/minecraft-in-death-stranding/tools/fetch_deps.sh   # ReShade 6.8.0's add-on API headers, ReShade.fxh, imgui
+tools/fetch-reshade.sh                                     # the ReShade our packages carry (tools/pins.sh: 6.9.1 Addon)
 ./build.sh                                                # -> build/astra.addon64 (clang-cl + lld-link + xwin)
 tests/run.sh                                              # no game, no Windows needed
 tools/package-unreal.sh                                   # -> build/astra-gi.zip (the Unreal runner's release asset)
@@ -183,7 +184,7 @@ are listed at the top of the effect.
   and UE4SS's own per-game folders from upstream's `zCustomGameConfigs` - the vtable/member layouts of
   games whose engine was changed, Borderlands 3 among them - each with a full `UE4SS-settings.ini` made from ours by
   `tools/ue4ss-game-configs.py`; all of them, verbatim, a folder's `UE4SS_Signatures` included - UE4SS reads those
-  from that game's working directory only), and `reshade/`: ReShade 6.8.0 Addon (its `ReShade64.dll`, unmodified, as
+  from that game's working directory only), and `reshade/`: ReShade 6.9.1 Addon (its `ReShade64.dll`, unmodified, as
   `d3d_ReShade64.dll`), `astra.addon64` beside it and
   `astra-reshade/Shaders/{AstraPassthrough.fx, AstraGame.fxh, ReShade.fxh}`;
 - beside the game's **real** exe (`<Project>/Binaries/Win64/`, the `*-Win64-Shipping.exe` the launcher detects, never

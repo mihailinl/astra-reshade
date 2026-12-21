@@ -4,7 +4,7 @@
 #   game/      into the game (launcher 0.9.0's ${game_root}, so Astra 0.2.9): RED4ext's loader (bin/x64/winmm.dll) and
 #              red4ext/RED4ext.dll, out of RED4ext's own release zip, our plugin, red4ext/plugins/AstraRED4/, and our
 #              petting device, archive/pc/mod/astra_pet.archive (runners/redengine/cyberpunk/pet/, pinned in tools/pins.sh)
-#   reshade/   into the profile: ReShade 6.8.0 Addon's ReShade64.dll under the loader's name for it
+#   reshade/   into the profile: ReShade's Addon ReShade64.dll (tools/pins.sh) under the loader's name for it
 #              (loader/loader_rules.h::kOurReShadeFile), our add-on beside it, astra-reshade/Shaders/ (her effect, the
 #              foundation's empty game hooks, ReShade.fxh) - what our RED4ext plugin loads on Astra's own start
 #   astra/     Astra Link: the context's and the events' schemas, her skill for the game

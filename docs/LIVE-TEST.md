@@ -381,7 +381,7 @@ prefix is `compatdata/1643320`. Differences to expect:
 | no `UE4SS.log` | proxy not loaded | `dwmapi=n,b` in launch options; `dwmapi.dll` beside the `-Shipping.exe` |
 | UE4SS log stops after scanning / game crashes at start | UE4SS's signature scan does not match this 5.6 build | send the log; a newer RE-UE4SS experimental build, or a custom game config from UE4SS's `zCustomGameConfigs` |
 | `[AstraUE] error (n): ...` | a UE call failed in this game | send the line |
-| no Add-ons tab in ReShade | a ReShade without add-on support | `dxgi.dll` must be ReShade 6.8.0 *Addon* (digest in `astra-gi.toml`) |
+| no Add-ons tab in ReShade | a ReShade without add-on support | `dxgi.dll` must be ReShade 6.9.1 *Addon* (digest in `tools/pins.sh`) |
 | `pipe: cannot serve` | another game holds the pipe | close it |
 | `Provider: silent` but the pipe is connected | the game is in a menu or loading | get into gameplay |
 | she is offset sideways/vertically, or the wrong size | FOV axis or letterboxing | send the `[AstraUE] frame` line and a screenshot |

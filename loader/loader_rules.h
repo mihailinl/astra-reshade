@@ -281,7 +281,7 @@ namespace loader_rules
 			",\"restart_window_ms\":" + std::to_string(kRestartWindowMs) + "}\n";
 	}
 
-	/// The file name our ReShade (ReShade 6.8.0 Addon's ReShade64.dll, unmodified) is placed under in the profile's
+	/// The file name our ReShade (ReShade 6.9.1 Addon's ReShade64.dll, unmodified) is placed under in the profile's
 	/// reshade/ folder, and loaded by full path. ReShade decides from its OWN file name what to hook
 	/// (ReShade/source/dll_main.cpp): a name starting with "d3d" hooks DirectX (System32's d3d9/10/11/12, dxgi) and
 	/// NOT OpenGL, and takes its base path from its own folder - what 0.2.x got as dxgi.dll. Under the name
