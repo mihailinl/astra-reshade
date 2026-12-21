@@ -1735,16 +1735,19 @@ do
 end
 
 do
-    -- integration (I), the nav stub: FindPathToLocationSynchronously is asked no more than once per NAV_EVERY
-    -- (0.5 s) - never per frame - and a missing/invalid path changes nothing (today's straight-line goal).
-    local _, world = run_frames({}, 120, function(w) -- 2 s at 60 fps: at most 4-5 queries, never ~120
+    -- integration (I), the nav stub: with NAV_QUERY off (the default) FindPathToLocationSynchronously is never
+    -- asked, even with a navmesh there - a synchronous query hung Satisfactory's game thread - and she still
+    -- comes along with him by the straight line.
+    local hers = {}
+    local _, world = run_frames({}, 120, function(w) -- 2 s at 60 fps
         w.ground = 0
         w.nav_points = { { X = 100, Y = 0, Z = 0 }, { X = 200, Y = 0, Z = 0 } }
         w.pawn_loc = { X = -400, Y = 0, Z = 88 }
         w.on_frame = function(i) w.pawn_loc.X = w.pawn_loc.X + 3 w.pawn_vel = { X = 180, Y = 0, Z = 0 } end
-    end)
-    check((world.nav_calls or 0) >= 1 and (world.nav_calls or 0) <= 6,
-        string.format("integration: the navmesh query is rate-limited to about every %.1f s, never per frame (%s calls in 2 s)", M.NAV_EVERY, tostring(world.nav_calls)))
+    end, hers)
+    check(not M.NAV_QUERY and (world.nav_calls or 0) == 0,
+        string.format("integration: the navmesh is never asked for a path while NAV_QUERY is off (%s calls in 2 s)", tostring(world.nav_calls)))
+    check(#hers > 1 and hers[#hers][1] > hers[1][1], "integration: without the navmesh she still comes along with him")
     local _, world2 = run_frames({}, 60, function(w)
         w.ground = 0
         w.nav_error = true
