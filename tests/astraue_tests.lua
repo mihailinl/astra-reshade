@@ -385,6 +385,33 @@ do
 end
 
 do
+    -- behind a big player (Astroneer: his walk 7.8 m/s, his size 2.25) she may go above him by as much more as he is
+    -- bigger: 15 m behind she closed at 0.6 m/s with a standard + 100; behind a standard player nothing changes
+    local function chase(pace, gap, secs, size)
+        local half = M.REF_HALF_HEIGHT * size
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = pace, vy = 0, falling = false, half_height = half }
+        M.follow(her, p, 1 / 60)
+        for _ = 1, 600 do -- walking beside him a while first, at his pace
+            p.x = p.x + pace / 60
+            M.follow(her, p, 1 / 60)
+        end
+        her.x = her.x - gap -- then left this much further behind
+        local from, top, out0 = p.x - her.x, 0, her.puffs_out
+        for _ = 1, secs * 60 do
+            p.x = p.x + pace / 60
+            M.follow(her, p, 1 / 60)
+            top = math.max(top, math.sqrt(her.vx ^ 2 + her.vy ^ 2))
+        end
+        return from - (p.x - her.x), top, her.puffs_out - out0
+    end
+    local closed, top, puffs = chase(782, 1000, 3, 2.25)
+    check(closed > 400 and puffs == 0, string.format("10 m further behind a big player's 7.8 m/s walk: %.1f m closed in 3 s, no puff (a standard + 100 closes under 3)", closed / 100))
+    check(top <= M.MAX_SPEED * 1.25 * 2.25 + 1, string.format("... never faster than 1.25 x MAX_SPEED times his size (%.0f cm/s)", top))
+    closed, top = chase(400, 1000, 3, 1)
+    check(top <= M.MAX_SPEED + 1, string.format("10 m behind a standard 4 m/s runner she keeps to MAX_SPEED (%.0f cm/s)", top))
+end
+
+do
     -- a slow walker (60 cm/s, below WALKING: Poppy Playtime's measured slow walk was 51-70 cm/s): he counts as standing
     -- about, so she comes along in calm walk-ups once he is past her leash - never a run, never into him
     local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 60, vy = 0, falling = false }

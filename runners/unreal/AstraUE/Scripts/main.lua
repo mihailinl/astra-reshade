@@ -47,9 +47,11 @@ M.FAR_BEHIND = 600.0            -- cm (times his size, ds): coming along with hi
                                  -- she is put near him in a puff - once he has stood FAR_STOPPED (her long walk-up from
                                  -- 10-26 m was ~5 s of her as a streak of light, Astroneer)...
 M.FAR_STOPPED = 0.5             -- s
-M.FAR_SECONDS, M.FAR_CLOSING = 5.0, 100.0 -- ...or while he walks, once she has been that far for 5 s and is not closing
-                                 -- in by 100 cm/s (eased over a second: her own speeding up at the start does not count;
-                                 -- his pace + 100 behind a big player's 850 cm/s walk took a minute from 25 m)
+M.FAR_SECONDS, M.FAR_CLOSING = 5.0, 30.0 -- ...or while he walks, once she has been FAR_WALKING times that far for 5 s
+M.FAR_WALKING = 2.0              -- and is all but not closing in (30 cm/s, eased over a second: her own speeding up at
+                                 -- the start does not count). Only a pace she cannot match, or something in her way: at
+                                 -- 6 m and 100 cm/s she was put near him while she visibly ran after him, and a put is
+                                 -- her engine's flight as a streak of light (Astroneer)
 M.FLOOR_APART = 300.0           -- ...or a floor apart
 M.APPEAR_AHEAD, M.APPEAR_SIDE = 290.0, 164.0 -- where she is put: in front of him at a side (the side she was on),
                                  -- 29.5 degrees off where he looks, 3.3 m (put behind him, a first-person player never
@@ -1166,7 +1168,11 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     local ds = (p.half_height and p.half_height > 0) and (p.half_height / M.REF_HALF_HEIGHT) or 1.0
     s.scale = M.size_for(p.half_height, p.tall) -- and her own size, when he is far from a human's (M.size_for)
     local keep, follow_start, roam_radius = M.KEEP * ds, M.FOLLOW_START * ds, M.ROAM_RADIUS * ds
-    local far_behind = M.FAR_BEHIND * ds
+    local far_behind, far_walking = M.FAR_BEHIND * ds, M.FAR_BEHIND * M.FAR_WALKING * ds
+    -- what she may go above him scales with his size as her distances do (never below a standard character's): she is
+    -- as big as he is, and behind a big player's 7.8 m/s walk (Astroneer, ds about 2.25) a standard + 100 cm/s closed
+    -- 15 m at 0.6 m/s - a minute's trail, not a run up
+    local big = math.max(1, ds)
     if not s.placed then
         -- the first time: put near him at once, on his right, in her puff in
         s.side = 1
@@ -1277,7 +1283,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             gx, gy = beside_spot(s)
             -- far from her place beside him for FAR_SECONDS and not closing in by FAR_CLOSING: near him in a puff
             local gap = hypot(gx - s.x, gy - s.y)
-            if gap > far_behind then
+            if gap > far_walking then
                 if (s.behind_for or 0) == 0 then s.behind_gap, s.closing = gap, 0 end
                 s.behind_for = s.behind_for + dt
                 s.closing = s.closing + ((s.behind_gap - gap) / dt - s.closing) * math.min(1, dt)
@@ -1294,7 +1300,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             end
             local rv = hypot(s.rvx, s.rvy)
             local along, across = (gx - s.x) * dx + (gy - s.y) * dy, (gx - s.x) * rx + (gy - s.y) * ry
-            local most = math.min(M.CATCH_UP_TOP, M.CATCH_UP_BASE + M.CATCH_UP_PER_PACE * rv + M.CATCH_UP_PER_M * math.max(0, along - 300))
+            local most = math.min(M.CATCH_UP_TOP * big, M.CATCH_UP_BASE + M.CATCH_UP_PER_PACE * rv + M.CATCH_UP_PER_M * math.max(0, along - 300))
             local fwd = math.max(0, rv + clamp(along * M.CATCH_UP, -0.4 * rv, most))
             local lim = math.max(80, 0.5 * rv)
             local sideways = clamp(across * 0.8, -lim, lim)
@@ -1302,7 +1308,8 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             -- the top-speed rule: never faster than MAX_SPEED - unless he is: then a little faster than him (at most
             -- 1.25 x MAX_SPEED), so he does not leave her behind for good (a vehicle: she is put near him in her puff
             -- once he is TELEPORT away)
-            local top, w = math.max(M.MAX_SPEED, math.min(rv + 100, M.MAX_SPEED * 1.25)), hypot(wx, wy)
+            -- (beside a bigger player: + 100 and 1.25 x MAX_SPEED times his size)
+            local top, w = math.max(M.MAX_SPEED, math.min(rv + 100 * big, M.MAX_SPEED * 1.25 * big)), hypot(wx, wy)
             if w > top then wx, wy = wx * top / w, wy * top / w end
         end
     elseif s.mode == "roam" then
