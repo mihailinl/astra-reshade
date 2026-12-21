@@ -43,6 +43,13 @@ M.FOLLOW_START = 350.0          -- how far he may walk off before she comes alon
 M.ROAM_RADIUS = 500.0           -- how far from him she strolls on her own while he stands (0: she stays put)
 M.MAX_SPEED = 700.0             -- her top speed (cm/s) - unless he is faster (the top-speed rule in M.follow)
 M.TELEPORT = 3000.0             -- further than this from him: she is put near him, in a puff
+M.FAR_BEHIND = 600.0            -- cm (times his size, ds): coming along with him and this far from where she is going,
+                                 -- she is put near him in a puff - once he has stood FAR_STOPPED (her long walk-up from
+                                 -- 10-26 m was ~5 s of her as a streak of light, Astroneer)...
+M.FAR_STOPPED = 0.5             -- s
+M.FAR_SECONDS, M.FAR_CLOSING = 5.0, 100.0 -- ...or while he walks, once she has been that far for 5 s and is not closing
+                                 -- in by 100 cm/s (eased over a second: her own speeding up at the start does not count;
+                                 -- his pace + 100 behind a big player's 850 cm/s walk took a minute from 25 m)
 M.FLOOR_APART = 300.0           -- ...or a floor apart
 M.APPEAR_AHEAD, M.APPEAR_SIDE = 290.0, 164.0 -- where she is put: in front of him at a side (the side she was on),
                                  -- 29.5 degrees off where he looks, 3.3 m (put behind him, a first-person player never
@@ -1109,6 +1116,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     local ds = (p.half_height and p.half_height > 0) and (p.half_height / M.REF_HALF_HEIGHT) or 1.0
     s.scale = M.size_for(p.half_height, p.tall) -- and her own size, when he is far from a human's (M.size_for)
     local keep, follow_start, roam_radius = M.KEEP * ds, M.FOLLOW_START * ds, M.ROAM_RADIUS * ds
+    local far_behind = M.FAR_BEHIND * ds
     if not s.placed then
         -- the first time: put near him at once, on his right, in her puff in
         s.side = 1
@@ -1161,6 +1169,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     local v = hypot(s.pvx, s.pvy)
     local walking = p.from_camera and M.CAMERA_WALKING or M.WALKING
     s.walking = v > walking and s.walking + dt or 0
+    s.stood = v <= walking and (s.stood or 0) + dt or 0
 
     -- too far, a floor apart: near him again, in a puff
     local tx, ty = p.x - s.x, p.y - s.y
@@ -1191,11 +1200,17 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             -- he stopped: she walks up to about where she would walk beside him and stops there, wherever around him
             -- that is - no place that turns with his look
             local at = s.trip_dist + 50 * ds
+            s.behind_for = 0
             if flat <= at then
                 begin_idle(s, false)
             else
                 gx, gy = p.x - ux * at, p.y - uy * at
                 local left = flat - at
+                if left > far_behind and s.stood >= M.FAR_STOPPED then
+                    -- far behind when he stopped: near him in a puff, not a long walk up
+                    begin_teleport(s, false)
+                    return s
+                end
                 local sp = math.min(M.WALK_UP_TOP, M.WALK_UP + math.max(0, left - 100) * M.WALK_UP_PER_M, M.MAX_SPEED)
                 sp = math.min(sp, arrive_speed(s, left) + 30)
                 wx, wy = ux * sp, uy * sp
@@ -1208,6 +1223,21 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             local rx, ry = -dy, dx -- his right (UE)
             if (-tx * rx - ty * ry) * s.side < -50 * ds then s.side = -s.side end
             gx, gy = beside_spot(s)
+            -- far from her place beside him for FAR_SECONDS and not closing in by FAR_CLOSING: near him in a puff
+            local gap = hypot(gx - s.x, gy - s.y)
+            if gap > far_behind then
+                if (s.behind_for or 0) == 0 then s.behind_gap, s.closing = gap, 0 end
+                s.behind_for = s.behind_for + dt
+                s.closing = s.closing + ((s.behind_gap - gap) / dt - s.closing) * math.min(1, dt)
+                s.behind_gap = gap
+                if s.behind_for >= M.FAR_SECONDS and s.closing < M.FAR_CLOSING then
+                    s.behind_for = 0
+                    begin_teleport(s, false)
+                    return s
+                end
+            else
+                s.behind_for = 0
+            end
             local rv = hypot(s.rvx, s.rvy)
             local along, across = (gx - s.x) * dx + (gy - s.y) * dy, (gx - s.x) * rx + (gy - s.y) * ry
             local most = math.min(M.CATCH_UP_TOP, M.CATCH_UP_BASE + M.CATCH_UP_PER_PACE * rv + M.CATCH_UP_PER_M * math.max(0, along - 300))

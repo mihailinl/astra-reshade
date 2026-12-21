@@ -313,6 +313,73 @@ do
 end
 
 do
+    -- far behind when he stops: she is put near him in a puff once he has stood FAR_STOPPED, not after a long walk up
+    -- (her as a streak of light for ~5 s, Astroneer); a little behind, she walks up as before
+    local function stop_with_her_behind(gap)
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+        M.follow(her, p, 1 / 60)
+        for _ = 1, math.ceil(M.PUFF_DONE * 60) + 1 do M.follow(her, p, 1 / 60) end
+        her.x, her.y, her.mode = p.x - gap, 0, "follow"
+        local out0 = her.puffs_out
+        local t = 0
+        while t < 1.5 do
+            M.follow(her, p, 1 / 60)
+            t = t + 1 / 60
+            if her.puffs_out > out0 then break end
+        end
+        for _ = 1, 30 do M.follow(her, p, 1 / 60) end
+        return her.puffs_out - out0, t, dist(her, p)
+    end
+    local puffs, t, d = stop_with_her_behind(1500)
+    check(puffs == 1 and t < 0.1 and d < 500,
+        string.format("15 m behind while he stands: put near him in a puff at once (%.2f s, %.0f cm away)", t, d))
+    puffs = stop_with_her_behind(600)
+    check(puffs == 0, "6 m behind when he stops: she walks up, no puff")
+    -- he walks with her beside him, she is left 15 m behind, and he stops: the puff waits for his stop to hold
+    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 300, vy = 0, falling = false }
+    M.follow(her, p, 1 / 60)
+    for _ = 1, 120 do
+        p.x = p.x + 5
+        M.follow(her, p, 1 / 60)
+    end
+    her.x, her.mode = p.x - 1500, "follow"
+    p.vx = 0
+    local out0, at = her.puffs_out, nil
+    for i = 1, 180 do
+        M.follow(her, p, 1 / 60)
+        if at == nil and her.puffs_out > out0 then at = i / 60 end
+    end
+    check(at ~= nil and at >= M.FAR_STOPPED and at < M.FAR_STOPPED + 1.5,
+        string.format("15 m behind when he stops walking: one puff once his stop holds (%s s)", at and string.format("%.2f", at) or "-"))
+end
+
+do
+    -- he walks faster than she can come (a big player's walk): far behind her place for FAR_SECONDS without closing
+    -- in, she is put near him; behind a walker she catches, no puff
+    local function walk_with_her_behind(pace, gap, secs)
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = pace, vy = 0, falling = false }
+        M.follow(her, p, 1 / 60)
+        for _ = 1, 60 do
+            p.x = p.x + pace / 60
+            M.follow(her, p, 1 / 60)
+        end
+        her.x, her.y, her.mode = p.x - gap, her.y, "follow"
+        local out0, at = her.puffs_out, nil
+        for i = 1, secs * 60 do
+            p.x = p.x + pace / 60
+            M.follow(her, p, 1 / 60)
+            if at == nil and her.puffs_out > out0 then at = i / 60 end
+        end
+        return her.puffs_out - out0, at
+    end
+    local puffs, at = walk_with_her_behind(M.MAX_SPEED * 1.25 + 50, 1500, 8)
+    check(puffs == 1 and at ~= nil and at >= M.FAR_SECONDS - 0.1 and at < M.FAR_SECONDS + 1,
+        string.format("a walk she cannot catch, 15 m behind: one puff near him after %s s", at and string.format("%.1f", at) or "-"))
+    puffs = walk_with_her_behind(300, 900, 10)
+    check(puffs == 0, "a walker she catches up with, 9 m behind: no puff")
+end
+
+do
     -- a slow walker (60 cm/s, below WALKING: Poppy Playtime's measured slow walk was 51-70 cm/s): he counts as standing
     -- about, so she comes along in calm walk-ups once he is past her leash - never a run, never into him
     local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 60, vy = 0, falling = false }
