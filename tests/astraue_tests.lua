@@ -2315,14 +2315,14 @@ do
     -- the world's up gives back the world's axes, and no frame is taken for it
     local F = M.make_frame(0, 0, 0, 0, 0, 1, 1, 0, 0)
     check(near(F.ex[1], 1) and near(F.ey[2], 1) and near(F.ez[3], 1), "a frame on the world's up has the world's axes (X, Y, Z: UE's handedness)")
-    check(M.next_frame(nil, 5, 6, 7, 0.01, 0, 1, 1, 0, 0) == nil, "an up within UP_ENGAGE of +Z keeps the world's axes (every ordinary game)")
-    check(M.next_frame(nil, 5, 6, 7, nil, nil, nil, 1, 0, 0) == nil, "an up that cannot be read keeps the world's axes")
+    check(M.next_frame(nil, 5, 6, 7, 0.01, 0, 1) == nil, "an up within UP_ENGAGE of +Z keeps the world's axes (every ordinary game)")
+    check(M.next_frame(nil, 5, 6, 7, nil, nil, nil) == nil, "an up that cannot be read keeps the world's axes")
     local a, b, c = M.to_local(nil, 1, 2, 3)
     check(a == 1 and b == 2 and c == 3, "the world's axes change nothing")
 
-    -- a tilted up: an orthonormal frame, ez along it, ex along his forward laid flat, points there and back
+    -- a tilted up: an orthonormal frame, ez along it, ex the world's X laid flat, points there and back
     local ux, uy, uz = unit(math.sin(math.rad(40)), 0, math.cos(math.rad(40)))
-    F = M.next_frame(nil, 100, 200, 300, ux, uy, uz, 0.2, 1, 0)
+    F = M.next_frame(nil, 100, 200, 300, ux, uy, uz)
     check(F ~= nil, "an up 40 degrees off +Z takes her own frame")
     check(near(dot(F.ez, { ux, uy, uz }), 1) and near(dot(F.ex, F.ey), 0) and near(dot(F.ex, F.ez), 0) and near(dot(F.ey, F.ez), 0)
         and near(dot(F.ex, F.ex), 1) and near(dot(F.ey, F.ey), 1), "her frame is orthonormal, ez his up")
@@ -2335,8 +2335,18 @@ do
     local wx, wy, wz = M.to_world(F, M.to_local(F, 1234, -567, 89))
     check(near(wx, 1234, 1e-6) and near(wy, -567, 1e-6) and near(wz, 89, 1e-6), "a point goes to her frame and back unchanged")
     check(M.next_frame(F, 0, 0, 0, unit(math.sin(math.rad(42)), 0, math.cos(math.rad(42)))) == F, "an up turned less than UP_REANCHOR keeps her frame")
-    local G = M.next_frame(F, 0, 0, 0, unit(math.sin(math.rad(45)), 0, math.cos(math.rad(45))))
+    -- (his forward, well off her frame's ex, is passed as a caller might: a new frame must not take it)
+    local G = M.next_frame(F, 0, 0, 0, math.sin(math.rad(45)), 0, math.cos(math.rad(45)), -0.8, 0.6, 0)
     check(G ~= F and G ~= nil, "an up turned past UP_REANCHOR sets her frame again at his feet")
+    -- a new frame turns about his up as little as it can: its ex is the old one's laid flat, so a heading keeps its
+    -- angle across it (an ex from his forward swung the frame round, and her engine saw her turn by as much)
+    check(dot(F.ex, G.ex) > math.cos(math.rad(M.UP_REANCHOR + 3)), string.format("a new frame keeps the old one's ex but for the tilt (%.1f deg)",
+        math.deg(math.acos(math.min(1, dot(F.ex, G.ex))))))
+    do
+        local t = { x = 0, y = 0, z = 0, yaw = 150, heading = math.rad(150) }
+        M.reframe(t, F, G)
+        check(math.abs((t.yaw - 150 + 540) % 360 - 180) < M.UP_REANCHOR + 3, string.format("her yaw's number barely moves across a new frame (150 -> %.1f)", t.yaw))
+    end
 
     -- re-expressed in another frame, she stays where she was in the world, facing and moving the same way
     local s = { x = 120, y = -40, z = 3, yaw = 30, heading = math.rad(30), vx = 50, vy = 10, ground = 2, goal_x = 300, goal_y = 0,
@@ -2349,9 +2359,10 @@ do
     check(near(after[1], before[1], 1e-6) and near(after[2], before[2], 1e-6) and near(after[3], before[3], 1e-6),
         "a new frame never moves her in the world")
     local fwd2 = { M.dir_to_world(G, math.cos(math.rad(s.yaw)), math.sin(math.rad(s.yaw)), 0) }
-    check(dot(fwd, fwd2) > 0.998, "a new frame keeps the way she faces (within its 5 degree turn)")
+    local tilt = math.cos(math.rad(5)) - 1e-6 -- G is 5 degrees from F: a heading across it tilts by that much at most
+    check(dot(fwd, fwd2) > tilt, "a new frame keeps the way she faces (within its 5 degree turn)")
     local vel2 = { M.dir_to_world(G, s.vx, s.vy, 0) }
-    check(dot({ unit(vel[1], vel[2], vel[3]) }, { unit(vel2[1], vel2[2], vel2[3]) }) > 0.998, "... and the way she moves")
+    check(dot({ unit(vel[1], vel[2], vel[3]) }, { unit(vel2[1], vel2[2], vel2[3]) }) > tilt, "... and the way she moves")
     local gw = { M.to_world(G, s.trace.x, s.trace.y, s.trace.z) }
     local gb = { M.to_world(F, 120, -40, 2) }
     check(near(gw[1], gb[1], 1e-6) and near(gw[3], gb[3], 1e-6), "her last ground hit is re-expressed with her")

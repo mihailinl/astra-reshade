@@ -489,10 +489,14 @@ function M.dir_to_world(F, x, y, z)
     return x * F.ex[1] + y * F.ey[1] + z * F.ez[1], x * F.ex[2] + y * F.ey[2] + z * F.ez[2], x * F.ex[3] + y * F.ey[3] + z * F.ez[3]
 end
 
---- The frame she uses now, given the one she used (F, nil: the world's), his feet (ox, oy, oz), his up and forward:
+--- The frame she uses now, given the one she used (F, nil: the world's), his feet (ox, oy, oz) and his up:
 --- F itself while his up stays within UP_ENGAGE of the world's +Z (never left) or within UP_REANCHOR of F's ez,
---- else a new frame at his feet. An up that cannot be read (nil, no length) keeps F.
-function M.next_frame(F, ox, oy, oz, ux, uy, uz, fx, fy, fz)
+--- else a new frame at his feet whose ex is F's laid flat on it (the world's X when leaving the world's axes): the
+--- least turn about his up, so a new frame tilts by about UP_REANCHOR and never swings round. Everything her engine is
+--- told is in her frame, and an ex taken from his forward swung the frame up to 180 degrees about his up at each
+--- re-anchor: her engine read her facing as turned by that much and turned her back over a second, while she ran
+--- after him (Astroneer). An up that cannot be read (nil, no length) keeps F.
+function M.next_frame(F, ox, oy, oz, ux, uy, uz)
     if ux == nil then return F end
     local n = math.sqrt(dot3(ux, uy, uz, ux, uy, uz))
     if not (n > 1e-6) then return F end
@@ -502,6 +506,8 @@ function M.next_frame(F, ox, oy, oz, ux, uy, uz, fx, fy, fz)
     elseif M.angle_deg(ux, uy, uz, F.ez[1], F.ez[2], F.ez[3]) <= M.UP_REANCHOR then
         return F
     end
+    local fx, fy, fz = 1, 0, 0
+    if F ~= nil then fx, fy, fz = F.ex[1], F.ex[2], F.ex[3] end
     return M.make_frame(ox, oy, oz, ux, uy, uz, fx, fy, fz) or F
 end
 
@@ -1914,7 +1920,7 @@ local function tick()
             local hfx, hfy, hfz = M.rotator_axes(prot.Pitch or 0, prot.Yaw or 0, prot.Roll or 0)
             local half = cache.half_height or 0
             local F = M.next_frame(M.frame, at.X - (hu and hu.X or 0) * half, at.Y - (hu and hu.Y or 0) * half,
-                at.Z - (hu and hu.Z or 1) * half, hu and hu.X, hu and hu.Y, hu and hu.Z, hfx, hfy, hfz)
+                at.Z - (hu and hu.Z or 1) * half, hu and hu.X, hu and hu.Y, hu and hu.Z)
             if F ~= M.frame then
                 M.reframe(her, M.frame, F)
                 rebase_pending = true
