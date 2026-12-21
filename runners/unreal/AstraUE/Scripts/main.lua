@@ -1058,26 +1058,31 @@ end
 
 --- The speed (cm/s) she slows into a stop `left` cm on at: ARRIVE's, begun her gait's own lag (SPEED_TAU) earlier -
 --- from the plain law she still walked ~70 cm/s where a stroll ended and ran 30-50 cm past it (2026-12-06).
-local function arrive_speed(s, left)
-    return math.sqrt(2 * M.ARRIVE * math.max(0, left - s.v * M.SPEED_TAU))
+local function arrive_speed(s, left, big)
+    return math.sqrt(2 * M.ARRIVE * (big or 1) * math.max(0, left - s.v * M.SPEED_TAU))
 end
 
 --- Her GAIT toward the velocity she wants (wx, wy, cm/s): her heading (s.heading) turns at most LATERAL / speed
 --- (TURN_MAX from a stand), she slows into a sharp turn, and her speed (s.v) changes at most ACCEL + ACCEL_PER * the
 --- speed she is after (ACCEL_TOP at most) up and BRAKE down, the change (s.acc) coming in at JERK_UP / JERK_DOWN, never
---- past the speed she wants.
-function M.gait(s, wx, wy, dt)
+--- past the speed she wants. `big` (1 when nil): her size as M.follow's distances take it - a person that much bigger
+--- covers that many more cm in the same time, so every cm/s^2 and cm/s^3 here is times it, her turn rate the same.
+--- Unscaled, beside a big player (Astroneer, 2.26) she braked 2 s and ran on 9 m the old way when he turned round,
+--- then took 3.5 s back up to his 8.4 m/s walk: 30 m behind in 4 s, put near him five times in eight minutes.
+function M.gait(s, wx, wy, dt, big)
+    big = big or 1
     local want, sp_want = hypot(wx, wy), 0
     if s.v < 5 and want <= M.SET_OFF then s.heading = math.rad(s.yaw) end -- standing: she sets off the way she faces
     if want > 0.1 then
         local err = (math.atan(wy, wx) - s.heading + math.pi) % TAU - math.pi
-        local rate = math.min(M.TURN_MAX, M.LATERAL / math.max(s.v, 0.1)) * dt
+        local rate = math.min(M.TURN_MAX, M.LATERAL * big / math.max(s.v, 0.1)) * dt
         local turn = clamp(err, -rate, rate)
         s.heading = (s.heading + turn + math.pi) % TAU - math.pi
         sp_want = want * clamp(math.cos(err - turn), 0, 1)
     end
-    local a_want = clamp((sp_want - s.v) / M.SPEED_TAU, -M.BRAKE, math.min(M.ACCEL_TOP, M.ACCEL + M.ACCEL_PER * sp_want))
-    s.acc = s.acc + clamp(a_want - s.acc, -M.JERK_DOWN * dt, M.JERK_UP * dt)
+    local a_want = clamp((sp_want - s.v) / M.SPEED_TAU, -M.BRAKE * big,
+        math.min(M.ACCEL_TOP * big, M.ACCEL * big + M.ACCEL_PER * sp_want))
+    s.acc = s.acc + clamp(a_want - s.acc, -M.JERK_DOWN * big * dt, M.JERK_UP * big * dt)
     local sp = s.v + s.acc * dt
     -- never past the speed she wants on her way to it (the ramp's own lag)
     if (s.acc > 0 and s.v <= sp_want and sp > sp_want) or (s.acc < 0 and s.v >= sp_want and sp < sp_want) then sp, s.acc = sp_want, 0 end
@@ -1252,10 +1257,18 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     s.walking = v > walking and s.walking + dt or 0
     s.stood = v <= walking and (s.stood or 0) + dt or 0
 
-    -- too far, a floor apart: near him again, in a puff
+    -- too far, a floor apart: near him again, in a puff (each rule that puts her says so in the log: put_said)
     local tx, ty = p.x - s.x, p.y - s.y
     local flat = hypot(tx, ty)
-    if flat > M.TELEPORT or math.abs((s.ground or p.z) - s.z) > M.FLOOR_APART then
+    local apart = math.abs((s.ground or p.z) - s.z)
+    if flat > M.TELEPORT or apart > M.FLOOR_APART then
+        if flat > M.TELEPORT then
+            s.put_said = string.format("too far: %.1f m from him (over %.0f m), his pace %.2f m/s, hers %.2f m/s, %s: put near him",
+                flat * 0.01, M.TELEPORT * 0.01, v * 0.01, (s.v or 0) * 0.01, s.mode or "-")
+        else
+            s.put_said = string.format("a floor apart: the ground under her %.1f m off her feet (over %.0f m): put near him",
+                apart * 0.01, M.FLOOR_APART * 0.01)
+        end
         begin_teleport(s, false)
         return s
     end
@@ -1289,13 +1302,13 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
                 local left = flat - at
                 if left > far_behind and s.stood >= M.FAR_STOPPED then
                     -- far behind when he stopped: near him in a puff, not a long walk up
-                    s.far_said = string.format("far behind (a: he stood %.1f s): %.1f m from her place, his pace %.2f m/s, hers %.2f m/s: put near him",
+                    s.put_said = string.format("far behind (a: he stood %.1f s): %.1f m from her place, his pace %.2f m/s, hers %.2f m/s: put near him",
                         s.stood, left * 0.01, v * 0.01, (s.v or 0) * 0.01)
                     begin_teleport(s, false)
                     return s
                 end
                 local sp = math.min(M.WALK_UP_TOP, M.WALK_UP + math.max(0, left - 100) * M.WALK_UP_PER_M, M.MAX_SPEED)
-                sp = math.min(sp, arrive_speed(s, left) + 30)
+                sp = math.min(sp, arrive_speed(s, left, big) + 30)
                 wx, wy = ux * sp, uy * sp
             end
         else
@@ -1314,7 +1327,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
                 s.closing = s.closing + ((s.behind_gap - gap) / dt - s.closing) * math.min(1, dt)
                 s.behind_gap = gap
                 if s.behind_for >= M.FAR_SECONDS and s.closing < M.FAR_CLOSING then
-                    s.far_said = string.format("far behind (b: %.1f s while he walks): %.1f m from her place, his pace %.2f m/s, closing %.2f m/s: put near him",
+                    s.put_said = string.format("far behind (b: %.1f s while he walks): %.1f m from her place, his pace %.2f m/s, closing %.2f m/s: put near him",
                         s.behind_for, gap * 0.01, hypot(s.rvx, s.rvy) * 0.01, s.closing * 0.01)
                     s.behind_for = 0
                     begin_teleport(s, false)
@@ -1346,7 +1359,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             begin_idle(s, true)
             gx, gy = s.x, s.y
         else
-            local sp = math.min(s.roam_speed, arrive_speed(s, d) + 20)
+            local sp = math.min(s.roam_speed, arrive_speed(s, d, big) + 20)
             wx, wy = dx / d * sp, dy / d * sp
         end
     else
@@ -1381,6 +1394,8 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             end
         end
         if s.mode == "follow" and s.stuck_time > M.STUCK_SECONDS then
+            s.put_said = string.format("stuck: %.1f s no nearer her place, %.1f m from it, a wall in her way: put near him",
+                s.stuck_time, to_goal * 0.01)
             begin_teleport(s, true)
             return s
         end
@@ -1414,7 +1429,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     end
 
     -- her gait carries her toward the velocity she wants
-    M.gait(s, wx, wy, dt)
+    M.gait(s, wx, wy, dt, big)
     local mx, my = math.cos(s.heading) * s.v * dt, math.sin(s.heading) * s.v * dt
     local md = hypot(mx, my)
     if md > reach then mx, my = mx * reach / md, my * reach / md end
@@ -2088,9 +2103,9 @@ local function tick()
     -- place beside him is her own)
     local nav = nav_update(tracer_actor, her.x, her.y, her.z, p.x, p.y, p.z, now)
     M.follow(her, p, dt, her_now, trace_down(tracer_actor), capsule_sweep(tracer_actor, p.half_height), nav)
-    if her.far_said then
-        log("%s", her.far_said)
-        her.far_said = nil
+    if her.put_said then
+        log("%s", her.put_said)
+        her.put_said = nil
     end
     -- her teleport in a puff of smoke: her animation set throws it on these cues (astra-companion's teleport_* rows)
     local cues = M.puff_lines(her, puffs_seen)

@@ -327,7 +327,7 @@ do
             t = t + 1 / 60
             if her.puffs_out > out0 then break end
         end
-        local said = her.far_said
+        local said = her.put_said
         for _ = 1, 30 do M.follow(her, p, 1 / 60) end
         return her.puffs_out - out0, t, dist(her, p), said
     end
@@ -371,7 +371,7 @@ do
         for i = 1, secs * 60 do
             p.x = p.x + pace / 60
             M.follow(her, p, 1 / 60)
-            if at == nil and her.puffs_out > out0 then at, said = i / 60, her.far_said end
+            if at == nil and her.puffs_out > out0 then at, said = i / 60, her.put_said end
         end
         return her.puffs_out - out0, at, said
     end
@@ -409,6 +409,43 @@ do
     check(top <= M.MAX_SPEED * 1.25 * 2.25 + 1, string.format("... never faster than 1.25 x MAX_SPEED times his size (%.0f cm/s)", top))
     closed, top = chase(400, 1000, 3, 1)
     check(top <= M.MAX_SPEED + 1, string.format("10 m behind a standard 4 m/s runner she keeps to MAX_SPEED (%.0f cm/s)", top))
+end
+
+do
+    -- he turns round and walks back: she turns with him and comes after him, never put near him for it. Beside a big
+    -- player (Astroneer: his walk 8.4 m/s, his size 2.26) her gait at a standard person's 300 cm/s^2 up and 450 down
+    -- ran on 9 m the old way and took 3.5 s back up to his pace: 30 m behind in 4 s, put near him (UE4SS.log, five
+    -- times in eight minutes); her gait scales with her size
+    local function turn_back(pace, size, secs)
+        local half = M.REF_HALF_HEIGHT * size
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = pace, vy = 0, falling = false, half_height = half }
+        M.follow(her, p, 1 / 60)
+        for _ = 1, 600 do
+            p.x = p.x + pace / 60
+            M.follow(her, p, 1 / 60)
+        end
+        p.vx, p.yaw = -pace, 180
+        local out0, furthest, last = her.puffs_out, 0, 0
+        for _ = 1, secs * 60 do
+            p.x = p.x - pace / 60
+            M.follow(her, p, 1 / 60)
+            last = dist(her, p)
+            furthest = math.max(furthest, last)
+        end
+        return her.puffs_out - out0, furthest, last
+    end
+    local puffs, furthest, last = turn_back(840, 2.26, 20)
+    check(puffs == 0 and furthest < M.TELEPORT * 0.8,
+        string.format("a big player turns round at 8.4 m/s: she comes after him, no puff (furthest %.1f m)", furthest / 100))
+    check(last < M.FAR_BEHIND * 2.26, string.format("... and is back beside him within 20 s (%.1f m)", last / 100))
+    -- every puff says which rule put her: far from him, it is the 30 m one
+    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+    M.follow(her, p, 1 / 60)
+    her.x = p.x - M.TELEPORT - 500
+    M.follow(her, p, 1 / 60)
+    check(her.put_said ~= nil and her.put_said:find("too far: 35.0 m from him", 1, true) == 1, "a puff from 35 m says the 30 m rule: " .. tostring(her.put_said))
+    puffs, furthest, last = turn_back(300, 1, 10)
+    check(puffs == 0 and last < M.FAR_BEHIND, string.format("a standard walker turns round: she comes after him, no puff (furthest %.1f m, then %.1f m)", furthest / 100, last / 100))
 end
 
 do
@@ -1743,14 +1780,15 @@ do
     local sweep = box_sweep({ { -20, -1000, 20, 1000 } }, M.SWEEP_RADIUS)
     local her, p, now, entered_wall = fresh_her(), { x = -500, y = 0, z = 0, yaw = 0, vx = 300, vy = 0, falling = false }, 0, false
     M.follow(her, p, 1 / 60, now, nil, sweep)
-    local rescued_frame
+    local rescued_frame, said
     for i = 1, 600 do
         p.x = p.x + 5
         now = now + 1 / 60
         M.follow(her, p, 1 / 60, now, nil, sweep)
         if her.x > -20 and her.x < 20 then entered_wall = true end
-        if (her.stuck_teleports or 0) > 0 and rescued_frame == nil then rescued_frame = i end
+        if (her.stuck_teleports or 0) > 0 and rescued_frame == nil then rescued_frame, said = i, her.put_said end
     end
+    check(said ~= nil and said:find("stuck: ", 1, true) == 1, "collision + stuck: the puff says it was the stuck rule: " .. tostring(said))
     check(not entered_wall, "collision + stuck: a sealed wall, player walking away - she never enters it")
     check(rescued_frame ~= nil and rescued_frame / 60 < M.TELEPORT / 300,
         string.format("collision + stuck: rescued well before the raw TELEPORT distance would have caught it (%s frames)", tostring(rescued_frame)))
