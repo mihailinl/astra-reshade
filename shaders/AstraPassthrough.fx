@@ -42,6 +42,7 @@
 #define AstraLightMeanTex ASTRA_SIZED(AstraLightMean_)
 #define AstraLightWTex ASTRA_SIZED(AstraLightW_)
 #define AstraHerDepthTex ASTRA_SIZED(AstraHerDepth_)
+#define AstraHerDepthPrevTex ASTRA_SIZED(AstraHerDepthPrev_)
 #define AstraDepthPrevTex ASTRA_SIZED(AstraDepthPrev_)
 #define AstraHerAtTex ASTRA_SIZED(AstraHerAt_)
 #define AstraMaskNowTex ASTRA_SIZED(AstraMaskNow_)
@@ -77,9 +78,12 @@ sampler sAstraLight { Texture = AstraLightTex; AddressU = CLAMP; AddressV = CLAM
 // weighed light, so light_near reads it smooth at any scale (light_near)
 texture AstraLightWTex { Width = BUFFER_WIDTH / 4; Height = BUFFER_HEIGHT / 4; Format = RGBA16F; MipLevels = 6; };
 sampler sAstraLightW { Texture = AstraLightWTex; AddressU = CLAMP; AddressV = CLAMP; };
-// her mean depth (metres) over her pixels, the frame before (PS_HerDepth; 0: none of her) - what PS_Light weighs by
+// her mean depth (metres) over her pixels, the frame before (PS_HerDepth; 0: none of her) - what PS_Light weighs by -
+// eased over frames (AstraHerDepthPrevTex: the frame before's)
 texture AstraHerDepthTex { Width = 1; Height = 1; Format = R32F; };
 sampler sAstraHerDepth { Texture = AstraHerDepthTex; MinFilter = POINT; MagFilter = POINT; };
+texture AstraHerDepthPrevTex { Width = 1; Height = 1; Format = R32F; };
+sampler sAstraHerDepthPrev { Texture = AstraHerDepthPrevTex; MinFilter = POINT; MagFilter = POINT; };
 texture AstraLightBlurTex { Width = BUFFER_WIDTH / 32; Height = BUFFER_HEIGHT / 32; Format = RGBA16F; MipLevels = 4; }; // (light_near's fallback reads a mip)
 sampler sAstraLightBlur { Texture = AstraLightBlurTex; AddressU = CLAMP; AddressV = CLAMP; };
 texture AstraLightMeanTex { Width = 1; Height = 1; Format = RGBA16F; };
@@ -1072,7 +1076,13 @@ float bias_share(float2 uv, float z)
 /// Where she is under this pixel (her picture's uv, her depth, her coverage) and, this frame: how much of her shows in
 /// front of the game's surfaces (kNotHer where she isn't) and how much her shadow darkens the game's surface here.
 /// Her mean depth over a 64 x 36 grid of her pixels (AstraHerAt: z, where her alpha is over half): what the next
-/// frame's light is weighed by (PS_Light). 0: she is on none of them.
+/// frame's light is weighed by (PS_Light). 0: she is on none of them yet; none of them this frame keeps the last.
+/// Pixels of hers nearer than HER_DEPTH_NEAR are left out, and the mean is eased over a few frames: her teleport's star
+/// flying past the lens pulled the mean to about a metre for a frame or two. The light was then weighed to the game's
+/// surfaces at a metre - the player's own back, or nothing - and came from a few coarse texels that changed every
+/// frame: flickering white squares on her (Astroneer). She herself moves little in a frame.
+#define HER_DEPTH_NEAR 1.0
+#define HER_DEPTH_EASE 0.2
 float4 PS_HerDepth(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
 	float sum = 0.0, n = 0.0;
@@ -1080,13 +1090,20 @@ float4 PS_HerDepth(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 		for (int x = 0; x < 64; ++x)
 		{
 			const float4 at = tex2Dlod(sAstraHerAt, float4((float2(x, y) + 0.5) / float2(64.0, 36.0), 0, 0));
-			if (at.w > 0.5 && at.z < 1e8)
+			if (at.w > 0.5 && at.z > HER_DEPTH_NEAR && at.z < 1e8)
 			{
 				sum += at.z;
 				n += 1.0;
 			}
 		}
-	return float4(n > 0.0 ? sum / n : 0.0, 0.0, 0.0, 1.0);
+	const float prev = tex2Dfetch(sAstraHerDepthPrev, int2(0, 0)).x;
+	const float now = n > 0.0 ? sum / n : prev;
+	return float4(prev > 0.0 && now > 0.0 ? lerp(prev, now, HER_DEPTH_EASE) : now, 0.0, 0.0, 1.0);
+}
+
+float4 PS_HerDepthKeep(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+	return tex2Dfetch(sAstraHerDepth, int2(0, 0));
 }
 
 void PS_HerAt(float4 pos : SV_Position, float2 uv : TEXCOORD, out float4 outAt : SV_Target0, out float2 outMask : SV_Target1)
@@ -1772,6 +1789,12 @@ technique AstraPassthrough < enabled = true; ui_tooltip = "Astra, drawn by her e
 		VertexShader = PostProcessVS;
 		PixelShader = PS_HerDepth;
 		RenderTarget = AstraHerDepthTex;
+	}
+	pass HerDepthKeep
+	{
+		VertexShader = PostProcessVS;
+		PixelShader = PS_HerDepthKeep;
+		RenderTarget = AstraHerDepthPrevTex;
 	}
 	pass MaskSteady
 	{
