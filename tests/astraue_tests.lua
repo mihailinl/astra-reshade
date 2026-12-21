@@ -2281,6 +2281,10 @@ do
     check(near(M.his_height(506, 289), 397.5), "Astroneer: midway between the box and the bones")
     check(M.his_height(180, 190) == 190, "a box lower than his bones: the bones")
     check(M.his_height(460, nil) == 460 and M.his_height(nil, 170) == 170 and M.his_height(nil, nil) == nil, "one of them, or none")
+    -- a navmesh path only near him: never across the world (a new level's first frame, her spot from the last one)
+    check(M.nav_near(7480, -174666, 2716, 7620, -174756, 2716), "nav: 2 m from him - asked")
+    check(not M.nav_near(7480, -174666, 2716, -81600, 217477, 1396), "nav: 4 km from him (Satisfactory's menu to its world) - not asked")
+    check(M.nav_near(0, 0, 0, M.NAV_MAX, 0, 0) and not M.nav_near(0, 0, 0, M.NAV_MAX + 1, 0, 0), "nav: NAV_MAX is the edge")
     check(near(M.size_for(150, M.his_height(506, 289)), 397.5 / (2 * M.REF_HALF_HEIGHT)), "Astroneer's astronaut: her size from the midway height")
     local function last_field(s)
         local f = {}

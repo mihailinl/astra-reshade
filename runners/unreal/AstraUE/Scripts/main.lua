@@ -184,6 +184,11 @@ M.NAV_EVERY = 0.5               -- seconds between navmesh path queries (optiona
                                  -- game with no AI) answers invalid/empty every time - unchanged, see M.nav_goal
 M.NAV_LOOKAHEAD = 150.0         -- cm: a path point this near her is skipped for the next one - she steers at the
                                  -- next useful bend, not every polyline vertex
+M.NAV_MAX = 3000.0              -- cm: no path is asked for while she is further than this from him (M.TELEPORT: she is
+                                 -- put near him then anyway). The query is synchronous on the game thread, and one
+                                 -- across a big world never came back: Satisfactory, on its world's first frame, from
+                                 -- her spot in the menu scene to him 4 km away - the game stopped answering, its memory
+                                 -- grew ~130 MB/s, with UE4SS alone it loaded fine
 
 -- the game's sun
 M.SUN_FIND_EVERY = 5.0          -- seconds before searching again when no sun was found, doubling while none is (a level
@@ -716,6 +721,12 @@ end
 --- once per NAV_EVERY seconds, so a comparatively expensive synchronous query never runs every frame.
 function M.nav_due(at, now)
     return at == nil or now - at >= M.NAV_EVERY
+end
+
+--- Is she near enough to him (within NAV_MAX, straight) for a navmesh path to be asked for at all?
+function M.nav_near(fx, fy, fz, tx, ty, tz)
+    local dx, dy, dz = tx - fx, ty - fy, tz - fz
+    return dx * dx + dy * dy + dz * dz <= M.NAV_MAX * M.NAV_MAX
 end
 
 --- Her next steering goal given a cached navmesh path (optional - nil/empty `points`: the plain goal,
@@ -1640,6 +1651,10 @@ end
 local navsys, nav_broken, nav_at, nav_points = nil, false, nil, nil
 local function nav_update(pawn, fx, fy, fz, tx, ty, tz, now)
     if M.frame ~= nil then return nil end -- her own frame: the navmesh answers in the world's
+    if not M.nav_near(fx, fy, fz, tx, ty, tz) then
+        nav_points = nil -- far from him (a new level: still where the last one left her): no query, no old path
+        return nil
+    end
     if nav_broken or not M.nav_due(nav_at, now) then return nav_points end
     nav_at = now
     if navsys == nil then
