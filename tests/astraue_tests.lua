@@ -2255,6 +2255,33 @@ do
     check(m == only_static and found == "Hull", "an invalid Mesh and no skeletal one: a static mesh component")
     check(M.player_mesh({ GetComponentByClass = function() return nil end }, { skel_cls }) == nil and M.player_mesh(nil) == nil,
         "nothing found: none")
+    -- his mesh's world scale: the reflected K2_GetComponentScale (GetComponentScale is C++ only in UE4)
+    local ue4_comp = { K2_GetComponentScale = function() return { X = 0.8, Y = 0.8, Z = 0.8 } end, GetComponentScale = throws }
+    local sz, by = M.mesh_scale(ue4_comp)
+    check(near(sz, 0.8) and by == "K2_GetComponentScale", "UE4: the scale from K2_GetComponentScale")
+    sz, by = M.mesh_scale({ K2_GetComponentScale = throws, GetComponentScale = throws, RelativeScale3D = { Z = -1.25 } })
+    check(near(sz, 1.25) and by == "RelativeScale3D", "no scale function: RelativeScale3D, a mirrored mesh's as its size")
+    sz, by = M.mesh_scale({ K2_GetComponentScale = function() return { Z = 0 } end })
+    check(sz == 1 and by == "none", "a zero scale or none readable: 1")
+    check(M.mesh_scale(nil) == 1, "no mesh: 1")
+    -- his skeleton's height: the highest bone over the lowest, in the mesh's own space
+    local function name(s) return { ToString = function() return s end } end
+    local bones = { { "root", 0 }, { "foot_l", 8 }, { "head", 300 }, { "helmet", 340 } }
+    local skel = { GetNumBones = function() return #bones end, GetBoneName = function(_, i) return bones[i + 1][1] end,
+        GetBoneLocation = function(_, nm, space) if space ~= 1 then error("not component space") end
+            for _, b in ipairs(bones) do if b[1] == nm then return { Z = b[2] } end end end }
+    local h, top, n = M.skeleton_tall(skel)
+    check(h == 340 and top == "helmet" and n == 4, "the highest bone over the lowest, named")
+    for _, b in ipairs(bones) do b[1] = name(b[1]) end
+    skel.GetBoneLocation = function(_, nm, space) for _, b in ipairs(bones) do if b[1] == nm then return { Z = b[2] } end end end
+    h, top = M.skeleton_tall(skel)
+    check(h == 340 and top == "helmet", "FName bone names read by ToString")
+    check(M.skeleton_tall({ GetNumBones = throws }) == nil and M.skeleton_tall(nil) == nil, "no bones readable: nil")
+    -- his height: midway between his top bone (inside his head) and his asset's box (all it holds)
+    check(near(M.his_height(506, 289), 397.5), "Astroneer: midway between the box and the bones")
+    check(M.his_height(180, 190) == 190, "a box lower than his bones: the bones")
+    check(M.his_height(460, nil) == 460 and M.his_height(nil, 170) == 170 and M.his_height(nil, nil) == nil, "one of them, or none")
+    check(near(M.size_for(150, M.his_height(506, 289)), 397.5 / (2 * M.REF_HALF_HEIGHT)), "Astroneer's astronaut: her size from the midway height")
     local function last_field(s)
         local f = {}
         for v in M.avatar_line(s):gmatch("%S+") do f[#f + 1] = v end

@@ -307,6 +307,65 @@ function M.mesh_tall(mesh)
     return nil, "no bounds readable"
 end
 
+--- His mesh component's height scale in the world (its bounds are its asset's, unscaled) and what it was read by:
+--- `K2_GetComponentScale` is the reflected one in UE4 and UE5 (`GetComponentScale` is C++ only, so calling it alone
+--- read nothing and left Astroneer's astronaut at his asset's 460 cm), then `RelativeScale3D`. 1 when none reads.
+function M.mesh_scale(comp)
+    if comp == nil then return 1, "none" end
+    for _, fn in ipairs({ "K2_GetComponentScale", "GetComponentScale" }) do
+        local ok, z = pcall(function() return comp[fn](comp).Z end)
+        if ok and type(z) == "number" and z ~= 0 then return math.abs(z), fn end
+    end
+    local ok, z = pcall(function() return comp.RelativeScale3D.Z end)
+    if ok and type(z) == "number" and z ~= 0 then return math.abs(z), "RelativeScale3D" end
+    return 1, "none"
+end
+
+--- His skeleton's height in its own (upright) space: the highest bone over the lowest, unscaled, and the highest's name.
+--- An asset's bounds can hold far more than he shows (Astroneer's: 460 cm over a body about 340 cm tall); his bones
+--- are where he is drawn. nil when he has no bones to read (a static mesh).
+function M.skeleton_tall(mesh)
+    if mesh == nil then return nil end
+    local okN, n = pcall(function() return mesh:GetNumBones() end)
+    if not okN or type(n) ~= "number" or n < 2 then return nil, "no bone count" end
+    local function bone_z(name)
+        local ok, z = pcall(function() return mesh:GetBoneLocation(name, 1).Z end) -- EBoneSpaces::ComponentSpace
+        if ok and type(z) == "number" then return z end
+        ok, z = pcall(function() return mesh:GetSocketTransform(name, 2).Translation.Z end) -- RTS_Component
+        if ok and type(z) == "number" then return z end
+        return nil
+    end
+    local lo, hi, top = nil, nil, nil
+    for i = 0, math.min(n, 512) - 1 do
+        pcall(function()
+            local name = mesh:GetBoneName(i)
+            local z = bone_z(name)
+            if type(z) ~= "number" then return end
+            if lo == nil or z < lo then lo = z end
+            if hi == nil or z > hi then
+                hi = z
+                local okS, s = pcall(function() return type(name) == "string" and name or name:ToString() end)
+                top = okS and s or "?"
+            end
+        end)
+    end
+    if lo == nil or hi == nil or hi <= lo then return nil, "no bone readable of " .. n end
+    return hi - lo, top, n
+end
+
+--- His height from what was read of his mesh: his highest bone sits inside his head (a floor) and his asset's box
+--- holds what he never shows (a ceiling: Astroneer's astronaut 289 cm by bones, 506 cm by the box, about 400 seen),
+--- so with both his height is midway; with one, that one. nil with neither.
+function M.his_height(box, bones)
+    if type(box) == "number" and type(bones) == "number" then
+        if box > bones then return (box + bones) / 2 end
+        return bones
+    end
+    if type(box) == "number" then return box end
+    if type(bones) == "number" then return bones end
+    return nil
+end
+
 --- His mesh component and what it was found as: his `Mesh` (an ACharacter's), else the first component of each class
 --- in `classes` (UClass objects: a skeletal mesh component's, then a static one's) - Astroneer's player pawn has a
 --- capsule but no `Mesh` ("no mesh": her size stayed the capsule's). nil when none is valid.
@@ -1454,13 +1513,13 @@ local function refresh_cache(now, pcm, pawn)
             if mesh == nil then return end
             local t, from = M.mesh_tall(mesh)
             how = found .. ", " .. from
-            if t == nil then return end
-            local sz = 1
-            pcall(function()
-                local sc = mesh:GetComponentScale()
-                if type(sc.Z) == "number" and sc.Z ~= 0 then sz = math.abs(sc.Z) end
-            end)
-            cache.tall = t * sz
+            local sz, by = M.mesh_scale(mesh)
+            how = string.format("%s, scale %.2f by %s", how, sz, by)
+            local bones, top, n = M.skeleton_tall(mesh)
+            if bones then how = string.format("%s; his skeleton %.0f cm to %s, of %d bones", how, bones * sz, top, n)
+            else how = string.format("%s; his skeleton: %s", how, tostring(top)) end
+            if t then how = string.format("%s; his box %.0f cm", how, t * sz) end
+            cache.tall = M.his_height(t and t * sz, bones and bones * sz)
         end)
         log("the player's capsule: half height %.0f cm, his mesh %s tall (%s): her size x%.2f", cache.half_height,
             cache.tall and string.format("%.0f cm", cache.tall) or "unknown", how, M.size_for(cache.half_height, cache.tall))
