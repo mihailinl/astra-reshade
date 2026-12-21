@@ -357,12 +357,13 @@ do
 end
 
 do
-    -- he walks faster than she can come (a big player's walk): far behind her place for FAR_SECONDS without closing
-    -- in, she is put near him; behind a walker she catches, no puff
-    local function walk_with_her_behind(pace, gap, secs)
-        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = pace, vy = 0, falling = false }
+    -- he goes faster than she can come (a big player's run): three quarters of the teleport's distance behind her place
+    -- for FAR_SECONDS without closing in, she is put near him; behind a walker she catches, no puff
+    local function walk_with_her_behind(pace, gap, secs, size)
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = pace, vy = 0, falling = false,
+            half_height = M.REF_HALF_HEIGHT * (size or 1) }
         M.follow(her, p, 1 / 60)
-        for _ = 1, 60 do
+        for _ = 1, 600 do -- at his pace first (her top, when she cannot match it)
             p.x = p.x + pace / 60
             M.follow(her, p, 1 / 60)
         end
@@ -375,11 +376,16 @@ do
         end
         return her.puffs_out - out0, at, said
     end
-    local puffs, at, said = walk_with_her_behind(M.MAX_SPEED * 1.25 + 50, 1500, 8)
+    local edge = M.TELEPORT * 2.26 * M.FAR_WALKING
+    local puffs, at, said = walk_with_her_behind(1250, edge + 100, 8, 2.26)
     check(said ~= nil and said:find("(b: ", 1, true) ~= nil and said:find("closing", 1, true) ~= nil,
         "the puff says rule b and her closing speed: " .. tostring(said))
     check(puffs == 1 and at ~= nil and at >= M.FAR_SECONDS - 0.1 and at < M.FAR_SECONDS + 1,
-        string.format("a walk she cannot catch, 15 m behind: one puff near him after %s s", at and string.format("%.1f", at) or "-"))
+        string.format("a 12.5 m/s run beside a 2.26 player she cannot match, %.0f m behind: one puff near him after %s s",
+            (edge + 100) / 100, at and string.format("%.1f", at) or "-"))
+    check(edge >= 5000 and edge < M.TELEPORT * 2.26, string.format("... and the rule waits until she is %.1f m behind her place: over 50, under the teleport's", edge / 100))
+    puffs = walk_with_her_behind(1250, edge - 1000, 5, 2.26)
+    check(puffs == 0, "behind the same run, 10 m short of that: no puff within 5 s")
     puffs = walk_with_her_behind(300, 900, 10)
     check(puffs == 0, "a walker she catches up with, 9 m behind: no puff")
 end

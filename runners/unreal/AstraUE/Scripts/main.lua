@@ -53,11 +53,13 @@ M.FAR_BEHIND = 600.0            -- cm (times his size, ds): coming along with hi
                                  -- she is put near him in a puff - once he has stood FAR_STOPPED (her long walk-up from
                                  -- 10-26 m was ~5 s of her as a streak of light, Astroneer)...
 M.FAR_STOPPED = 0.5             -- s
-M.FAR_SECONDS, M.FAR_CLOSING = 5.0, 30.0 -- ...or while he walks, once she has been FAR_WALKING times that far for 5 s
-M.FAR_WALKING = 2.0              -- and is all but not closing in (30 cm/s, eased over a second: her own speeding up at
-                                 -- the start does not count). Only a pace she cannot match, or something in her way: at
-                                 -- 6 m and 100 cm/s she was put near him while she visibly ran after him, and a put is
-                                 -- her engine's flight as a streak of light (Astroneer)
+M.FAR_SECONDS, M.FAR_CLOSING = 5.0, 30.0 -- ...or while he walks, once she has been FAR_WALKING of the teleport's
+M.FAR_WALKING = 0.75             -- distance (M.TELEPORT times his size) from her place for 5 s and is all but not closing
+                                 -- in (30 cm/s, eased over a second: her own speeding up at the start does not count).
+                                 -- Only a pace she cannot match, or something in her way: at 6 m and 100 cm/s she was
+                                 -- put near him while she visibly ran after him, and a put is her engine's flight as a
+                                 -- streak of light; at twice FAR_BEHIND (27 m beside a 2.26 player) she was put near him
+                                 -- 35 m behind his run, too near for a player who let her fall behind (Astroneer)
 M.FLOOR_APART = 300.0           -- ...or a floor apart
 M.APPEAR_AHEAD, M.APPEAR_SIDE = 290.0, 164.0 -- where she is put: in front of him at a side (the side she was on),
                                  -- 29.5 degrees off where he looks, 3.3 m (put behind him, a first-person player never
@@ -1204,11 +1206,11 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     local ds = (p.half_height and p.half_height > 0) and (p.half_height / M.REF_HALF_HEIGHT) or 1.0
     s.scale = M.size_for(p.half_height, p.tall) -- and her own size, when he is far from a human's (M.size_for)
     local keep, follow_start, roam_radius = M.KEEP * ds, M.FOLLOW_START * ds, M.ROAM_RADIUS * ds
-    local far_behind, far_walking = M.FAR_BEHIND * ds, M.FAR_BEHIND * M.FAR_WALKING * ds
     -- what she may go above him scales with his size as her distances do (never below a standard character's): she is
     -- as big as he is, and behind a big player's 7.8 m/s walk (Astroneer, ds about 2.25) a standard + 100 cm/s closed
     -- 15 m at 0.6 m/s - a minute's trail, not a run up
     local big = math.max(1, ds)
+    local far_behind, far_walking = M.FAR_BEHIND * ds, M.TELEPORT * big * M.FAR_WALKING
     if not s.placed then
         -- the first time: put near him at once, on his right, in her puff in
         s.side = 1
