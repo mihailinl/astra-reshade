@@ -967,27 +967,44 @@ void PS_FogCells(float4 pos : SV_Position, float2 uv : TEXCOORD, out float outSi
 	outColour = float4(avg * w, w);
 }
 
-/// The frame's fog: density = the mean of the smallest bounds over blocks of cells (the clearest dark detail in each
-/// part of the picture), colour = the weighted mean of the haziest; eased from last frame's.
+/// The frame's fog: density = the mean of the clearest quarter of the blocks' smallest bounds, colour = the weighted mean
+/// of the haziest; eased from last frame's. Every cell's bound is at least the fog's density (the dark channel prior), so
+/// the tightest bounds are the nearest to it; a quarter of the blocks, not one, so that a single black thing is no
+/// "no fog". The mean of ALL the blocks' bounds took in every block without dark detail, and in a bright pastel frame
+/// that is most of them: ASTRONEER's ground read as thick fog, and she turned sky-blue and see-through 30 m off while
+/// the ground beside her stayed clear.
 float4 PS_FogParams(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
-	float sum = 0.0, n = 0.0;
 	// 8 x 6 blocks of 8 x 6 cells; the sizes come from the texture, so no compiler unrolls these (see AstraLoops)
 	const int2 cells = tex2Dsize(sFogSigma), block = cells / int2(FOG_W / 8, FOG_H / 6);
-	for (int by = 0; by < cells.y; by += block.y)
-		for (int bx = 0; bx < cells.x; bx += block.x)
+	float bound[48];
+	int n = 0;
+	for (int by = 0; by < 6; ++by)
+		for (int bx = 0; bx < 8; ++bx)
 		{
 			float m = 1e4;
 			for (int y = 0; y < block.y; ++y)
 				for (int x = 0; x < block.x; ++x)
-					m = min(m, tex2Dfetch(sFogSigma, int2(bx + x, by + y)).r);
-			if (m < 1e3)
-			{
-				sum += m;
-				n += 1.0;
-			}
+					m = min(m, tex2Dfetch(sFogSigma, int2(bx * block.x + x, by * block.y + y)).r);
+			bound[by * 8 + bx] = m;
+			n += m < 1e3 ? 1 : 0;
 		}
-	const float sigma = n > 0.0 ? sum / n : 0.0;
+	const int take = max(n / 4, 1);
+	float sum = 0.0;
+	for (int k = 0; k < take; ++k)
+	{
+		float least = 1e4;
+		int at = 0;
+		for (int i = 0; i < 48; ++i)
+			if (bound[i] < least)
+			{
+				least = bound[i];
+				at = i;
+			}
+		sum += least;
+		bound[at] = 1e5;
+	}
+	const float sigma = n > 0 ? sum / float(take) : 0.0;
 	// the haziest colours' weighted mean (a loop, not mipmaps: see the top)
 	float4 c = 0.0;
 	for (int cy = 0; cy < cells.y; ++cy)
