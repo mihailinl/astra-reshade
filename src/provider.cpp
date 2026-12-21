@@ -109,7 +109,15 @@ extern "C" void astra_provider_avatar(const double pos[3], const float fwd[3], c
 	a.airborne = airborne != 0;
 	a.scale = scale > 0.0f ? scale : 1.0f;
 	a.at_ms = provider::now_ms();
+	a.frame_epoch = s.frame_epoch.load();
 	s.avatar.write(a);
+}
+
+extern "C" void astra_provider_rebase(void)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	++s.frame_epoch;
 }
 
 extern "C" void astra_provider_visible(int visible)

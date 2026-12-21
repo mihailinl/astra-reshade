@@ -39,6 +39,7 @@ namespace provider
 		bool airborne = false;
 		float scale = 1.0f;
 		int64_t at_ms = 0;
+		uint64_t frame_epoch = 0; // how many times the provider's coordinates changed before this placement (astra_provider_rebase)
 	};
 
 	struct Light
@@ -315,6 +316,7 @@ namespace provider
 		std::atomic<bool> touch_taken{false}; // the link's engine reads touches (its caps list `touch`)
 		std::atomic<bool> visible{true};
 		std::atomic<uint64_t> calls{0}, refused{0};
+		std::atomic<uint64_t> frame_epoch{0}; // astra_provider_rebase: the next placement is in a new frame
 
 		void push_cue(const char *kind, const char *name)
 		{

@@ -88,6 +88,7 @@ struct Recorder : lines::Sink
 		a = p;
 	}
 	void carried(int on) override { calls.push_back(on ? "carried1" : "carried0"); }
+	void rebase() override { calls.push_back("rebase"); }
 	void param(const char *n, float v) override
 	{
 		calls.push_back("param");
@@ -170,6 +171,8 @@ static void test_lines()
 	CHECK(parse(r, "B 1") && r.calls.back() == "carried1");
 	CHECK(parse(r, "B 0") && r.calls.back() == "carried0");
 	CHECK(!parse(r, "B") && !parse(r, "B 2") && !parse(r, "B 1 1"));
+	CHECK(parse(r, "F") && r.calls.back() == "rebase");
+	CHECK(!parse(r, "F 1"));
 	CHECK(parse(r, "K seated 1") && r.calls.back() == "param" && r.a == "seated" && near(r.value, 1));
 	CHECK(parse(r, "K vspeed -2.5") && near(r.value, -2.5));
 	CHECK(parse(r, "K vspeed null") && r.value != r.value); // NaN: hand it back to the set's default

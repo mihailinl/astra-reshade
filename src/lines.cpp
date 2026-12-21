@@ -127,6 +127,12 @@ namespace lines
 				return false;
 			sink.carried(f.f[1][0] == '1');
 			return true;
+		case 'F':
+			// F: the coordinates changed, nobody moved (the next A is in the new frame)
+			if (f.n != 1)
+				return false;
+			sink.rebase();
+			return true;
 		case 'K':
 		{
 			// K <name> <value|null>

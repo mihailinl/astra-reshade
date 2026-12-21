@@ -1382,6 +1382,9 @@ local his_motion = {} -- M.real_velocity's state for the followed actor (a Pawn 
 local cam_motion = {} -- ... and for the camera-only fallback (no actor at all: GTA DE's Gameface, see player_actor)
 M.frame = nil -- her frame (see "her frame: his own up"): nil, the world's axes
 local frame_count = 0 -- how many frames of her own she has had (her first one included), for the log
+-- M.reframe gave her a new frame: the next placement goes out after an F line (the add-on's astra_provider_rebase), so her
+-- engine moves her whole state along instead of reading a jump - her hair and particles left at the old numbers
+local rebase_pending = false
 
 local function log(fmtstr, ...)
     print(string.format("[AstraUE] " .. fmtstr .. "\n", ...))
@@ -1914,6 +1917,7 @@ local function tick()
                 at.Z - (hu and hu.Z or 1) * half, hu and hu.X, hu and hu.Y, hu and hu.Z, hfx, hfy, hfz)
             if F ~= M.frame then
                 M.reframe(her, M.frame, F)
+                rebase_pending = true
                 if M.frame == nil then
                     log("his up is %.1f degrees off the world's (a planet?): she follows his own up from here",
                         M.angle_deg(F.ez[1], F.ez[2], F.ez[3], 0, 0, 1))
@@ -1967,9 +1971,10 @@ local function tick()
     end
     -- her placement first, then her cues (her puff in is thrown where this frame puts her), the camera last (the
     -- engine draws when the camera comes)
-    if send("V 1\n" .. sun_line(now, tracer_actor) .. M.avatar_line(her) .. cues .. M.camera_line(frame, loc, rot, send_fov, send_horizontal, cache.aspect,
-        cache.near, M.frame)) then
+    if send("V 1\n" .. sun_line(now, tracer_actor) .. (rebase_pending and "F\n" or "") .. M.avatar_line(her) .. cues ..
+        M.camera_line(frame, loc, rot, send_fov, send_horizontal, cache.aspect, cache.near, M.frame)) then
         stats.sent = stats.sent + 1
+        rebase_pending = false
     end
     stats.frames = stats.frames + 1
     stats.cost = stats.cost + (os.clock() - t0)

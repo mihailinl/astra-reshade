@@ -45,7 +45,7 @@ namespace enginelink
 		std::string g_token;
 		int g_generation = -1;
 		bool g_answered = false; // the engine's hello came for this connection
-		bool g_capsLight = false, g_capsCues = false, g_capsTime = false, g_capsGround = false, g_capsTouch = false;
+		bool g_capsLight = false, g_capsCues = false, g_capsTime = false, g_capsGround = false, g_capsTouch = false, g_capsRebase = false;
 		// the revision of the bone list (her feet) the last hello reply streams: 0 - none, or no reply on this connection yet
 		std::atomic<int> g_bonesRev{0};
 		// the world's time scale this connection's engine was told (NaN: its own rate - what a new connection starts at)
@@ -54,6 +54,9 @@ namespace enginelink
 		bool g_touchSaid = false;
 		double g_origin[3] = {};
 		bool g_originSet = false;
+		// the provider's frame epoch the last placement was sent in (astra_provider_rebase); unknown on a new connection
+		uint64_t g_epochSent = 0;
+		bool g_epochKnown = false;
 		hello_rules::Asked g_asked; // this connection's hellos: the ring asked for and the ring made
 		int g_viewW = 1920, g_viewH = 1080;
 		unsigned long long g_camId = 0;
@@ -205,6 +208,7 @@ namespace enginelink
 			g_capsTime = list.find("\"time\"") != std::string::npos;
 			g_capsGround = list.find("\"ground\"") != std::string::npos;
 			g_capsTouch = list.find("\"touch\"") != std::string::npos;
+			g_capsRebase = list.find("\"rebase\"") != std::string::npos;
 			provider::state().touch_taken = g_capsTouch;
 			const hello_rules::Reply reply = hello_rules::read_reply(m);
 			g_bonesRev = reply.bones_rev;
@@ -390,7 +394,8 @@ namespace enginelink
 			// a new connection: say who we are and how large her picture is; her pose follows with the next frame
 			g_generation = g_ws.generation();
 			g_answered = false;
-			g_capsLight = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = false;
+			g_capsLight = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = g_capsRebase = false;
+			g_epochKnown = false;
 			provider::state().touch_taken = false;
 			g_bonesRev = 0;
 			g_timeSaid = std::numeric_limits<float>::quiet_NaN();
@@ -410,10 +415,16 @@ namespace enginelink
 		if (!live || bw <= 0 || bh <= 0)
 			return;
 
+		// the coordinates changed and nobody moved - the provider's new frame, or the origin's step below: an engine that
+		// takes `rebase` moves her whole state along instead of reading a jump (her hair, her particles)
+		bool rebase = g_epochKnown && av.frame_epoch != g_epochSent;
+		g_epochSent = av.frame_epoch;
+		g_epochKnown = true;
 		// the floating origin follows her in big steps
 		if (!g_originSet || std::fabs(av.pos[0] - g_origin[0]) > kRebase || std::fabs(av.pos[1] - g_origin[1]) > kRebase ||
 			std::fabs(av.pos[2] - g_origin[2]) > kRebase)
 		{
+			rebase = rebase || g_originSet;
 			for (int i = 0; i < 3; ++i)
 				g_origin[i] = std::floor(av.pos[i] / 1000.0) * 1000.0;
 			g_originSet = true;
@@ -453,8 +464,10 @@ namespace enginelink
 		provider::Ground found;
 		if (g_capsGround && !av.airborne && anchor[0] == 0 && ps.ground.read(found) && now - found.at_ms <= provider::kFeetStaleMs)
 			ground = feet_rules::ground_json(found, g_origin, av.pos);
-		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
-			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, carried, ground.c_str(), scale, av.speed, av.airborne ? "true" : "false", extra);
+		const char *rebased = rebase && g_capsRebase ? ",\"rebase\":true" : "";
+		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
+			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, carried, rebased, ground.c_str(), scale, av.speed,
+			av.airborne ? "true" : "false", extra);
 
 
 		// the game's sun, a few times a second; and her shadow's strength on the game's ground
