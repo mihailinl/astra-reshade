@@ -1208,6 +1208,8 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
                 local left = flat - at
                 if left > far_behind and s.stood >= M.FAR_STOPPED then
                     -- far behind when he stopped: near him in a puff, not a long walk up
+                    s.far_said = string.format("far behind (a: he stood %.1f s): %.1f m from her place, his pace %.2f m/s, hers %.2f m/s: put near him",
+                        s.stood, left * 0.01, v * 0.01, (s.v or 0) * 0.01)
                     begin_teleport(s, false)
                     return s
                 end
@@ -1231,6 +1233,8 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
                 s.closing = s.closing + ((s.behind_gap - gap) / dt - s.closing) * math.min(1, dt)
                 s.behind_gap = gap
                 if s.behind_for >= M.FAR_SECONDS and s.closing < M.FAR_CLOSING then
+                    s.far_said = string.format("far behind (b: %.1f s while he walks): %.1f m from her place, his pace %.2f m/s, closing %.2f m/s: put near him",
+                        s.behind_for, gap * 0.01, hypot(s.rvx, s.rvy) * 0.01, s.closing * 0.01)
                     s.behind_for = 0
                     begin_teleport(s, false)
                     return s
@@ -2000,6 +2004,10 @@ local function tick()
     -- place beside him is her own)
     local nav = nav_update(tracer_actor, her.x, her.y, her.z, p.x, p.y, p.z, now)
     M.follow(her, p, dt, her_now, trace_down(tracer_actor), capsule_sweep(tracer_actor, p.half_height), nav)
+    if her.far_said then
+        log("%s", her.far_said)
+        her.far_said = nil
+    end
     -- her teleport in a puff of smoke: her animation set throws it on these cues (astra-companion's teleport_* rows)
     local cues = M.puff_lines(her, puffs_seen)
     if cues ~= "" then

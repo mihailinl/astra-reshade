@@ -327,10 +327,13 @@ do
             t = t + 1 / 60
             if her.puffs_out > out0 then break end
         end
+        local said = her.far_said
         for _ = 1, 30 do M.follow(her, p, 1 / 60) end
-        return her.puffs_out - out0, t, dist(her, p)
+        return her.puffs_out - out0, t, dist(her, p), said
     end
-    local puffs, t, d = stop_with_her_behind(1500)
+    local puffs, t, d, said = stop_with_her_behind(1500)
+    check(said ~= nil and said:find("(a: he stood", 1, true) ~= nil and said:find("m from her place", 1, true) ~= nil,
+        "the puff says which rule, how far, his pace and hers: " .. tostring(said))
     check(puffs == 1 and t < 0.1 and d < 500,
         string.format("15 m behind while he stands: put near him in a puff at once (%.2f s, %.0f cm away)", t, d))
     puffs = stop_with_her_behind(600)
@@ -364,15 +367,17 @@ do
             M.follow(her, p, 1 / 60)
         end
         her.x, her.y, her.mode = p.x - gap, her.y, "follow"
-        local out0, at = her.puffs_out, nil
+        local out0, at, said = her.puffs_out, nil, nil
         for i = 1, secs * 60 do
             p.x = p.x + pace / 60
             M.follow(her, p, 1 / 60)
-            if at == nil and her.puffs_out > out0 then at = i / 60 end
+            if at == nil and her.puffs_out > out0 then at, said = i / 60, her.far_said end
         end
-        return her.puffs_out - out0, at
+        return her.puffs_out - out0, at, said
     end
-    local puffs, at = walk_with_her_behind(M.MAX_SPEED * 1.25 + 50, 1500, 8)
+    local puffs, at, said = walk_with_her_behind(M.MAX_SPEED * 1.25 + 50, 1500, 8)
+    check(said ~= nil and said:find("(b: ", 1, true) ~= nil and said:find("closing", 1, true) ~= nil,
+        "the puff says rule b and her closing speed: " .. tostring(said))
     check(puffs == 1 and at ~= nil and at >= M.FAR_SECONDS - 0.1 and at < M.FAR_SECONDS + 1,
         string.format("a walk she cannot catch, 15 m behind: one puff near him after %s s", at and string.format("%.1f", at) or "-"))
     puffs = walk_with_her_behind(300, 900, 10)
