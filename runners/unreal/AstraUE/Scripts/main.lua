@@ -112,6 +112,15 @@ M.GO_STOP = 8.0                 -- below this (cm/s) his measured speed is a bod
 M.TRACE_MIN, M.TRACE_MAX = 0.05, 0.25 -- never more often than this; at least this often
 M.TRACE_MOVE = 15.0             -- sooner than TRACE_MAX once she moved this far
 M.TRACE_UP, M.TRACE_DOWN = 100.0, 300.0 -- from this far above the higher of her and the player's feet, to this far below the lower
+                                 -- (both times his size, when he is bigger than a standard character)
+M.LOOK_UP = 300.0               -- cm (times his size): nothing in that window, she looks from this much higher - on a
+                                 -- hillside her spot can be above it all (put at his height ahead of him on a slope she
+                                 -- stood inside the hill and sank to her neck as she strolled up it, Astroneer)...
+M.SAME_SURFACE = 5.0            -- cm: ...and takes what it finds only if a ray up from her feet meets nothing below it,
+                                 -- or that same surface from inside: an upper floor over her is a ceiling to her...
+M.RISE_SHARE = 0.25             -- ...and only if the ground between them rises toward it - halfway it reads at least
+                                 -- this share of the rise below it (a hillside reads about half; an upper floor seen
+                                 -- from above alone, over a pit beside him, reads flat)
 M.STEP_UP = 50.0                -- ground higher than this above her feet is hers only with no ceiling between (a ledge,
                                  -- not a balcony) - and (fix #2, M.SWEEP_RADIUS below) the swept capsule's own step
                                  -- allowance: a stair/kerb no taller than this never blocks her sweep either, the
@@ -704,12 +713,28 @@ end
 --- floor); finding nothing there is not "no floor" - on a continuous slope or a hill, the surface already found
 --- (z itself) IS the only floor there is, and the OLD retrace discarding it (review finding) sank her through
 --- her own real floor the moment she stood more than OBJECT_BAND above the player's feet on one.
+--- The first surface at (x, y) down from `top` to `bottom`; with none, the first from LOOK_UP higher down to `top`, if a
+--- ray up from `feet` meets nothing short of it (an upper floor over her is a ceiling to her: SAME_SURFACE) - nil when
+--- neither. `big`: his size (>= 1). The second value: true when it came from higher.
+function M.surface(ground, x, y, feet, top, bottom, big)
+    local z = ground(x, y, top, bottom)
+    if z ~= nil then return z, false end
+    local up = ground(x, y, top + M.LOOK_UP * big, top)
+    if up == nil then return nil, false end
+    local seen = ground(x, y, feet + M.STEP_UP * 0.5, up + 1)
+    if seen ~= nil and seen < up - M.SAME_SURFACE then return nil, false end
+    return up, true
+end
+
 function M.update_ground(s, p, now, ground, force)
     s.trace = s.trace or {}
     local g = s.trace
     if ground ~= nil and now ~= nil and (force or M.should_trace(g, now, s.x, s.y)) then
-        local bottom = math.min(s.z, p.z) - M.TRACE_DOWN
-        local z = ground(s.x, s.y, math.max(s.z, p.z) + M.TRACE_UP, bottom)
+        local big = math.max(1, (p.half_height and p.half_height > 0) and p.half_height / M.REF_HALF_HEIGHT or 1)
+        local top = math.max(s.z, p.z) + M.TRACE_UP * big
+        local bottom = math.min(s.z, p.z) - M.TRACE_DOWN * big
+        local z, risen = M.surface(ground, s.x, s.y, s.z, top, bottom, big)
+        if risen then g.risen = (g.risen or 0) + 1 end
         if z ~= nil and not force and z > s.z + M.STEP_UP and ground(s.x, s.y, s.z + M.STEP_UP * 0.5, z - 1) ~= nil then
             z = ground(s.x, s.y, s.z + M.STEP_UP, bottom) -- under a ceiling: her own floor
             g.ceilings = (g.ceilings or 0) + 1
@@ -733,8 +758,8 @@ function M.update_ground(s, p, now, ground, force)
                 -- airborne (a jump, a ladder) p.z is no floor height at all: no verdict, keep z.
                 if not p.falling then
                     local midx, midy = (s.x + p.x) / 2, (s.y + p.y) / 2
-                    local mid_z = ground(midx, midy, math.max(s.z, p.z) + M.TRACE_UP, bottom)
-                    if mid_z == nil or math.abs(mid_z - p.z) <= M.OBJECT_CONTINUITY then
+                    local mid_z = M.surface(ground, midx, midy, p.z, top, bottom, big)
+                    if mid_z == nil or math.abs(mid_z - p.z) <= M.OBJECT_CONTINUITY or (risen and mid_z > z - M.RISE_SHARE * (z - p.z)) then
                         z = nil -- an object (or, unclear, the safe side): not her floor
                         g.objects = (g.objects or 0) + 1
                     end
@@ -2089,12 +2114,12 @@ local function tick()
             log("her frame: his up %.3f %.3f %.3f at %.0f %.0f %.0f (%d frames so far)", M.frame.ez[1], M.frame.ez[2], M.frame.ez[3],
                 M.frame.ox, M.frame.oy, M.frame.oz, frame_count)
         end
-        log("frame %d  camera %.0f %.0f %.0f  pitch %.1f yaw %.1f roll %.1f  fov %.1f%s, drawn %s  %s %.0f %.0f %.0f%s %.0f cm/s  her %.0f %.0f %.0f %s %.0f cm/s, %d teleports  ground %s (%d traces, %d missed, %d objects)  collide %s (%d blocked, %d stuck)  %.3f ms/frame",
+        log("frame %d  camera %.0f %.0f %.0f  pitch %.1f yaw %.1f roll %.1f  fov %.1f%s, drawn %s  %s %.0f %.0f %.0f%s %.0f cm/s  her %.0f %.0f %.0f %s %.0f cm/s, %d teleports  ground %s (%d traces, %d missed, %d objects, %d from higher)  collide %s (%d blocked, %d stuck)  %.3f ms/frame",
             frame, loc.X, loc.Y, loc.Z, rot.Pitch, rot.Yaw, rot.Roll, fov, cache.horizontal and "h" or "v",
             tan_v ~= nil and string.format("%.1fv", send_fov) or "not measured", source, p.x, p.y, p.z,
             p.falling and " (falling)" or "", math.sqrt(p.vx * p.vx + p.vy * p.vy), her.x, her.y, her.z, her.mode or "-", her.speed * 100,
             her.teleports or 0, t.z ~= nil and string.format("%.0f", t.z) or "the player's", t.traces or 0,
-            t.misses or 0, t.objects or 0, sweep_broken and "off (threw)" or (capsule_sweep(tracer_actor, p.half_height) and "on" or "off"),
+            t.misses or 0, t.objects or 0, t.risen or 0, sweep_broken and "off (threw)" or (capsule_sweep(tracer_actor, p.half_height) and "on" or "off"),
             her.blocked_frames or 0, her.stuck_teleports or 0, stats.frames > 0 and stats.cost * 1000 / stats.frames or 0)
         stats.frames, stats.cost = 0, 0
     end

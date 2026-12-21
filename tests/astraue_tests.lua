@@ -2161,6 +2161,60 @@ do
     -- level right beside her raised one. Every other case keeps z. M.update_ground is called directly here
     -- (not through M.follow) to isolate the ground logic from the placement cascade's own spot math.
 
+    -- a hillside rising ahead of him: her spot is above the whole trace window (put at his height there she stood inside
+    -- the hill and sank to her neck as she strolled up it, Astroneer). She looks from LOOK_UP higher and stands on it -
+    -- whether a ray from inside meets the hill's surface (both sides) or not (one side)
+    for _, case in ipairs({ { false, 1 }, { true, 1 }, { false, 2.25 } }) do
+        local both, size = case[1], case[2]
+        local function hill(x, y, from, to)
+            local h = 0.6 * x
+            if from >= to then
+                if h <= from and h >= to then return h end
+            elseif both and h >= from and h <= to then
+                return h
+            end
+            return nil
+        end
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = M.REF_HALF_HEIGHT * size }
+        local now = 0
+        M.follow(her, p, 1 / 60, now, hill)
+        local first = her.z - 0.6 * her.x
+        local worst = 0
+        for i = 1, 10 * 60 do
+            now = now + 1 / 60
+            M.follow(her, p, 1 / 60, now, hill)
+            if i > 60 then worst = math.max(worst, math.abs(her.z - 0.6 * her.x)) end
+        end
+        local kind = (both and "(a ray from inside meets it" or "(a ray from inside passes") .. (size > 1 and ", a big player)" or ")")
+        check(her.x > 100 and math.abs(first) < 1, string.format("put on a hillside above the trace window: she stands on it %s (%.0f cm off)", kind, first))
+        check(worst < 15, string.format("... and stays on it as she strolls about %s (worst %.0f cm)", kind, worst))
+    end
+
+    -- a building: a hole in the floor at her spot, and an upper floor over it all (a slab, or one plane seen from above
+    -- only). Looking from higher finds the upper floor: never hers - a ceiling over her (a slab), a floor at his level
+    -- between them (the OBJECT_BAND rule), or, the hole reaching to his feet, no rise toward it (RISE_SHARE)
+    local function upstairs(hole_from, slab)
+        return function(x, y, from, to)
+            local hole = x > hole_from and x < 450 and y > -350 and y < 350
+            if from >= to then
+                if 280 <= from and 280 >= to then return 280 end
+                if not hole and 0 <= from and 0 >= to then return 0 end
+            elseif slab and 250 >= from and 250 <= to then
+                return 250
+            end
+            return nil
+        end
+    end
+    check(M.surface(upstairs(150, true), 300, 0, 0, 100, -300, 1) == nil, "looking from higher: an upper floor over a slab's underside is a ceiling")
+    check(M.surface(upstairs(150, false), 300, 0, 0, 100, -300, 1) == 280, "looking from higher: one plane seen from above only is found (the other rules judge it)")
+    for _, case in ipairs({ { 150, true }, { 150, false }, { 50, true }, { 50, false } }) do
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+        M.follow(her, p, 1 / 60, 0, upstairs(case[1], case[2]))
+        check(her.z < 100, string.format("a hole from %d cm, an upper floor over it (%s): she is not put upstairs (%.0f cm)", case[1],
+            case[2] and "a slab" or "one plane", her.z))
+    end
+
+
     -- (i) the slope still stands at 54 cm (fe33078's own case, unaffected: the slope's midpoint reads neither
     -- nil nor close to p.z, so it never qualifies as "clear evidence").
     local function slope(x, y, from, to)
