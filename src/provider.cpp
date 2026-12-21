@@ -109,15 +109,24 @@ extern "C" void astra_provider_avatar(const double pos[3], const float fwd[3], c
 	a.airborne = airborne != 0;
 	a.scale = scale > 0.0f ? scale : 1.0f;
 	a.at_ms = provider::now_ms();
-	a.frame_epoch = s.frame_epoch.load();
+	s.frame_now(a.frame_epoch, a.turn);
 	s.avatar.write(a);
 }
 
-extern "C" void astra_provider_rebase(void)
+extern "C" void astra_provider_rebase(const float turn[4])
 {
 	provider::State &s = provider::state();
 	++s.calls;
-	++s.frame_epoch;
+	if (turn != nullptr)
+	{
+		const float len = std::sqrt(turn[0] * turn[0] + turn[1] * turn[1] + turn[2] * turn[2] + turn[3] * turn[3]);
+		if (!(len > 0.99f && len < 1.01f)) // NaN fails too
+		{
+			++s.refused;
+			return;
+		}
+	}
+	s.rebase(turn);
 }
 
 extern "C" void astra_provider_visible(int visible)

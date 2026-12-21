@@ -128,11 +128,28 @@ namespace lines
 			sink.carried(f.f[1][0] == '1');
 			return true;
 		case 'F':
-			// F: the coordinates changed, nobody moved (the next A is in the new frame)
-			if (f.n != 1)
+		{
+			// F [<qx> <qy> <qz> <qw>]: the coordinates changed, nobody moved (the next A is in the new frame); with a turn,
+			// the new frame's axes are the old one's turned by it - a unit quaternion (normalised here, refused far off one)
+			if (f.n == 1)
+			{
+				sink.rebase(nullptr);
+				return true;
+			}
+			if (f.n != 5)
 				return false;
-			sink.rebase();
+			double q[4];
+			if (!nums(f, 1, 4, q))
+				return false;
+			const double len = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+			if (len < 0.99 || len > 1.01)
+				return false;
+			float turn[4];
+			for (int i = 0; i < 4; ++i)
+				turn[i] = float(q[i] / len);
+			sink.rebase(turn);
 			return true;
+		}
 		case 'K':
 		{
 			// K <name> <value|null>

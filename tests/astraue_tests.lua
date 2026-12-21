@@ -2420,6 +2420,40 @@ do
         check(math.abs((t.yaw - 150 + 540) % 360 - 180) < M.UP_REANCHOR + 3, string.format("her yaw's number barely moves across a new frame (150 -> %.1f)", t.yaw))
     end
 
+    -- the turn her engine is told on a rebase: a direction given in the old frame (glTF axes, as her A line gives it),
+    -- turned by it, is the same direction given in the new one - from the world's axes into a frame, and between frames
+    do
+        local function rotate(qx, qy, qz, qw, vx, vy, vz)
+            -- v + 2w (q x v) + 2 q x (q x v)
+            local cx, cy, cz = qy * vz - qz * vy, qz * vx - qx * vz, qx * vy - qy * vx
+            local dx, dy, dz = qy * cz - qz * cy, qz * cx - qx * cz, qx * cy - qy * cx
+            return vx + 2 * (qw * cx + dx), vy + 2 * (qw * cy + dy), vz + 2 * (qw * cz + dz)
+        end
+        local function same_way(A, B, what)
+            local qx, qy, qz, qw = M.frame_turn(A, B)
+            local worst = 0
+            for _, d in ipairs({ { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { unit(0.3, -0.7, 0.4) } }) do
+                local ax, ay, az = M.dir_to_gl(M.dir_to_local(A, d[1], d[2], d[3]))
+                local bx, by, bz = M.dir_to_gl(M.dir_to_local(B, d[1], d[2], d[3]))
+                local rx, ry, rz = rotate(qx, qy, qz, qw, ax, ay, az)
+                worst = math.max(worst, math.abs(rx - bx), math.abs(ry - by), math.abs(rz - bz))
+            end
+            check(qx ~= nil and qw > 0 and math.abs(qx * qx + qy * qy + qz * qz + qw * qw - 1) < 1e-9 and worst < 1e-9,
+                string.format("%s: the turn takes a direction in the old frame to the same one in the new (off by %.1e)", what, worst))
+            return qw
+        end
+        local w = same_way(F, G, "a new frame")
+        check(math.abs(math.deg(2 * math.acos(w)) - 5) < 0.5, string.format("... and turns by the frames' tilt (%.2f deg)", math.deg(2 * math.acos(w))))
+        same_way(nil, F, "the world's axes into her frame")
+        same_way(G, nil, "her frame back to the world's axes")
+        check(M.frame_turn(F, F) == nil and M.frame_turn(nil, nil) == nil, "the same axes: no turn")
+        check(M.rebase_line(F, F) == "F\n", "the same axes: the rebase line alone")
+        local line = M.rebase_line(F, G)
+        local n = 0
+        for v in line:gmatch("%S+") do n = n + 1 end
+        check(line:sub(1, 2) == "F " and n == 5 and line:sub(-1) == "\n", "a turn: F and its four numbers - " .. line:gsub("\n", ""))
+    end
+
     -- re-expressed in another frame, she stays where she was in the world, facing and moving the same way
     local s = { x = 120, y = -40, z = 3, yaw = 30, heading = math.rad(30), vx = 50, vy = 10, ground = 2, goal_x = 300, goal_y = 0,
         trace = { x = 120, y = -40, z = 2 } }

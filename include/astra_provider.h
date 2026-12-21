@@ -26,7 +26,7 @@
  *   A <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <vx> <vy> <vz> <speed> <0|1> <scale>    astra_provider_avatar
  *   N <point>                                                                             astra_provider_anchor
  *   B <0|1>                                                                               astra_provider_carried
- *   F                                                                                     astra_provider_rebase
+ *   F [<qx> <qy> <qz> <qw>]                                                              astra_provider_rebase
  *   K <name> <value|null>                                                                 astra_provider_param
  *   W <scale|null>                                                                        astra_provider_time
  *   H <px> <py> <pz> <r> | H                                                              astra_provider_touch
@@ -102,8 +102,11 @@ ASTRA_PROVIDER_API void astra_provider_carried(int carried);
 /* The coordinates the provider gives changed, and nobody moved: from the next astra_provider_avatar on, her placement,
  * the camera and the sun are in a new frame (a runner that follows a planet's up re-expressing her where she stands).
  * Without it her engine reads the change as a jump and her hair and particles stay behind at the old numbers. Call it
- * once, right BEFORE the placement in the new frame. Version 11. */
-ASTRA_PROVIDER_API void astra_provider_rebase(void);
+ * once, right BEFORE the placement in the new frame. turn: NULL when the new frame's axes are the old one's (only the
+ * origin moved); else the unit quaternion x, y, z, w (glTF axes) that takes a direction given in the old frame to the
+ * same direction given in the new one - her engine turns what it keeps about her by it (a streak of her light far from
+ * her body moved by the turn's lever at every new frame, Astroneer). Version 11. */
+ASTRA_PROVIDER_API void astra_provider_rebase(const float turn[4]);
 
 /* One more animator parameter for her animation set, beside speed and airborne: a RAW fact (a number; a bool
  * as 1/0), never a decision - what it means is her set's call. name: [A-Za-z_][A-Za-z0-9_]*, <= 32 characters.

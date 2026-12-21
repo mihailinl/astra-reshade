@@ -55,6 +55,7 @@ struct Recorder : lines::Sink
 	std::vector<std::string> calls;
 	double pos[3] = {};
 	float fwd[3] = {}, up[3] = {}, vel[3] = {}, fov = 0, aspect = 0, near_m = 0, far_m = -1, speed = 0, scale = 0, value = 0;
+	float turn[4] = {};
 	unsigned long long frame = 0;
 	int horizontal = -1, airborne = -1;
 	std::string a, b;
@@ -88,7 +89,12 @@ struct Recorder : lines::Sink
 		a = p;
 	}
 	void carried(int on) override { calls.push_back(on ? "carried1" : "carried0"); }
-	void rebase() override { calls.push_back("rebase"); }
+	void rebase(const float *t) override
+	{
+		calls.push_back(t ? "rebase_turn" : "rebase");
+		for (int i = 0; t && i < 4; ++i)
+			turn[i] = t[i];
+	}
 	void param(const char *n, float v) override
 	{
 		calls.push_back("param");
@@ -172,7 +178,10 @@ static void test_lines()
 	CHECK(parse(r, "B 0") && r.calls.back() == "carried0");
 	CHECK(!parse(r, "B") && !parse(r, "B 2") && !parse(r, "B 1 1"));
 	CHECK(parse(r, "F") && r.calls.back() == "rebase");
-	CHECK(!parse(r, "F 1"));
+	CHECK(!parse(r, "F 1") && !parse(r, "F 0 0 1") && !parse(r, "F 0 0 0 1 0"));
+	CHECK(parse(r, "F 0 0.0261769 0 0.9996573") && r.calls.back() == "rebase_turn" && near(r.turn[1], 0.0261769) && near(r.turn[3], 0.9996573));
+	CHECK(parse(r, "F 0 0 0 1.004") && near(r.turn[3], 1)); // a hair off unit: normalised
+	CHECK(!parse(r, "F 0 0 0 0") && !parse(r, "F 0 0 0 2") && !parse(r, "F 0 0 nan 1")); // no turn at all, or far off one
 	CHECK(parse(r, "K seated 1") && r.calls.back() == "param" && r.a == "seated" && near(r.value, 1));
 	CHECK(parse(r, "K vspeed -2.5") && near(r.value, -2.5));
 	CHECK(parse(r, "K vspeed null") && r.value != r.value); // NaN: hand it back to the set's default
@@ -397,6 +406,39 @@ static void test_provider()
 	CHECK(st.present_callback().fn == nullptr && st.present_callback().context == nullptr);
 	const double good[3] = {1, 2, 3}, bad[3] = {1, NAN, 3};
 	CHECK(provider::finite3(good) && !provider::finite3(bad));
+
+	// the frames' turn: kept as one from the first frame, the link sends the one since the frame it last sent in
+	{
+		provider::State fs;
+		uint64_t epoch = 0;
+		float now[4], since[4];
+		fs.frame_now(epoch, now);
+		CHECK(epoch == 0 && now[3] == 1 && provider::turn_none(now));
+		const float h = std::sin(0.5f * 3.0f * 3.14159265f / 180.0f), c = std::cos(0.5f * 3.0f * 3.14159265f / 180.0f);
+		const float about_y[4] = {0, h, 0, c}, about_x[4] = {h, 0, 0, c};
+		fs.rebase(about_y);
+		const float then[4] = {now[0], now[1], now[2], now[3]};
+		fs.frame_now(epoch, now);
+		provider::turn_since(now, then, since);
+		CHECK(epoch == 1 && near(since[1], h) && near(since[3], c) && !provider::turn_none(since));
+		fs.rebase(nullptr); // only the origin moved: the same axes, one more epoch
+		fs.frame_now(epoch, since);
+		CHECK(epoch == 2 && near(since[1], now[1]) && near(since[3], now[3]));
+		// two frames between two placements: the turn since is both, the second after the first (about_x * about_y)
+		const float before[4] = {now[0], now[1], now[2], now[3]};
+		fs.rebase(about_y);
+		fs.rebase(about_x);
+		fs.frame_now(epoch, now);
+		provider::turn_since(now, before, since);
+		float both[4];
+		provider::quat_mul(about_x, about_y, both);
+		CHECK(epoch == 4 && near(since[0], both[0]) && near(since[1], both[1]) && near(since[2], both[2]) && near(since[3], both[3]));
+		// q and -q are one turn: kept with w >= 0
+		const float minus[4] = {0, -h, 0, -c};
+		float back[4];
+		provider::quat_mul(minus, about_x, back);
+		CHECK(back[3] >= 0);
+	}
 }
 
 // ---- camera math -------------------------------------------------------------------------------------------

@@ -6,6 +6,7 @@
 // sticky ones - her anchor, extra animator parameters, the present callback - behind a mutex).
 // Portable C++ (no Windows): tests/ builds it natively.
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -40,6 +41,7 @@ namespace provider
 		float scale = 1.0f;
 		int64_t at_ms = 0;
 		uint64_t frame_epoch = 0; // how many times the provider's coordinates changed before this placement (astra_provider_rebase)
+		float turn[4] = {0, 0, 0, 1}; // all those changes' turns in one (frame_turn): the link sends the one since its last
 	};
 
 	struct Light
@@ -113,6 +115,33 @@ namespace provider
 			if (!(pos[i] - pos[i] == 0.0))
 				return false;
 		return r >= 0.0f && r <= kMaxTouchRadius;
+	}
+
+	/// Quaternions x, y, z, w; quat_mul(a, b) is a * b: turned by b, then by a. A rebase's turns are kept as one, from the provider's first frame to its
+	/// frame now; the link sends the turn since the frame it last sent in, now * conj(then).
+	inline void quat_mul(const float a[4], const float b[4], float out[4])
+	{
+		const float r[4] = {
+			a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+			a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+			a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+			a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+		};
+		const float len = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2] + r[3] * r[3]);
+		const float sign = r[3] < 0.0f ? -1.0f : 1.0f; // q and -q are one turn: w >= 0 keeps the numbers comparable
+		for (int i = 0; i < 4; ++i)
+			out[i] = len > 0.0f ? sign * r[i] / len : (i == 3 ? 1.0f : 0.0f);
+	}
+	/// The turn from the frame `then` to the frame `now` (both as kept in Avatar::turn).
+	inline void turn_since(const float now[4], const float then[4], float out[4])
+	{
+		const float back[4] = {-then[0], -then[1], -then[2], then[3]};
+		quat_mul(now, back, out);
+	}
+	/// A turn too small to tell (about a hundredth of a degree): nothing to send.
+	inline bool turn_none(const float q[4])
+	{
+		return q[3] > 0.9999999f;
 	}
 
 	/// One value behind a seqlock: any number of writer threads (serialised by a spin flag, writes are a
@@ -478,6 +507,23 @@ namespace provider
 			return m_present;
 		}
 
+		/// astra_provider_rebase: one more frame (turn nullptr: the same axes); its epoch and the frames' turn in one
+		void rebase(const float *turn)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			if (turn != nullptr)
+				quat_mul(turn, m_turn, m_turn); // this frame's turn after all the ones before
+			++frame_epoch;
+		}
+		/// The frame a placement is in: its epoch and the frames' turn, read together.
+		void frame_now(uint64_t &epoch, float turn[4])
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			epoch = frame_epoch.load();
+			for (int i = 0; i < 4; ++i)
+				turn[i] = m_turn[i];
+		}
+
 	private:
 		std::mutex m_lock;
 		std::vector<Cue> m_cues;
@@ -487,6 +533,7 @@ namespace provider
 		std::vector<Param> m_params;
 		float m_time = std::numeric_limits<float>::quiet_NaN();
 		PresentCallback m_present;
+		float m_turn[4] = {0, 0, 0, 1};
 	};
 
 	/// No NaN, no infinity (x - x is 0 only for a finite x).

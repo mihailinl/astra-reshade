@@ -15,7 +15,8 @@ namespace lines
 		virtual void avatar(const double pos[3], const float fwd[3], const float up[3], const float vel[3], float speed, int airborne, float scale) = 0;
 		virtual void anchor(const char *point) = 0;
 		virtual void carried(int on) = 0;
-		virtual void rebase() = 0;
+		/// turn nullptr: "F" alone (the axes stayed); else the unit quaternion x, y, z, w the line gave
+		virtual void rebase(const float *turn) = 0;
 		/// value NaN: "null" (hand it back to her set's default)
 		virtual void param(const char *name, float value) = 0;
 		/// scale NaN: "null" (the world runs at its own rate again)

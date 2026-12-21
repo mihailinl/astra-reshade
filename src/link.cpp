@@ -57,6 +57,7 @@ namespace enginelink
 		// the provider's frame epoch the last placement was sent in (astra_provider_rebase); unknown on a new connection
 		uint64_t g_epochSent = 0;
 		bool g_epochKnown = false;
+		float g_turnSent[4] = {0, 0, 0, 1}; // the provider's frames' turn (Avatar::turn) as of that placement
 		hello_rules::Asked g_asked; // this connection's hellos: the ring asked for and the ring made
 		int g_viewW = 1920, g_viewH = 1080;
 		unsigned long long g_camId = 0;
@@ -418,8 +419,14 @@ namespace enginelink
 		// the coordinates changed and nobody moved - the provider's new frame, or the origin's step below: an engine that
 		// takes `rebase` moves her whole state along instead of reading a jump (her hair, her particles)
 		bool rebase = g_epochKnown && av.frame_epoch != g_epochSent;
+		// and the turn of the axes since then (all of them, if more than one frame came between two placements)
+		float turn[4] = {0, 0, 0, 1};
+		if (rebase)
+			provider::turn_since(av.turn, g_turnSent, turn);
 		g_epochSent = av.frame_epoch;
 		g_epochKnown = true;
+		for (int i = 0; i < 4; ++i)
+			g_turnSent[i] = av.turn[i];
 		// the floating origin follows her in big steps
 		if (!g_originSet || std::fabs(av.pos[0] - g_origin[0]) > kRebase || std::fabs(av.pos[1] - g_origin[1]) > kRebase ||
 			std::fabs(av.pos[2] - g_origin[2]) > kRebase)
@@ -464,7 +471,14 @@ namespace enginelink
 		provider::Ground found;
 		if (g_capsGround && !av.airborne && anchor[0] == 0 && ps.ground.read(found) && now - found.at_ms <= provider::kFeetStaleMs)
 			ground = feet_rules::ground_json(found, g_origin, av.pos);
-		const char *rebased = rebase && g_capsRebase ? ",\"rebase\":true" : "";
+		char rebased[96] = "";
+		if (rebase && g_capsRebase)
+		{
+			if (provider::turn_none(turn))
+				std::snprintf(rebased, sizeof(rebased), ",\"rebase\":true");
+			else
+				std::snprintf(rebased, sizeof(rebased), ",\"rebase\":true,\"turn\":[%.7f,%.7f,%.7f,%.7f]", turn[0], turn[1], turn[2], turn[3]);
+		}
 		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
 			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, carried, rebased, ground.c_str(), scale, av.speed,
 			av.airborne ? "true" : "false", extra);

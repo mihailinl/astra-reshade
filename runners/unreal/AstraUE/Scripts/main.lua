@@ -518,6 +518,56 @@ function M.next_frame(F, ox, oy, oz, ux, uy, uz)
     return M.make_frame(ox, oy, oz, ux, uy, uz, fx, fy, fz) or F
 end
 
+--- The turn from frame A to frame B (either nil: the world's axes) as her engine takes it on a rebase: the unit
+--- quaternion x, y, z, w in glTF axes (the A line's) taking a direction given in A to the same direction given in B; nil
+--- when the axes are the same (only the origin moved). Her engine turns what it keeps about her by it: without it a
+--- streak of her light 3-16 m from her body jumped 0.3-0.85 m at every new frame (its 2-3 degree tilt, Astroneer).
+function M.frame_turn(A, B)
+    local function axes(F)
+        if F == nil then return { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } end
+        return F.ex, F.ey, F.ez
+    end
+    local a, b = { axes(A) }, { axes(B) }
+    -- m[i][j]: B's axis i along A's axis j (UE), so a direction's B coordinates are m times its A ones; then the same in
+    -- glTF's axis order (x, z, y): a reflection on both sides, so still a turn
+    local g = { 1, 3, 2 }
+    local m = {}
+    for i = 1, 3 do
+        m[i] = {}
+        for j = 1, 3 do
+            local bi, aj = b[g[i]], a[g[j]]
+            m[i][j] = bi[1] * aj[1] + bi[2] * aj[2] + bi[3] * aj[3]
+        end
+    end
+    local x, y, z, w
+    local tr = m[1][1] + m[2][2] + m[3][3]
+    if tr > 0 then
+        local s = 0.5 / math.sqrt(tr + 1)
+        w, x, y, z = 0.25 / s, (m[3][2] - m[2][3]) * s, (m[1][3] - m[3][1]) * s, (m[2][1] - m[1][2]) * s
+    elseif m[1][1] > m[2][2] and m[1][1] > m[3][3] then
+        local s = 2 * math.sqrt(1 + m[1][1] - m[2][2] - m[3][3])
+        w, x, y, z = (m[3][2] - m[2][3]) / s, 0.25 * s, (m[1][2] + m[2][1]) / s, (m[1][3] + m[3][1]) / s
+    elseif m[2][2] > m[3][3] then
+        local s = 2 * math.sqrt(1 + m[2][2] - m[1][1] - m[3][3])
+        w, x, y, z = (m[1][3] - m[3][1]) / s, (m[1][2] + m[2][1]) / s, 0.25 * s, (m[2][3] + m[3][2]) / s
+    else
+        local s = 2 * math.sqrt(1 + m[3][3] - m[1][1] - m[2][2])
+        w, x, y, z = (m[2][1] - m[1][2]) / s, (m[1][3] + m[3][1]) / s, (m[2][3] + m[3][2]) / s, 0.25 * s
+    end
+    local n = math.sqrt(x * x + y * y + z * z + w * w)
+    if w < 0 then n = -n end
+    x, y, z, w = x / n, y / n, z / n, w / n
+    if w > 0.9999999 then return nil end
+    return x, y, z, w
+end
+
+--- The rebase line for a change from frame A to frame B: "F\n" when the axes stayed, else "F <qx> <qy> <qz> <qw>\n".
+function M.rebase_line(A, B)
+    local x, y, z, w = M.frame_turn(A, B)
+    if x == nil then return "F\n" end
+    return string.format("F %.7f %.7f %.7f %.7f\n", x, y, z, w)
+end
+
 -- Her state, as M.follow keeps it: places (an x and a y at her height), directions in her plane, angles.
 local REFRAME_POINTS = { { "x", "y" }, { "goal_x", "goal_y" }, { "hx", "hy" }, { "look_x", "look_y" }, { "roam_x", "roam_y" },
     { "sample_x", "sample_y" } }
@@ -1425,6 +1475,7 @@ local frame_count = 0 -- how many frames of her own she has had (her first one i
 -- M.reframe gave her a new frame: the next placement goes out after an F line (the add-on's astra_provider_rebase), so her
 -- engine moves her whole state along instead of reading a jump - her hair and particles left at the old numbers
 local rebase_pending = false
+local rebase_from = nil -- the frame the engine last heard her in, while rebase_pending: its F line turns from there
 
 local function log(fmtstr, ...)
     print(string.format("[AstraUE] " .. fmtstr .. "\n", ...))
@@ -1957,6 +2008,7 @@ local function tick()
                 at.Z - (hu and hu.Z or 1) * half, hu and hu.X, hu and hu.Y, hu and hu.Z)
             if F ~= M.frame then
                 M.reframe(her, M.frame, F)
+                if not rebase_pending then rebase_from = M.frame end
                 rebase_pending = true
                 if M.frame == nil then
                     log("his up is %.1f degrees off the world's (a planet?): she follows his own up from here",
@@ -2015,7 +2067,7 @@ local function tick()
     end
     -- her placement first, then her cues (her puff in is thrown where this frame puts her), the camera last (the
     -- engine draws when the camera comes)
-    if send("V 1\n" .. sun_line(now, tracer_actor) .. (rebase_pending and "F\n" or "") .. M.avatar_line(her) .. cues ..
+    if send("V 1\n" .. sun_line(now, tracer_actor) .. (rebase_pending and M.rebase_line(rebase_from, M.frame) or "") .. M.avatar_line(her) .. cues ..
         M.camera_line(frame, loc, rot, send_fov, send_horizontal, cache.aspect, cache.near, M.frame)) then
         stats.sent = stats.sent + 1
         rebase_pending = false
