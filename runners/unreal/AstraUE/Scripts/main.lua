@@ -42,6 +42,10 @@ M.KEEP = 160.0                  -- her personal space: she never comes closer to
 M.FOLLOW_START = 350.0          -- how far he may walk off before she comes along
 M.ROAM_RADIUS = 500.0           -- how far from him she strolls on her own while he stands (0: she stays put)
 M.MAX_SPEED = 700.0             -- her top speed (cm/s) - unless he is faster (the top-speed rule in M.follow)
+M.RUN_TOP = 520.0               -- cm/s times her size: her run looks natural up to this (her run cycle's own stride;
+                                 -- faster, the engine's next gait looked wrong): beside a big player she runs at most
+                                 -- this, never under the standard 1.25 x MAX_SPEED, and falls behind a faster run
+                                 -- rather than sprint unnaturally (Astroneer, 2.26: 11.8 m/s behind his 13.3)
 M.TELEPORT = 3000.0             -- further than this from him: she is put near him, in a puff (times his size, never
                                  -- less: beside a big player 30 m was 13 m of a person's - Astroneer, 2.26 - and the
                                  -- Unity games' own 20-60 m are a person's metres)
@@ -1350,6 +1354,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             -- once he is TELEPORT away)
             -- (beside a bigger player: + 100 and 1.25 x MAX_SPEED times his size)
             local top, w = math.max(M.MAX_SPEED, math.min(rv + 100 * big, M.MAX_SPEED * 1.25 * big)), hypot(wx, wy)
+            top = math.min(top, math.max(M.MAX_SPEED * 1.25, M.RUN_TOP * (s.scale or 1)))
             if w > top then wx, wy = wx * top / w, wy * top / w end
         end
     elseif s.mode == "roam" then

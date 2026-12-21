@@ -409,6 +409,13 @@ do
     check(top <= M.MAX_SPEED * 1.25 * 2.25 + 1, string.format("... never faster than 1.25 x MAX_SPEED times his size (%.0f cm/s)", top))
     closed, top = chase(400, 1000, 3, 1)
     check(top <= M.MAX_SPEED + 1, string.format("10 m behind a standard 4 m/s runner she keeps to MAX_SPEED (%.0f cm/s)", top))
+    -- her run looks natural only up to RUN_TOP times her size: behind a big player's 13.3 m/s run she runs at most that
+    -- and falls behind (later put near him), never sprints after him; beside a standard player nothing changes
+    local _, top133 = chase(1330, 0, 8, 2.26)
+    check(top133 <= M.RUN_TOP * 2.26 + 1 and top133 >= M.RUN_TOP * 2.26 - 50,
+        string.format("behind a 2.26 player's 13.3 m/s run she runs at her natural top, %.0f cm/s (%.0f)", top133, M.RUN_TOP * 2.26))
+    local _, top8 = chase(800, 1000, 4, 1)
+    check(top8 >= M.MAX_SPEED * 1.25 - 1, string.format("behind a standard 8 m/s runner her top is still 1.25 x MAX_SPEED (%.0f cm/s)", top8))
 end
 
 do
