@@ -35,9 +35,14 @@ namespace carry
 		return s;
 	}
 
+	constexpr double kLeastS = 0.05;
+
 	/// Did she GO from `then` to `now`, in one frame of coordinates - or was she put there (a teleport)? As far as her own
 	/// speed takes her in the time between, twice over (a speed is of one moment, a time is in whole milliseconds), and
-	/// `stride` metres more.
+	/// `stride` metres more. The time is when each ARRIVED here, not the game's: a camera held up on its way comes right
+	/// before the next one, a whole step of hers apart (at 400 m/s, 7 m within 4 ms: taken for a teleport, her older picture
+	/// jumped aside for a frame). So never less than kLeastS: at a walk that is half a metre, in a dive some metres nobody
+	/// is put by.
 	inline bool went(const Seen &then, const Seen &now, double stride)
 	{
 		if (then.epoch != now.epoch)
@@ -45,7 +50,7 @@ namespace carry
 		double d2 = 0;
 		for (int i = 0; i < 3; ++i)
 			d2 += (now.feet[i] - then.feet[i]) * (now.feet[i] - then.feet[i]);
-		const double dt = std::clamp(double(std::abs(now.at_ms - then.at_ms)) * 1e-3, 0.0, 0.25);
+		const double dt = std::clamp(double(std::abs(now.at_ms - then.at_ms)) * 1e-3, kLeastS, 0.25);
 		const double most = stride + 2.0 * double(std::max(then.speed, now.speed)) * dt;
 		return d2 <= most * most;
 	}
