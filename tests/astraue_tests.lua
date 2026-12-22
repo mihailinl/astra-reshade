@@ -569,6 +569,94 @@ do
     check(her.teleports == before + 1 and her.puffs_in == 2 and near(her.z, -1000), "a floor apart: VANISH later she is put on his floor")
 end
 
+-------------------------------------------------------------------------------- his flight: a pod, a rocket, a long fall
+do
+    -- flat ground at z = 0, found only within a trace's reach (as in a game: nothing under a pod high up)
+    local function flat_ground(_, _, from, to) return from >= 0 and to <= 0 and 0 or nil end
+    local FPS = 60
+
+    -- a landing pod: no fall reported, 0..580 m/s in 6 s and back to none over the ground, 150 m/s sideways with it
+    local her, now = fresh_her(), 0
+    local p = { x = 0, y = 0, z = 250000, yaw = 0, vx = 0, vy = 0, falling = false, half_height = 150 }
+    local function step(ground) now = now + 1 / FPS; M.follow(her, p, 1 / FPS, now, ground) end
+    for _ = 1, 60 do step(flat_ground) end
+    local puffs, vz, most_apart, flew_at, slow_flying, seen = her.puffs_out, 0, 0, nil, 0, 0
+    while p.z > 0 do
+        vz = math.min(58000, vz + 9700 / FPS, math.sqrt(2 * 30000 * p.z) + 100)
+        p.z = math.max(0, p.z - vz / FPS)
+        p.x = p.x + math.min(vz, 15000) / FPS
+        step(flat_ground)
+        if her.airborne then
+            flew_at = flew_at or vz
+            seen = seen + 1
+            if seen > 2 * FPS then most_apart = math.max(most_apart, math.sqrt(dist(her, p) ^ 2 + (her.z - p.z) ^ 2)) end
+            if vz > 5000 and her.speed < 0.6 * vz * 0.01 then slow_flying = slow_flying + 1 end
+        end
+    end
+    check(flew_at ~= nil and flew_at < 9000, "a landing pod: she flies beside him soon after it is fast: " .. tostring(flew_at))
+    check(her.puffs_out == puffs, "a landing pod: not one puff on the way down: " .. (her.puffs_out - puffs))
+    check(most_apart < 700, string.format("a landing pod: beside him all the way, sideways too: %.0f cm", most_apart))
+    check(slow_flying == 0, "a landing pod: her speed is his whole one, down with it: " .. slow_flying)
+    for _ = 1, 3 * FPS do step(flat_ground) end
+    check(her.puffs_out == puffs + 1 and near(her.z, 0, 1), "landed: one puff, on the ground: " .. (her.puffs_out - puffs))
+    check(not her.airborne and not her.flying and her.speed < 3 and dist(her, p) < 900, "landed: she stands beside him")
+end
+
+do
+    -- not a flight: a jump, a fall of 20 m, a run down a steep slope; and he falls off a cliff she stands on
+    local function flat_ground(_, _, from, to) return from >= 0 and to <= 0 and 0 or nil end
+    local function run(falling, z_at, seconds, ground)
+        local her, now = fresh_her(), 0
+        local p = { x = 0, y = 0, z = z_at(0), yaw = 0, vx = 0, vy = 0, falling = falling }
+        for _ = 1, 60 do now = now + 1 / 60; M.follow(her, p, 1 / 60, now, ground) end
+        local flew = false
+        for i = 1, seconds * 60 do
+            p.z, now = z_at(i / 60), now + 1 / 60
+            M.follow(her, p, 1 / 60, now, ground)
+            flew = flew or her.airborne or her.flying
+        end
+        return flew, her
+    end
+    for _, falling in ipairs({ true, false }) do -- (a pawn with no CharacterMovement never says it falls)
+        check(not run(falling, function(t) return math.max(0, 900 * t - 490 * t * t) end, 3, flat_ground), "a jump is no flight")
+        check(not run(falling, function(t) return math.max(-2000, -490 * t * t) end, 3, nil), "a fall of 20 m is no flight")
+        check(not run(falling, function(t) return -1500 * t end, 3, nil), "down at 15 m/s is no flight")
+    end
+    local flew, her = run(true, function(t) return -490 * t * t end, 6, flat_ground)
+    check(not flew and near(her.z, 0, 1), "he falls off a cliff she stands on: she stays on it")
+
+    -- he is moved 100 m up in one frame (a fast travel): a puff there within a third of a second, no flight
+    local n
+    flew, her = run(false, function(t) n = t > 1 and 10000 or 0; return n end, 2, nil)
+    check(not flew and her.puffs_out == 1 and near(her.z, 10000, 1), "a fast travel is a puff, not a flight: " .. her.puffs_out)
+end
+
+do
+    -- a new frame of his up in the middle of a flight: she goes on beside him, at the same place in the world
+    local her, now, z = fresh_her(), 0, 500000
+    local tilt = math.rad(20)
+    local F = M.next_frame(nil, 0, 0, z, 0, math.sin(tilt), math.cos(tilt))
+    check(F ~= nil, "a frame of his up, tilted")
+    local frame = nil
+    local function step()
+        now, z = now + 1 / 60, z - 200
+        local x, y, lz = M.to_local(frame, 0, 0, z)
+        M.follow(her, { x = x, y = y, z = lz, yaw = 0, vx = 0, vy = 0, falling = false }, 1 / 60, now, nil)
+    end
+    for _ = 1, 180 do step() end
+    check(her.airborne, "she flies before the new frame")
+    local ax, ay, az = M.to_world(frame, her.x, her.y, her.z)
+    M.reframe(her, frame, F)
+    frame = F
+    local puffs = her.puffs_out
+    step()
+    local bx, by, bz = M.to_world(frame, her.x, her.y, her.z)
+    check(math.abs(bx - ax) < 10 and math.abs(by - ay) < 10 and near(bz - az, -200, 10),
+        string.format("a new frame moves her only as he goes: %.1f %.1f %.1f", bx - ax, by - ay, bz - az))
+    for _ = 1, 30 do step() end
+    check(her.airborne and her.puffs_out == puffs and near(her.speed, 120, 2), "and she flies on, at his speed: " .. her.speed)
+end
+
 -------------------------------------------------------------------------------- 0.2.5: one speed, no second filter (C)
 do
     -- the speed reported to the engine must be the SAME quantity that moves her: recompute her real
