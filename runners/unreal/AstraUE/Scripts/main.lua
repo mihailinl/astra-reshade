@@ -250,17 +250,20 @@ M.REST = true
 M.AFK_AFTER = 45.0              -- seconds he stood without moving his view
 M.AFK_TURN = 5.0                -- degrees: his view moved
 M.REST_CHANCE = 0.12            -- each time a stroll is due: she sits down instead...
-M.OWN_CHANCE = 0.18             -- ...or does something of her own
+M.OWN_CHANCE = 0.35             -- ...or does something of her own
 M.REST_EVERY = 240.0            -- seconds from one rest's beginning to the next at least
-M.OWN_AFTER = 180.0             -- something of her own: not before he has been away this long...
-M.OWN_EVERY = 420.0             -- ...and this long from one to the next, whether he was back meanwhile or not
-M.CAMERA_CHANCE = 0.4           -- it is a visit to his lens this often, when there is a place before it
+M.OWN_AFTER = 60.0              -- something of her own: not before he has been away this long (early: a game's own
+                                -- character soon takes something out or turns the view)...
+M.OWN_EVERY = 600.0             -- ...and this long from one to the next, whether he was back meanwhile or not
+M.CAMERA_CHANCE = 0.6           -- it is a visit to his lens this often...
+M.VISIT_WAITS = 120.0           -- ...no place before it, or no way there: she strolls on and tries again from elsewhere,
+                                -- for this long, before she warms up instead
 M.REST_MIN, M.REST_MAX = 45.0, 130.0 -- how long a rest lasts
 M.PLAY_SECONDS = 20.5           -- how long she stands for the warm-up
 M.VISIT_SECONDS = 12.0          -- how long she stands before his lens
 M.LIE_CHANCE = 0.15             -- on open floor she lies down rather than sits, this often, where there is room...
 M.LIE_ROOM = 75.0               -- ...so far to each side of her feet
-M.LENS_OFF = 60.0               -- before his lens she stands this far from it...
+M.LENS_OFF = 40.0               -- before his lens she stands this far from it...
 M.LENS_TILT = 35.0              -- ...one tilted more than this (degrees) has no place before it...
 M.LENS_LOW, M.LENS_HIGH = 110.0, 210.0 -- ...and her face has to come this high over her ground to be in its picture
 M.REST_STILL = 0.5              -- she has stood this long before she sits: told so while she still walks up to her spot,
@@ -1421,7 +1424,7 @@ function M.find_lens(s, p, sweep, ground)
         local sx, sy = x - s.x, y - s.y
         local u = clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
         local there = hypot(x - p.x, y - p.y)
-        if there < 40 * k or hypot(s.x + sx * u - p.x, s.y + sy * u - p.y) < math.min(there, hypot(s.x - p.x, s.y - p.y)) - 10 then
+        if there < 25 * k or hypot(s.x + sx * u - p.x, s.y + sy * u - p.y) < math.min(there, hypot(s.x - p.x, s.y - p.y)) - 10 then
             return nil
         end
     end
@@ -1569,12 +1572,15 @@ local function pick_rest(s, p, sweep, ground, keep, roam_radius, ds)
         go_rest(s, to)
         return true
     elseif r < M.REST_CHANCE + M.OWN_CHANCE and s.away_for >= M.OWN_AFTER and (s.own_again or 0) <= 0 then
-        s.own_again = M.OWN_EVERY
-        local to = rand01(s) < M.CAMERA_CHANCE and M.find_lens(s, p, sweep, ground) or nil
-        if to ~= nil then
+        if rand01(s) < M.CAMERA_CHANCE and s.visit_since == nil then s.visit_since = s.away_for end
+        if s.visit_since ~= nil and s.away_for - s.visit_since <= M.VISIT_WAITS then
+            local to = M.find_lens(s, p, sweep, ground)
+            if to == nil then return false end
+            s.own_again, s.visit_since = M.OWN_EVERY, nil
             go_rest(s, to)
             return true
         end
+        s.own_again, s.visit_since = M.OWN_EVERY, nil
         s.rest_said = (s.rest_said or "") .. "T rest_play\n"
         s.idle_left = M.PLAY_SECONDS
         return true
@@ -1818,6 +1824,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     end
     s.rest_again = math.max(0, (s.rest_again or 0) - dt)
     s.own_again = math.max(0, (s.own_again or 0) - dt)
+    if s.away_for < M.AFK_AFTER then s.visit_since = nil end
     -- on her way to his lens, the one time she comes into his personal space of her own will: he is not there. He is
     -- back: she leaves it
     local visiting = s.mode == "roam" and s.rest_to ~= nil and s.rest_to.token == "rest_camera"

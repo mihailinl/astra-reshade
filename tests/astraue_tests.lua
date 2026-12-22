@@ -3022,7 +3022,7 @@ do
             end
         end
     end
-    check(visits >= 4 and visits < plays_ * 2 and before, string.format("away: now and then she stands before his lens, facing it (%d times; %d warm-ups)", visits, plays_))
+    check(visits >= 4 and plays_ >= 2 and before, string.format("away: now and then she stands before his lens, facing it (%d times; %d warm-ups)", visits, plays_))
     check(stays, "away: she stays there her while")
     check(nearest >= M.LENS_OFF - 10, string.format("away: never through him (%.0f)", nearest))
     -- he is back (he turns his view): she goes, at once, and out of his face
