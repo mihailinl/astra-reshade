@@ -374,6 +374,51 @@ function M.size_for(half_height, tall)
     return math.max(M.SIZE_LIMITS[1], math.min(M.SIZE_LIMITS[2], his / (2 * M.REF_HALF_HEIGHT)))
 end
 
+--- His capsule's half height as he STANDS: what her size and her distances go by. A Character's crouch, slide or crawl
+--- shrinks the capsule itself (88 cm to 40 by default), and by that reading she halved beside every player who crouched.
+--- So: the tallest the capsule of this pawn has been, times the scale it has now - a pawn scaled down does shrink, another
+--- pawn starts over. One first seen crouched is taken for the last one's height, else a standard character's, until he
+--- stands; no capsule (a vehicle): the last one's still. w: the memory (any table); half: the capsule's now, scaled;
+--- scale: its component's; crouched: ACharacter's bIsCrouched. nil: no capsule was ever read.
+function M.standing(w, pawn, half, scale, crouched)
+    if type(half) ~= "number" or not (half > 0) then return w.half end
+    if type(scale) ~= "number" or not (scale > 1e-3) then scale = 1 end
+    if pawn ~= w.pawn then w.pawn, w.tallest = pawn, nil end
+    if crouched and w.tallest == nil then
+        w.half = w.half or M.REF_HALF_HEIGHT * scale
+        return w.half
+    end
+    local own = half / scale
+    if w.tallest == nil or own > w.tallest + 0.5 then w.tallest = own end
+    w.half = w.tallest * scale
+    return w.half
+end
+
+--- Her size, a frame on: the first known one at once; a new one only once it has held for SIZE_HOLD, then smoothly
+--- (as the Unity runner sizes her), or at once while she is out of sight in her puff. wanted nil: not known, she keeps hers.
+M.SIZE_HOLD = 1.0 -- s
+M.SIZE_TAU = 0.35 -- s
+function M.size_step(s, wanted, dt, hidden)
+    if wanted == nil then
+        s.scale = s.scale or 1
+        return
+    end
+    if s.size_to == nil or hidden then
+        s.scale, s.size_to, s.size_next, s.size_held = wanted, wanted, wanted, 0
+        return
+    end
+    if math.abs(wanted - s.size_next) > 0.03 * s.size_next then
+        s.size_next, s.size_held = wanted, 0
+    elseif s.size_next ~= s.size_to then
+        s.size_held = s.size_held + dt
+        if s.size_held >= M.SIZE_HOLD then s.size_to = s.size_next end
+    end
+    if s.scale ~= s.size_to then
+        s.scale = s.size_to + (s.scale - s.size_to) * math.exp(-dt / M.SIZE_TAU)
+        if math.abs(s.scale - s.size_to) < 0.002 then s.scale = s.size_to end
+    end
+end
+
 --- His head, for her to look at and for her engine to know where he is (the add-on's astra_provider_look): EYES of his
 --- height over his feet, in her frame - or nil, the camera: no actor or no capsule to read it from, or the camera is
 --- his own eyes (first person: within EYES_NEAR of his head; once it counts as his eyes, until past EYES_FAR, so a camera
@@ -843,11 +888,17 @@ function M.surface(ground, x, y, feet, top, bottom, big)
     return up, true
 end
 
+--- His standing height against a standard character's (1: unknown).
+function M.his_scale(p)
+    local half = p.standing or p.half_height
+    return type(half) == "number" and half > 0 and half / M.REF_HALF_HEIGHT or 1
+end
+
 function M.update_ground(s, p, now, ground, force)
     s.trace = s.trace or {}
     local g = s.trace
     if ground ~= nil and now ~= nil and (force or M.should_trace(g, now, s.x, s.y)) then
-        local big = math.max(1, (p.half_height and p.half_height > 0) and p.half_height / M.REF_HALF_HEIGHT or 1)
+        local big = math.max(1, M.his_scale(p))
         local top = math.max(s.z, p.z) + M.TRACE_UP * big
         local bottom = math.min(s.z, p.z) - M.TRACE_DOWN * big
         local z, risen = M.surface(ground, s.x, s.y, s.z, top, bottom, big)
@@ -1738,7 +1789,7 @@ end
 
 --- One frame of her follow brain (follow.hpp's step, in UE centimetres). s: her state (any table: the fields she needs
 --- are added); p: the player {x, y, z (feet), yaw (where he looks), falling, half_height (optional: the pawn's capsule
---- half-height, for scale), from_camera (his position is the camera's: no actor), vx, vy (the glue's measure of his
+--- half-height as it is now), standing (optional: that of him standing, for scale - M.standing), from_camera (his position is the camera's: no actor), vx, vy (the glue's measure of his
 --- velocity - raw facts for its log; the brain samples his pace from his position itself, over SAMPLE_EVERY, never
 --- frame to frame, as follow.hpp does)}; dt seconds; now: a clock (seconds); ground: a line trace down (optional:
 --- without it she stands on the player's ground); sweep(x1, y1, x2, y2) -> blocked, time (optional: without it -
@@ -1749,8 +1800,10 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     ready(s)
     local z_of = ground
     -- scale-aware distances (F): a smaller/taller capsule than the reference keeps her proportionally nearer/further
-    local ds = (p.half_height and p.half_height > 0) and (p.half_height / M.REF_HALF_HEIGHT) or 1.0
-    s.scale = M.size_for(p.half_height, p.tall) -- and her own size, when he is far from a human's (M.size_for)
+    local ds = M.his_scale(p)
+    -- and her own size, when he is far from a human's (M.size_for)
+    local half = p.standing or p.half_height
+    M.size_step(s, half and half > 0 and M.size_for(half, p.tall) or nil, math.max(0, math.min(dt, 0.1)), s.vanish_left > 0)
     local keep, follow_start, roam_radius = M.KEEP * ds, M.FOLLOW_START * ds, M.ROAM_RADIUS * ds
     -- what she may go above him scales with his size as her distances do (never below a standard character's): she is
     -- as big as he is, and behind a big player's 7.8 m/s walk (Astroneer, ds about 2.25) a standard + 100 cm/s closed
@@ -2148,6 +2201,7 @@ local pipe, next_open = nil, 0
 local pc, next_find = nil, 0
 local cache = { at = -1, paused_at = -1, project_misses = 0, project_next = -1 }
 local her = { placed = false, x = 0, y = 0, z = 0, yaw = 0, v = 0, vx = 0, vy = 0, speed = 0 }
+local his_height = {} -- M.standing's memory: how tall this pawn stands
 local puffs_seen = {} -- M.puff_lines' memory: her puff counts already sent as cue lines
 local last_frame, own_frame, frame_counter = -1, 0, nil
 local stats = { frames = 0, sent = 0, cost = 0, logged_at = 0, errors = 0 }
@@ -2292,8 +2346,13 @@ local function refresh_cache(now, pcm, pawn)
     end
     cache.half_height = 0
     pcall(function() cache.half_height = pawn.CapsuleComponent:GetScaledCapsuleHalfHeight() end)
-    if cache.half_height ~= cache.said_half or pawn ~= cache.tall_of then
-        cache.said_half, cache.tall_of = cache.half_height, pawn
+    local scale, crouched = nil, false
+    pcall(function() scale = pawn.CapsuleComponent:K2_GetComponentScale().Z end)
+    pcall(function() crouched = pawn.bIsCrouched == true end)
+    cache.standing = M.standing(his_height, pawn, cache.half_height, scale, crouched)
+    -- (his mesh is read again for another pawn or another standing height, never at a crouch)
+    if cache.half_height > 0 and (cache.standing ~= cache.said_half or pawn ~= cache.tall_of) then
+        cache.said_half, cache.tall_of = cache.standing, pawn
         -- his mesh's height (M.size_for): its LOCAL bounds, upright whatever the world's up (his actor's world bounds
         -- read 94698 cm on Astroneer's planet - a tilted box round components far from him), times its scale
         cache.tall = nil
@@ -2319,8 +2378,12 @@ local function refresh_cache(now, pcm, pawn)
             if t then how = string.format("%s; his box %.0f cm", how, t * sz) end
             cache.tall = M.his_height(t and t * sz, bones and bones * sz)
         end)
-        log("the player's capsule: half height %.0f cm, his mesh %s tall (%s): her size x%.2f", cache.half_height,
-            cache.tall and string.format("%.0f cm", cache.tall) or "unknown", how, M.size_for(cache.half_height, cache.tall))
+        log("the player's capsule: half height %.0f cm%s, his mesh %s tall (%s): her size x%.2f", cache.standing,
+            crouched and " standing (he crouches)" or "", cache.tall and string.format("%.0f cm", cache.tall) or "unknown", how,
+            M.size_for(cache.standing, cache.tall))
+    elseif not (cache.half_height > 0) and pawn ~= cache.said_none then
+        cache.said_none = pawn
+        log("the player has no capsule to read: her size stays")
     end
 end
 
@@ -2728,7 +2791,7 @@ local function tick()
                 end
             end
             p = { x = px, y = py, z = pz, up = up, yaw = yaw, vx = vx, vy = vy, falling = falling,
-                half_height = cache.half_height, tall = cache.tall, view = rot.Yaw }
+                half_height = cache.half_height, standing = cache.standing, tall = cache.tall, view = rot.Yaw }
             source, tracer_actor = (actor == pawn and "pawn" or "view target"), actor
         else
             actor = nil -- stopped answering mid-frame (gone): fall through to the camera-only placement
@@ -2763,7 +2826,7 @@ local function tick()
     -- her route to him (M.follow steers only by the path's bends, the corners round what stands between them - her
     -- place beside him is her own)
     local nav = nav_update(tracer_actor, her.x, her.y, her.z, p.x, p.y, p.z, now)
-    M.follow(her, p, dt, her_now, trace_down(tracer_actor), capsule_sweep(tracer_actor, p.half_height), nav)
+    M.follow(her, p, dt, her_now, trace_down(tracer_actor), capsule_sweep(tracer_actor, p.standing or p.half_height), nav)
     if her.put_said then
         log("%s", her.put_said)
         her.put_said = nil
@@ -2801,13 +2864,14 @@ local function tick()
             log("her frame: his up %.3f %.3f %.3f at %.0f %.0f %.0f (%d frames so far)", M.frame.ez[1], M.frame.ez[2], M.frame.ez[3],
                 M.frame.ox, M.frame.oy, M.frame.oz, frame_count)
         end
-        log("frame %d  camera %.0f %.0f %.0f  pitch %.1f yaw %.1f roll %.1f  fov %.1f%s, drawn %s  %s %.0f %.0f %.0f%s %.0f cm/s  her %.0f %.0f %.0f %s %.0f cm/s, %d teleports  ground %s (%d traces, %d missed, %d objects, %d from higher)  collide %s (%d blocked, %d stuck)  %.3f ms/frame",
+        log("frame %d  camera %.0f %.0f %.0f  pitch %.1f yaw %.1f roll %.1f  fov %.1f%s, drawn %s  %s %.0f %.0f %.0f%s %.0f cm/s  her %.0f %.0f %.0f %s %.0f cm/s, %d teleports  ground %s (%d traces, %d missed, %d objects, %d from higher)  collide %s (%d blocked, %d stuck)  %.3f ms/frame  her size x%.2f, his capsule %.0f of %.0f cm",
             frame, loc.X, loc.Y, loc.Z, rot.Pitch, rot.Yaw, rot.Roll, fov, cache.horizontal and "h" or "v",
             tan_v ~= nil and string.format("%.1fv", send_fov) or "not measured", source, p.x, p.y, p.z,
             p.falling and " (falling)" or "", math.sqrt(p.vx * p.vx + p.vy * p.vy), her.x, her.y, her.z, her.mode or "-", her.speed * 100,
             her.teleports or 0, t.z ~= nil and string.format("%.0f", t.z) or "the player's", t.traces or 0,
-            t.misses or 0, t.objects or 0, t.risen or 0, sweep_broken and "off (threw)" or (capsule_sweep(tracer_actor, p.half_height) and "on" or "off"),
-            her.blocked_frames or 0, her.stuck_teleports or 0, stats.frames > 0 and stats.cost * 1000 / stats.frames or 0)
+            t.misses or 0, t.objects or 0, t.risen or 0, sweep_broken and "off (threw)" or (capsule_sweep(tracer_actor, p.standing or p.half_height) and "on" or "off"),
+            her.blocked_frames or 0, her.stuck_teleports or 0, stats.frames > 0 and stats.cost * 1000 / stats.frames or 0,
+            her.scale or 1, cache.half_height or 0, cache.standing or 0)
         stats.frames, stats.cost = 0, 0
     end
 end
