@@ -2,11 +2,8 @@
 # §5 (b)). It switches on by itself while Cyberpunk holds her, above whatever pack her character
 # wears, and off when the game lets go. On the desktop and in every other game she keeps the smoke.
 #
-# The owner liked her picture lagging under a loaded GPU (2026-12-06: «очень прикольный эффект
-# глитча от лагов … чтобы было что-то наподобие капри, что периодически глитчит и при телепортации
-# не взрыв дыма, а глитч»), and not a drawn glitch with colours of its own (2026-12-07: «глитч был
-# из её цветов… оставляла после себя артефакты и что-то типо гостинга»), nor a lag alone («почти
-# незаметный… просто просадка фпс»). So in Night City:
+# A glitch, not a puff of smoke, and made of her own colours: bands and colours drawn over her read as
+# a foreign effect, and a lag alone as a drop in the frame rate. So in Night City:
 #
 # - she vanishes in a glitch where she stood (`teleport_out`) and arrives in one (`teleport_in`);
 # - a change of character glitches her away and the new one in the same way (`change_cover`);
@@ -19,15 +16,18 @@
 # same over any pack her character wears; a row named like one below it wins (`lay_game_axis`).
 #
 # And her SEAT (0.4.0): in V's car she sits as in a car, legs forward, not on a chair — the chair sit
-# put her feet out under Cyberpunk's low cars (2026-12-07). `clips/car_seat.LICENSE.txt` says what the
-# clip is made from (CC0) and `../tools/make_car_seat.py` makes it.
+# put her feet out under Cyberpunk's low cars. The clip is made from a CC0 one by
+# `../tools/make_car_seat.py`.
 #
 # And V's state (0.5.0): on guard by V in a fight, standing quietly in a scene that holds V; and
-# (0.6.0) crouching when V crouches and flinching when he is hurt (`clips/ual1.glb`, CC0,
-# `clips/ual1.LICENSE.txt`); and (0.7.0) a trail of her own pictures while a Sandevistan slows the
-# world, poses in the photo mode (`clips/ual2.glb`, CC0, `clips/ual2.LICENSE.txt`), and V down: she
+# (0.6.0) crouching when V crouches and flinching when he is hurt (`clips/ual1.glb`, CC0);
+# and (0.7.0) a trail of her own pictures while a Sandevistan slows the
+# world, poses in the photo mode (`clips/ual2.glb`, CC0), and V down: she
 # glitches hard and crouches by him; and (0.8.0) she stands still while V pets her, (0.9.0) her head going with
 # his palm.
+#
+# What each clip of ours is made from is said in `<clip>.LICENSE.txt`: beside the clip in the repository, in
+# `LICENSES/` in the release.
 #
 # Install: the release carries it (`tools/astrapack.py` packs this folder as a content bundle, Astra's launcher puts
 # it into the companion's inbox, `${astra_pack_inbox}`); by hand, the same file dropped into
@@ -65,7 +65,7 @@ fade_out = 0.2
 
 # One burst as she arrives, 0.75 s, then she is left as she is: the game says the teleport is over
 # a whole second after (the follower's PUFF_DONE, timed for a smoke cloud to drift away), and a
-# glitch that long was «слегка долговата» (the owner, 2026-12-07).
+# glitch that long is too long.
 [effects.glitch_in.glitch]
 fps = 12.0
 lag = [0.04, 0.1]
@@ -159,11 +159,10 @@ to = "slow_trail"
 # A Sandevistan (a Kerenzikov, a bullet time) slows Night City, and her body with it: her engine
 # raises `world_rate` from the provider's world time (`core.cpp` say_world_rate; 1 at its own rate).
 # While the world is slow she leaves a ghost of her last picture behind as she or the camera moves —
-# her own colours, the `echo` of her glitches (the plan of 2026-12-07: «замедляется вместе с миром +
-# шлейф из своих же кадров»). The scanner slows the world too (to 0.15, 2026-12-08), but it is a
+# her own colours, the `echo` of her glitches. The scanner slows the world too (to 0.15), but it is a
 # look, not a move: no trail while `vision` is up. The ghost is her picture of the glitch frame
 # before, and her glitch frames run on her body's time: how far behind her it stays is 1/`fps` of
-# HER motion. 40 kept it a 40th of her second behind - under her, unseen (live 2026-12-08); 10 keeps
+# HER motion. 40 kept it a 40th of her second behind - under her, unseen; 10 keeps
 # it a tenth behind (0.35 m at a run: within the quarter of her height her cropped picture leaves a
 # ghost, `ECHO_REACH`), a new one every half a wall second at 0.2.
 [effects.slow_trail]
@@ -223,7 +222,7 @@ to = "sign"
 # ── V down: a hard glitch (0.7.0) ─────────────────────────────────────────────
 # His health at nothing (`health`, said at the ends always): her picture breaks up hard, once, for
 # 1.6 s — her own picture only, as all her glitches here: it lags, its ghost stays, its pieces are
-# left out of place (no drawn bands or colours, the owner's rule of 2026-12-07). Back to `none` when
+# left out of place (no drawn bands or colours). Back to `none` when
 # he has health again (a loaded save).
 [effects.glitch_down]
 kind = "glitch"
@@ -337,8 +336,7 @@ source = "Idle_Loop"
 loop   = true
 fade   = 0.5
 
-# In a fight she stands on guard by V (the owner, 2026-12-07: «в бою — настороженная стойка
-# рядом»), and keeps out of it. A STANDING pose: left the moment she moves, so her gait takes over
+# In a fight she stands on guard by V, and keeps out of it. A STANDING pose: left the moment she moves, so her gait takes over
 # from her default state, and taken again when she stops.
 [states.cp_alert]
 clip = "cp_alert"
@@ -373,7 +371,7 @@ to   = "@default"
 # When V crouches (`locomotion == 1`; a crouched sprint, 12, she runs as V does) she crouches beside
 # him, and sneaks crouched when he moves. Quaternius, Universal Animation Library (CC0), the in-place
 # clips. The sneak's tempo follows her speed as her walk's does: its own pace is 0.75 m/s against
-# the walk's 0.975 (measured on the clips' root motion, UAL1_Standard_RM.glb, 2026-12-08), so it
+# the walk's 0.975 (measured on the clips' root motion, UAL1_Standard_RM.glb), so it
 # stands at 0.77 of the walk's `at` (0.7 in the engine's set) — a first fit, unseen in the game yet.
 [[clips]]
 name   = "cp_crouch"
@@ -561,11 +559,10 @@ except = ["seat", "cp_hurt"]
 
 # ── The photo mode: she poses (0.7.0) ─────────────────────────────────────────
 # The world stands still in the game's photo mode and so does she, wherever the drone camera flies
-# (`core.cpp`) — and she POSES, not stands (the plan of 2026-12-07: «меняет позы, а не стоит
-# столбом»): one held a while, then another, never the same twice running, so the player finds the
-# one to keep. Her own moves (the engine's, `builtin:nayu-anims/<file>`: a hand at her chin, shy,
+# (`core.cpp`) — and she POSES, not stands: one held a while, then another, never the same twice
+# running, so the player finds the one to keep. Her own moves (the engine's, `builtin:nayu-anims/<file>`: a hand at her chin, shy,
 # sitting on the ground, dancing) and Quaternius' arms folded (UAL2, CC0). Picked from the poses she
-# HOLDS (offscreen sheet, 2026-12-08); a stretch, a wave and a lean are moves, not poses.
+# HOLDS; a stretch, a wave and a lean are moves, not poses.
 [[clips]]
 name = "cp_photo_think"
 file = "builtin:nayu-anims/think_loop.fbx"

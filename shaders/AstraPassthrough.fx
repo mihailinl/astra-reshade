@@ -197,9 +197,9 @@ uniform float DepthBias < ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step 
 	ui_tooltip = "How far behind the game's surface she may still show (her feet on the ground)."; > = 0.04;
 uniform float SlopeBias < ui_type = "drag"; ui_min = 0.0; ui_max = 40.0; ui_step = 0.1; ui_label = "Depth bias per grazing slope"; > = 0.0;
 uniform float MaxBias < ui_type = "drag"; ui_min = 0.1; ui_max = 10.0; ui_step = 0.1; ui_label = "Largest depth bias (m)"; > = 3.0;
-// 0.45: at night she keeps ~74 % of her own brightness (0.3 kept 83 %: lit up against W3's night; 1.0 kept 42 %: "too
-// dark, not natural any more" - the owner chose between the two, 2026-12-08: "like 30 % but slightly darker"). In
-// daylight the two are the same: the light around her never brightens her past her engine's picture (LightGainMax).
+// 0.45: at night she keeps ~74 % of her own brightness (0.3 kept 83 %: lit up against W3's night; 1.0 kept 42 %: too
+// dark, no longer natural). In daylight the two are the same: the light around her never brightens her past her
+// engine's picture (LightGainMax).
 uniform float LightMatch < ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01; ui_label = "Match the game's lighting";
 	ui_tooltip = "Darken/tint her by the game's light around her. She is already lit (MToon) by her engine, so only partly."; > = 0.45;
 uniform float LightReference < ui_type = "drag"; ui_min = 0.1; ui_max = 1.0; ui_step = 0.01; ui_label = "Neutral brightness"; > = 0.42;
@@ -1304,7 +1304,7 @@ float4 PS_ToneCurveKeep(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Tar
 /// How far one channel of a bin may stand from the bin's luma (the game's grade tinting it), at most: past it the bins
 /// measure noise, not a grade. A dark bin has few smooth cells and the game's grain; each channel inverted through its
 /// own bins on its own, her shadows came out pink and green for the first minute after a load, until those bins settled
-/// (Cyberpunk 2077 under XeSS, 2026-12-08, shots\cp-f2-sheet.png).
+/// (Cyberpunk 2077 under XeSS).
 static const float ToneTintMax = 1.3;
 
 /// A bin of the kept curve with all three channels measured and not too old: its shown value (linear). False: not so.
@@ -1350,7 +1350,7 @@ float tone_bin(int b, float3 mask, out bool valid)
 /// bin: how far up the model's curve the bin sits, as log2 of the model's input there less the bin's scene value. The
 /// last two bins' own slope was extrapolated before: a channel whose last bin came out a little lower than the one before
 /// went flat, its inverse 4 stops up, and her white came into the night scene green, and so bright that the game's
-/// bloom, after her now, glowed around her (W3, 2026-12-07 23:53, shots\w3-step3-curve.png). The model's shoulder is the
+/// bloom, after her now, glowed around her (The Witcher 3). The model's shoulder is the
 /// same for every channel: past the top the channels part only by their own top bins.
 float tone_shape_anchor(float x0, float y0)
 {
@@ -1445,7 +1445,7 @@ float4 PS_ToneTables(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 /// This frame's scene colour per cell, for the next pass to pair with what the game shows of it: sampled AFTER her pass
 /// (ReShade's BackBuffer is the target as the passes before left it), her own pixels too. They are what the curve is
 /// for: her colours are brighter than anything of a night scene, and past its last bin the curve was the model's guess
-/// - which W3's own curve outran, her white glowing on the screen (W3, 2026-12-08, shots\w3-step3c-her.png). Her
+/// - which W3's own curve outran, her white glowing on the screen. Her
 /// pixels measure the game's curve in her very range; the pairs are the game's, whatever this effect wrote into them.
 float4 PS_ToneSamples(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
@@ -1454,8 +1454,7 @@ float4 PS_ToneSamples(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Targe
 	const float2 c = tone_cell_uv(int2(pos.xy));
 	float4 s = tone_cell(false, c);
 	// none where DebugView 6's plot is: looking at the curve must not move it (the plot is drawn in the scene, and an
-	// earlier sampling before it paired a red line's shown green with a scene green near black: W3, 2026-12-08,
-	// shots\w3-step3b-curve.png)
+	// earlier sampling before it paired a red line's shown green with a scene green near black, in W3)
 	if (DebugView == 6 && all(c >= float2(0.01, 0.50)) && all(c <= float2(0.47, 0.96)))
 		s.w = 0.0;
 	// nor a saturated cell (a channel 4x another): a game's grade mixes its channels, most of all in a saturated colour,

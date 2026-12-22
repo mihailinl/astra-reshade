@@ -173,7 +173,7 @@ void guarded_key(void *event)
 	}
 }
 
-void on_key(RED4ext::IScriptable *, RED4ext::CStackFrame *frame, void *, int64_t)
+void on_key(RED4ext::IScriptable *, RED4ext::CStackFrame *frame, void *, const RED4ext::rtti::IType *)
 {
 	RED4ext::Handle<RED4ext::IScriptable> event;
 	RED4ext::GetParameter(frame, &event);

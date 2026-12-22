@@ -19,9 +19,9 @@ ReShade (the add-on build) and `astra.addon64` are installed as for any game (th
 
 | | Cyberpunk 2077 (`cyberpunk/`) | The Witcher 3 (`witcher3/`) |
 |---|---|---|
-| game build | 2.5, DX12, `bin\x64\Cyberpunk2077.exe` | Remastered 5.02, DX12, `bin\x64_dx12\witcher3.exe` |
+| game build | 2.51 (the measurements below are 2.5's), DX12, `bin\x64\Cyberpunk2077.exe` | Remastered 5.02, DX12, `bin\x64_dx12\witcher3.exe` |
 | how the data is read | a RED4ext plugin (`AstraRED4.dll`) calls the game's RTTI: `GetCameraSystem`, the player's `GetWorldTransform`, blackboards (`UI_System.IsInMenu`), the mounting system | a script mod (`mod/modAstra`, one new `local` script, no Script Merger) writes 96 floats with a marker every tick (the marker's last value names the layout: a script from before her feet, 64 floats, is told apart in the log - install the mod and the provider from one release); `AstraW3.addon64` finds that array in the game's memory once and reads it at every Present |
-| needs | [RED4ext](https://github.com/WopsS/RED4ext) (MIT) in the game | nothing but ReShade |
+| needs | [RED4ext](https://github.com/WopsS/RED4ext) (MIT) 1.32.0 or later in the game: the first for 2.51 | nothing but ReShade |
 | camera | position + orientation; the vertical FOV `GetActiveCameraFOV` (51 on foot, 69 in a car's third person) | the camera director's position + axes; the vertical FOV from the camera's own projection of a probe point (`WorldVectorToViewRatio`): `GetFov` disagrees with it on foot |
 | near plane (measured) | 0.02 m | 0.2 m (the camera component's `nearPlane` enum reads 2) |
 | depth | reversed-Z, infinite | reversed-Z, infinite |
@@ -80,7 +80,7 @@ plugin registers nothing, the game runs as without her. A ReShade beside the exe
 hand install below) carries her in any start; the player's own ReShade alone keeps her out, armed or not. What it
 decided: `<profile>/astra-loader.log`, and for Astra's start `<profile>/astra-loader-status.json`.
 
-The game's files name its install folder, `${game_root}` (launcher 0.9.0, Astra 0.2.9): RED4ext 1.31.1's loader
+The game's files name its install folder, `${game_root}` (launcher 0.9.0, Astra 0.2.9): RED4ext 1.32.3's loader
 beside the exe and `red4ext/RED4ext.dll`, out of RED4ext's own release zip (pinned in `tools/pins.sh`), and
 `red4ext/plugins/AstraRED4/AstraRED4.dll`. A RED4ext the player already has is shared: only the plugin is placed, and
 RED4ext stays at uninstall while other plugins load through it. The plugin's folder is claimed: a hand-installed
