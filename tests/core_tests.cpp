@@ -864,6 +864,70 @@ static void test_carry()
 	CHECK(!carry::went(then, carry::seen(now, 1016), 0.75) && carry::went(then, one_frame_on(7.2, 450.0f), 0.75));
 }
 
+/// A hitch of the game in a fast run is no teleport, a jump at a walk's pace is (carry::Track).
+static void test_carry_over_a_hitch()
+{
+	struct Step { double ms, m; };
+	const auto run = [](std::initializer_list<Step> before, int frames, std::initializer_list<Step> steps, float told) {
+		carry::Track track;
+		provider::Avatar av;
+		av.speed = told;
+		double ms = 1000;
+		std::vector<carry::Seen> out;
+		const auto step = [&](const Step &s) {
+			ms += s.ms, av.pos[1] -= s.m;
+			carry::Seen seen = carry::seen(av, int64_t(ms));
+			track.next(seen);
+			out.push_back(seen);
+		};
+		for (int i = 0; i < frames; ++i)
+			for (const Step &s : before)
+				step(s);
+		for (const Step &s : steps)
+			step(s);
+		return out;
+	};
+	// a dive whose frames were timed, at the speed it had and at a tenth of it told: every picture of it is carried to every
+	// later one
+	for (const float told : {565.0f, 57.0f})
+		for (const auto &steps : {std::initializer_list<Step>{{12.7, 5.9}, {32.3, 20.4}, {6.3, 4.5}, {123.5, 5.6}, {21.7, 76.4}, {18.4, 8.3}, {15.0, 5.3}, {81.8, 57.4}},
+				 std::initializer_list<Step>{{16, 6}, {108.5, 6.1}, {32.5, 43.7}, {16, 6}}})
+		{
+			const auto seen = run({{16, 7.5}}, 40, steps, told);
+			const size_t n = seen.size();
+			for (size_t a = n - steps.size() - 1; a < n; ++a)
+				for (size_t b = a + 1; b < n; ++b)
+					CHECK(carry::went(seen[a], seen[b], carry::kStrideM));
+		}
+	// put elsewhere at a walk, right after a hitch: a teleport
+	auto seen = run({{16, 0.06}}, 40, {{123, 0.06}, {22, 76}}, 4.0f);
+	CHECK(!carry::went(seen[seen.size() - 2], seen.back(), carry::kStrideM));
+	// and in a dive: a kilometre with no hitch before it
+	seen = run({{16, 7.5}}, 40, {{16, 1000}}, 57.0f);
+	CHECK(!carry::went(seen[seen.size() - 2], seen.back(), carry::kStrideM) && seen.back().flight == 0);
+	// she has landed and walks: the run is over, a jump is a teleport again
+	seen = run({{16, 7.5}}, 40, {}, 57.0f);
+	CHECK(seen.back().flight != 0);
+	{
+		carry::Track track;
+		provider::Avatar av;
+		int64_t ms = 1000;
+		carry::Seen s, was;
+		for (int i = 0; i < 200; ++i)
+		{
+			ms += 16, av.pos[1] -= i < 40 ? 7.5 : 0.06, av.speed = 4.0f;
+			if (i < 40)
+				av.speed = 500.0f;
+			s = carry::seen(av, ms);
+			track.next(s);
+		}
+		CHECK(s.flight == 0);
+		was = s, av.pos[0] += 20, s = carry::seen(av, ms + 16);
+		track.next(s);
+		CHECK(!carry::went(was, s, carry::kStrideM));
+	}
+}
+
 /// Her feet out of a frame's bones, and the ground a provider finds under them as her placement says it (feet_rules.h).
 static void test_feet_rules()
 {
@@ -2939,6 +3003,7 @@ int main(int argc, char **argv)
 	test_camera_pace();
 	test_ring();
 	test_carry();
+	test_carry_over_a_hitch();
 	test_feet_rules();
 	test_passfind();
 	test_pretone_rules();

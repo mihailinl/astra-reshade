@@ -22,6 +22,7 @@ namespace carry
 		float turn[4] = {0, 0, 0, 1}; // and its turn (Avatar::turn)
 		float speed = 0.0f;           // m/s, as the provider gave it
 		int64_t at_ms = 0;
+		uint64_t flight = 0;          // the unbroken fast run it is part of (Track), 0: none
 	};
 
 	inline Seen seen(const provider::Avatar &a, int64_t at_ms)
@@ -47,6 +48,8 @@ namespace carry
 	{
 		if (then.epoch != now.epoch)
 			return false;
+		if (then.flight != 0 && then.flight == now.flight)
+			return true; // every step between the two was judged as it came
 		double d2 = 0;
 		for (int i = 0; i < 3; ++i)
 			d2 += (now.feet[i] - then.feet[i]) * (now.feet[i] - then.feet[i]);
@@ -54,6 +57,80 @@ namespace carry
 		const double most = stride + 2.0 * double(std::max(then.speed, now.speed)) * dt;
 		return d2 <= most * most;
 	}
+
+	/// Follows her from camera to camera and knows a hitch of the game from a teleport. In a hitch the time passes and she
+	/// hardly moves, and the frame AFTER it brings the whole way (a dive, Astroneer: 5.6 m in 123 ms, then 76 m in 22 ms):
+	/// that one step, by itself, is no speed anybody has. So the time a hitch swallowed is owed to the steps after it, and
+	/// how fast she goes is MEASURED off her steps: the speed a provider gives may be another thing's.
+	/// Only a fast run is followed so (kFastMps): at a walk's pace a jump is a teleport, hitch or no hitch.
+	class Track
+	{
+	public:
+		/// The next camera's `s`, in the order they are sent.
+		void next(Seen &s)
+		{
+			if (!known_ || s.epoch != last_.epoch)
+			{
+				// (new coordinates: how far she went in that very frame is not told, the run itself goes on)
+				if (!known_ || !fast())
+					stop();
+				s.flight = flight_;
+				last_ = s;
+				known_ = true;
+				return;
+			}
+			double d2 = 0;
+			for (int i = 0; i < 3; ++i)
+				d2 += (s.feet[i] - last_.feet[i]) * (s.feet[i] - last_.feet[i]);
+			const double d = std::sqrt(d2), dt = std::max(double(s.at_ms - last_.at_ms) * 1e-3, 0.0);
+			const double v = mean();
+			if (!(fast() && d <= 2.0 * v * (std::max(dt, kLeastS) + owed_)) && !went(last_, s, 3.0))
+			{
+				stop();
+				last_ = s;
+				return;
+			}
+			// the time this step really stands for: less than passed in a hitch, more in the frame that makes up for it
+			double stands = dt;
+			if (fast())
+			{
+				const double needs = d / v;
+				if (dt >= kHitchS && needs < 0.5 * dt)
+				{
+					const double lost = std::min(dt - needs, kOwedMostS - owed_);
+					owed_ += lost;
+					stands -= lost;
+				}
+				else
+				{
+					const double back = std::clamp(needs - dt, 0.0, owed_);
+					stands += back;
+					owed_ = std::max(owed_ - std::max(back, dt), 0.0); // (and what nothing makes up for runs out)
+				}
+			}
+			const double keep = std::exp(-stands / kOverS);
+			way_ = way_ * keep + d;
+			time_ = time_ * keep + stands;
+			if (!fast())
+				flight_ = 0, owed_ = 0;
+			else if (flight_ == 0)
+				flight_ = ++flights_;
+			s.flight = flight_;
+			last_ = s;
+		}
+		double mean() const { return time_ > 0.0 ? way_ / time_ : 0.0; }
+
+	private:
+		static constexpr double kFastMps = 25.0, kHitchS = 0.06, kOwedMostS = 0.6, kOverS = 0.3;
+		// (a tenth of a second of it at the least: two cameras that arrive together are no speed)
+		bool fast() const { return time_ >= 0.1 && mean() >= kFastMps; }
+		void stop() { way_ = time_ = owed_ = 0, flight_ = 0; }
+
+		Seen last_;
+		bool known_ = false;
+		double way_ = 0, time_ = 0, owed_ = 0;
+		uint64_t flight_ = 0, flights_ = 0;
+	};
 
 	/// p of then is to + turn(p - from) now. The default leaves everything where it is.
 	struct Carry
