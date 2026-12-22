@@ -249,6 +249,7 @@ M.TRAIL_THERE = 40.0            -- a crumb is reached this near: she looks for t
 M.REST = true
 M.AFK_AFTER = 45.0              -- seconds he stood without moving his view
 M.AFK_TURN = 5.0                -- degrees: his view moved
+M.AFK_STEP = 15.0               -- cm of a person's size: he moved from where he stood, too slowly for a walk by its pace
 M.REST_CHANCE = 0.12            -- each time a stroll is due: she sits down instead...
 M.OWN_CHANCE = 0.35             -- ...or does something of her own
 M.REST_EVERY = 240.0            -- seconds from one rest's beginning to the next at least
@@ -263,9 +264,11 @@ M.PLAY_SECONDS = 20.5           -- how long she stands for the warm-up
 M.VISIT_SECONDS = 12.0          -- how long she stands before his lens
 M.LIE_CHANCE = 0.15             -- on open floor she lies down rather than sits, this often, where there is room...
 M.LIE_ROOM = 75.0               -- ...so far to each side of her feet
-M.LENS_OFF = 40.0               -- before his lens she stands this far from it...
+M.LENS_OFF, M.LENS_FAR = 40.0, 75.0 -- before his lens she stands this far from it, or farther, up to so far, where a lens
+M.CROWN, M.LENS_SEES = 130.0, 27.0  -- over her would see nothing of her: her feet stay on the ground, so the top of her head,
+                                -- so high, is no lower than so many degrees under the middle of its picture...
 M.LENS_TILT = 35.0              -- ...one tilted more than this (degrees) has no place before it...
-M.LENS_LOW, M.LENS_HIGH = 110.0, 210.0 -- ...and her face has to come this high over her ground to be in its picture
+M.LENS_LOW = 110.0              -- ...nor one that looks lower than her chest
 M.REST_STILL = 0.5              -- she has stood this long before she sits: told so while she still walks up to her spot,
                                 -- her set would not take it (its rests begin from standing)
 M.REST_UP = 2.2                 -- she gets up before she walks (he runs off: at once)...
@@ -1397,28 +1400,33 @@ function M.lie_room(s, sweep, ground, x, y, z, yaw)
     return true
 end
 
---- Whether a lens `up` cm over her ground, looking `pitch` degrees up (down: negative), sees her face when she stands
---- before it.
-function M.lens_fits(up, pitch, k)
-    if not (math.abs(pitch) <= M.LENS_TILT) then return false end
-    local at = up + math.tan(math.rad(pitch)) * M.LENS_OFF * k
-    return at >= M.LENS_LOW * k and at <= M.LENS_HIGH * k
+--- How far from a lens `up` cm over her ground, looking `pitch` degrees up (down: negative), she stands to be seen by
+--- it, or nil: there is no place before it.
+function M.lens_away(up, pitch, k)
+    if not (math.abs(pitch) <= M.LENS_TILT) or not (k > 0) then return nil end
+    up = up / k
+    if not (up + math.tan(math.rad(pitch)) * M.LENS_OFF >= M.LENS_LOW) then return nil end
+    local sees, under = math.tan(math.rad(M.LENS_SEES - pitch)), up - M.CROWN
+    if under <= sees * M.LENS_OFF then return M.LENS_OFF * k end
+    return under <= sees * M.LENS_FAR and under / sees * k or nil
 end
 
---- The place before his lens, facing it, when there is one: her ground there, her face in its picture, and a straight
+--- The place before his lens, facing it, when there is one: her ground there, she in its picture, and a straight
 --- way there that does not go through him. {x, y, yaw, token} or nil. p.lens: {x, y, z, yaw, pitch} in her frame.
 function M.find_lens(s, p, sweep, ground)
     local lens = p.lens
     if lens == nil then return nil end
     local k = s.scale or 1
-    local x, y = lens.x + math.cos(math.rad(lens.yaw)) * M.LENS_OFF * k, lens.y + math.sin(math.rad(lens.yaw)) * M.LENS_OFF * k
     local z = s.ground or s.z
+    local away = M.lens_away(lens.z - z, lens.pitch, k)
+    if away == nil then return nil end
+    local x, y = lens.x + math.cos(math.rad(lens.yaw)) * away, lens.y + math.sin(math.rad(lens.yaw)) * away
     if ground ~= nil then
         local g = ground(x, y, z + 60, z - 60)
         if g == nil or math.abs(g - z) > 30 * k then return nil end
         z = g
     end
-    if not M.lens_fits(lens.z - z, lens.pitch, k) then return nil end
+    if M.lens_away(lens.z - z, lens.pitch, k) == nil then return nil end -- (the ground there may be a step lower)
     -- out of his body, and no nearer it on the way than where she sets off or ends
     if not p.from_camera then
         local sx, sy = x - s.x, y - s.y
@@ -1817,8 +1825,10 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     M.trail_note(s, p, ds)
     -- away from the keyboard: he stands, and his view with him
     local view = p.view or p.yaw -- (the camera's: a third-person body does not turn with it)
-    if s.stood <= 0 or s.away_yaw == nil or math.abs((view - s.away_yaw + 540) % 360 - 180) > M.AFK_TURN then
-        s.away_for, s.away_yaw = 0, view
+    local tilt = p.lens and p.lens.pitch or 0
+    if s.stood <= 0 or s.away_yaw == nil or math.abs((view - s.away_yaw + 540) % 360 - 180) > M.AFK_TURN
+        or math.abs(tilt - s.away_tilt) > M.AFK_TURN or hypot(p.x - s.away_x, p.y - s.away_y) > M.AFK_STEP * (s.scale or 1) then
+        s.away_for, s.away_yaw, s.away_tilt, s.away_x, s.away_y = 0, view, tilt, p.x, p.y
     else
         s.away_for = s.away_for + dt
     end

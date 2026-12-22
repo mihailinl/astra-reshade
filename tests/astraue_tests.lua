@@ -2996,11 +2996,14 @@ do
     check(not M.lie_room(s, nil, function(_, y) return y > 60 and -20 or 0 end, 0, 0, 0, 0), "away: not over an edge beside her")
     check(not M.lie_room(s, box_sweep({ { -40, 50, 40, 70 } }, 12), nil, 0, 0, 0, 0), "away: not where a crate stands beside her")
     -- his lens: she comes up to it, faces it, knocks for a while (her set does), and goes
-    for _, c in ipairs({ { 162, 0, 1, true, "his eyes, level" }, { 162, -30, 1, true, "a little down" }, { 162, -50, 1, false, "at the floor" },
-        { 162, 40, 1, false, "at the ceiling" }, { 60, 0, 1, false, "crouched" }, { 300, -20, 1, false, "a camera high behind him" },
-        { 260, -5, 1.7, true, "both bigger" } }) do
-        check(M.lens_fits(c[1], c[2], c[3]) == c[4], "away: a lens to visit or not: " .. c[5])
+    -- (a lens over her, that looks level, sees her from a little farther, or nothing of her)
+    for _, c in ipairs({ { 145, 0, 1, 40, "his eyes a little over hers" }, { 162, -30, 1, 40, "over her head, looking down" },
+        { 162, 0, 1, 63, "over her head, level" }, { 180, 0, 1, 0, "too high for that" }, { 162, -50, 1, 0, "at the floor" },
+        { 162, 40, 1, 0, "at the ceiling" }, { 60, 0, 1, 0, "crouched" }, { 300, -20, 1, 0, "a camera high behind him" },
+        { 260, -5, 1.7, 68, "both bigger" } }) do
+        check(math.abs((M.lens_away(c[1], c[2], c[3]) or 0) - c[4]) < 1, "away: how far from a lens she stands: " .. c[5])
     end
+    local off_lens = M.lens_away(162, -5, 1)
     local function eyes(p_) p_.lens = { x = p_.x, y = p_.y, z = p_.z + 162, yaw = p_.view or p_.yaw, pitch = -5 } end
     local visits, plays_, before, stays, nearest = 0, 0, true, true, 1e9
     for seed = 1, 6 do
@@ -3018,24 +3021,29 @@ do
         for _, d in ipairs(downs) do
             if d.token == "rest_camera" then
                 visits = visits + 1
-                if math.abs(d.x - M.LENS_OFF) > 2 or math.abs(d.y) > 2 or adiff(d.yaw, 180) > 1 or d.still < 0.4 then before = false end
+                if math.abs(d.x - off_lens) > 2 or math.abs(d.y) > 2 or adiff(d.yaw, 180) > 1 or d.still < 0.4 then before = false end
             end
         end
     end
     check(visits >= 4 and plays_ >= 2 and before, string.format("away: now and then she stands before his lens, facing it (%d times; %d warm-ups)", visits, plays_))
     check(stays, "away: she stays there her while")
-    check(nearest >= M.LENS_OFF - 10, string.format("away: never through him (%.0f)", nearest))
-    -- he is back (he turns his view): she goes, at once, and out of his face
-    local seen_at, gone_at, off
-    away(nil, 6000, 7919, { each = function(p_, now, h)
-        if h.rest_token == "rest_camera" and h.rest_phase == "down" and not seen_at then seen_at = now end
-        if seen_at and now > seen_at + 3 then p_.view = 40 end
-        eyes(p_)
-        if seen_at and h.rest_phase == "up" and not gone_at then gone_at = now end
-        if gone_at and not off and dist(h, p_) > 120 then off = now end
-    end, stop = function(now) return off or seen_at and now > seen_at + 60 end })
-    check(gone_at and off and gone_at - seen_at < 3.2 and off - gone_at < 15,
-        string.format("away: he turns his view - she leaves his lens (%.1f s on, clear of him %.1f s later)", (gone_at or 0) - (seen_at or 0), (off or 0) - (gone_at or 0)))
+    check(nearest >= off_lens - 10, string.format("away: never through him (%.0f)", nearest))
+    -- he is back (he turns his view, looks up, or steps back too slowly for a walk): she goes, at once, out of his face
+    for _, back in ipairs({ { "turns his view", function(p_) p_.view = 40 end }, { "looks up", function(_, l) l.pitch = 2 end },
+        { "steps back", function(p_, _, on) p_.x = -math.min(40 * on, 25) end } }) do
+        local seen_at, gone_at, off
+        away(nil, 6000, 7919, { each = function(p_, now, h)
+            if h.rest_token == "rest_camera" and h.rest_phase == "down" and not seen_at then seen_at = now end
+            local on = seen_at and now - seen_at - 3 or -1
+            if on > 0 then back[2](p_, {}, on) end
+            eyes(p_)
+            if on > 0 then back[2](p_, p_.lens, on) end
+            if seen_at and h.rest_phase == "up" and not gone_at then gone_at = now end
+            if gone_at and not off and dist(h, p_) > 120 then off = now end
+        end, stop = function(now) return off or seen_at and now > seen_at + 60 end })
+        check(gone_at and off and gone_at - seen_at < 3.7 and off - gone_at < 15,
+            string.format("away: he %s - she leaves his lens (%.1f s on, clear of him %.1f s later)", back[1], (gone_at or 0) - (seen_at or 0), (off or 0) - (gone_at or 0)))
+    end
     -- a post is no wall
     local post = 0
     for seed = 1, 4 do
