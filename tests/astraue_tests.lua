@@ -603,6 +603,17 @@ do
 end
 
 do
+    -- she sits when his pod sets off: she is up (rest_end, once) as she flies, and rests no more until he has landed
+    local her, now, z = fresh_her(), 0, 500000
+    local function step(down) now, z = now + 1 / 60, z - down; M.follow(her, { x = 0, y = 0, z = z, yaw = 0, vx = 0, vy = 0, falling = false }, 1 / 60, now, nil) end
+    for _ = 1, 60 do step(0) end
+    her.mode, her.rest_phase, her.rest_left, her.rest_said = "rest", "down", 60, nil
+    for _ = 1, 120 do step(200) end
+    local _, ends = (her.rest_said or ""):gsub("rest_end", "")
+    check(her.airborne and her.mode ~= "rest" and ends == 1, "she sits when he flies off: up once, and beside him: " .. ends)
+end
+
+do
     -- not a flight: a jump, a fall of 20 m, a run down a steep slope; and he falls off a cliff she stands on
     local function flat_ground(_, _, from, to) return from >= 0 and to <= 0 and 0 or nil end
     local function run(falling, z_at, seconds, ground)

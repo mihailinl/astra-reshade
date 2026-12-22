@@ -1636,6 +1636,10 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
         return s
     end
     if s.flying then
+        if s.mode == "rest" then -- he sets off while she rests: up first
+            if s.rest_phase == "down" then s.rest_said = (s.rest_said or "") .. "T rest_end\n" end
+            begin_idle(s, false)
+        end
         fly_beside(s, p, dt, ds)
         return s
     end
