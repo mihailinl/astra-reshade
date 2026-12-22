@@ -2784,14 +2784,15 @@ do
         local sweep = boxes and function(x1, y1, x2, y2, radius) return box_sweep(boxes, radius or M.SWEEP_RADIUS)(x1, y1, x2, y2) end or nil
         local her, p, now = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0
         her.rng = seed
-        local said, downs = {}, {}
+        local said, downs, still = {}, {}, 0
         for _ = 1, seconds * 60 do
             now = now + 1 / 60
             if opts.each then opts.each(p, now, her) end
-            M.follow(her, p, 1 / 60, now, nil, sweep)
+            M.follow(her, p, 1 / 60, now, opts.ground, sweep)
+            still = her.speed < 0.05 and still + 1 / 60 or 0
             for token in M.rest_lines(her):gmatch("T (%S+)") do
                 said[#said + 1] = token
-                if token:match("^rest_[wfl]") then downs[#downs + 1] = { token = token, x = her.x, y = her.y, yaw = her.yaw } end
+                if token:match("^rest_[wfl]") then downs[#downs + 1] = { token = token, x = her.x, y = her.y, yaw = her.yaw, still = still } end
             end
             if opts.stop and opts.stop(now) then break end
         end
@@ -2814,12 +2815,13 @@ do
     check(rests >= total / 12 and rests <= total / 2 and plays >= total / 12 and plays <= total, string.format("away: a rest now and then, not all the time (%d rests, %d of her own, in %d minutes)", rests, plays, total))
     check(ends >= rests - 6 and ends <= rests, string.format("away: she gets up from each (%d of %d)", ends, rests))
     -- by a wall: her back to it, at the distance her set's poses are made for
-    local met, right = 0, true
+    local met, right, stood = 0, true, true
     for seed = 1, 6 do
         local _, _, _, downs = away({ { 300, -2000, 330, 2000 } }, 1200, seed * 104729)
         for _, d in ipairs(downs) do
             if d.token ~= "rest_floor" then
                 met = met + 1
+                if d.still < 0.4 then stood = false end
                 if math.abs(d.x - (300 - M.WALL_BACK)) > 1.5 or adiff(d.yaw, 180) > 2 then
                     right = false
                     io.stdout:write(string.format("  %s at %.1f %.1f yaw %.1f\n", d.token, d.x, d.y, d.yaw))
@@ -2828,6 +2830,25 @@ do
         end
     end
     check(met >= 5 and right, string.format("away: at the wall her back is to it, its distance right (%d times)", met))
+    check(stood, "away: she stands still before she sits (her set takes no rest from a walk)")
+    -- on the lid of a box: no room to sit; on a slope she does
+    local lid, hill = 0, 0
+    for seed = 1, 4 do
+        local _, _, _, on_lid = away(nil, 900, seed * 7919, { ground = function() return 0 end })
+        hill = hill + #on_lid
+        local her_box
+        local _, _, _, downs = away(nil, 900, seed * 7919, {
+            each = function(_, _, h) her_box = h end,
+            ground = function(x, y) return her_box and math.max(math.abs(x - her_box.x), math.abs(y - her_box.y)) < 15 and 18 or 0 end,
+        })
+        lid = lid + #downs
+    end
+    check(lid == 0 and hill > 0, string.format("away: never on the lid of a box (%d times; on the floor %d)", lid, hill))
+    -- a table before her one way: she sits the other way
+    local s = { scale = 1, x = 0, y = 0 }
+    local table_ = box_sweep({ { 30, -60, 90, 60 } }, 12)
+    check(not M.sit_room(s, table_, nil, 0, 0, 0, 0) and M.sit_room(s, table_, nil, 0, 0, 0, 180), "away: her legs do not go through a table")
+    check(M.sit_room(s, nil, function(x) return x * 0.15 end, 0, 0, 0, 0), "away: a gentle slope is a floor")
     -- a post is no wall
     local post = 0
     for seed = 1, 4 do
