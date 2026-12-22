@@ -83,14 +83,13 @@ namespace enginelink
 			uint64_t index = 0;        // the provider camera's ring index
 			view::Pose pose;           // absolute world
 			float aspect = 1.0f;       // the projection's w/h
-			double feet[3] = {};       // hers, absolute world, when it was sent
+			carry::Seen her;           // where she was when it was sent
 			double origin[3] = {};     // the floating origin then (the engine's world = absolute - origin)
 		};
 		constexpr unsigned kHistory = 64;
-		constexpr double kTeleportM = 3.0; // moved_since: past this she was put elsewhere, not carried along
 		History g_history[kHistory];
-		double g_shownFeet[3] = {}; // hers in the picture of the camera being presented (or the newest sent)
-		bool g_shownFeetSet = false;
+		carry::Seen g_shown;        // her in the picture of the camera being presented (or the newest sent)
+		bool g_shownSet = false;
 		std::mutex g_historyLock;
 
 		void sendf(const char *fmt, ...)
@@ -567,7 +566,7 @@ namespace enginelink
 			h.index = newest.index;
 			h.pose = sent;
 			h.aspect = float(g_viewW) / float(g_viewH);
-			std::copy(av.pos, av.pos + 3, h.feet);
+			h.her = carry::seen(av, newest.at_ms);
 			std::copy(g_origin, g_origin + 3, h.origin);
 		}
 
@@ -614,8 +613,8 @@ namespace enginelink
 					want = h.id;
 			// where she is in the presented frame: an older picture of her is moved by how far she went since
 			const History &at = g_history[(want != 0 ? want : g_camId) % kHistory];
-			g_shownFeetSet = at.id != 0;
-			std::copy(at.feet, at.feet + 3, g_shownFeet);
+			g_shownSet = at.id != 0;
+			g_shown = at.her;
 		}
 		layer::expect_frame(want);
 	}
@@ -632,27 +631,22 @@ namespace enginelink
 		return true;
 	}
 
-	bool moved_since(unsigned long long cam_id, double out[3])
+	bool carried_since(unsigned long long cam_id, carry::Carry &out)
 	{
 		std::lock_guard<std::mutex> lock(g_historyLock);
 		const History &h = g_history[cam_id % kHistory];
-		if (h.id != cam_id || !g_shownFeetSet)
+		if (h.id != cam_id || !g_shownSet)
 			return false;
-		for (int i = 0; i < 3; ++i)
-			out[i] = g_shownFeet[i] - h.feet[i];
-		// further than a stride in a frame or two is no walk but a TELEPORT: her picture is of where she was - and of the
-		// puff of smoke she vanished in (the provider's teleport_out) - so it stays there until one of her new place is in
-		if (out[0] * out[0] + out[1] * out[1] + out[2] * out[2] > kTeleportM * kTeleportM)
-			out[0] = out[1] = out[2] = 0;
+		out = carry::since(h.her, g_shown);
 		return true;
 	}
 
-	bool shown_feet(double out[3])
+	bool shown_her(carry::Seen &out)
 	{
 		std::lock_guard<std::mutex> lock(g_historyLock);
-		if (!g_shownFeetSet)
+		if (!g_shownSet)
 			return false;
-		std::copy(g_shownFeet, g_shownFeet + 3, out);
+		out = g_shown;
 		return true;
 	}
 

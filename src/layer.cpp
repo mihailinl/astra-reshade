@@ -80,13 +80,13 @@ namespace layer
 		bool g_motionPass = false;     // the pass about to run makes her motion vectors (write_input_mv copies them back)
 		bool g_mvWriteSaid = false;    // (the first write, or why none, logged once)
 		unsigned long long g_mvWrites = 0;
-		// her feet at the last pass into the input (absolute world) and the present it ran in: how far she moved since
-		double g_feet[3] = {};
+		// her at the last pass into the input and the present it ran in: how far she moved since
+		carry::Seen g_her;
 		uint64_t g_feetFrame = 0;
 		bool g_feetKnown = false;
 		// the last touch on her a provider told (its point, absolute world): what touches her hides her exactly
 		provider::Touch g_touch;
-		constexpr double kStepM = 0.75; // further in one frame is no step but a teleport: she is taken as standing still
+		constexpr double kStepM = 0.75; // further than her speed takes her in one frame is no step but a teleport: she is taken as standing still
 		// ... and the game's tone curve measured (ASTRASHOWN, shown_at_present): the picture it presented, copied at the
 		// Present after a pass into the upscaler's input ran - the effect pairs it with the scene colour it sampled in that
 		// pass (AstraToneHdr) at the next one. g_inputRan: a pass into the input ran since the last Present; g_shownPair:
@@ -520,10 +520,11 @@ namespace layer
 		{
 			view::Pose pose;
 			float aspect = 1.0f;
-			double origin[3] = {}, moved[3] = {0, 0, 0};
+			double origin[3] = {};
+			carry::Carry moved;
 			if (!f.bones.valid || !enginelink::pose_of(f.host_frame, pose, aspect, origin))
 				return;
-			enginelink::moved_since(f.host_frame, moved);
+			enginelink::carried_since(f.host_frame, moved);
 			provider::Feet feet;
 			if (feet_rules::feet_from(f.bones, enginelink::bones_rev(), origin, moved, feet))
 			{
@@ -765,9 +766,9 @@ namespace layer
 					host = from;
 				from.tan_half_v = std::tan(shown.vfov_deg * 3.14159265f / 360.0f); // what it was drawn at
 				// she moved on since her picture (running, riding): as if its camera had moved along with her
-				double moved[3] = {0, 0, 0};
-				enginelink::moved_since(shown.host_frame, moved);
-				const view::Warp w = view::warp(host, from, moved);
+				carry::Carry moved;
+				enginelink::carried_since(shown.host_frame, moved);
+				const view::Warp w = view::warp(host, moved.pose(from));
 
 				v.near_m = shown.near_m;
 				v.far_m = shown.far_m;
@@ -794,12 +795,15 @@ namespace layer
 				{
 					const ring::SunView &s = shown.sun;
 					// the engine's world in that frame is absolute - origin; moved along with her like her picture
-					const float cd[3] = {float(s.center[0] + origin[0] + moved[0] - host.pos[0]), float(s.center[1] + origin[1] + moved[1] - host.pos[1]),
-						float(s.center[2] + origin[2] + moved[2] - host.pos[2])};
+					double center[3] = {s.center[0] + origin[0], s.center[1] + origin[1], s.center[2] + origin[2]};
+					moved.point(center, center);
+					const float cd[3] = {float(center[0] - host.pos[0]), float(center[1] - host.pos[1]), float(center[2] - host.pos[2])};
+					float right[3], up[3], dir[3];
+					moved.dir(s.right, right), moved.dir(s.up, up), moved.dir(s.dir, dir);
 					to_camera(host, cd, v.sun_center);
-					to_camera(host, s.right, v.sun_right);
-					to_camera(host, s.up, v.sun_up);
-					to_camera(host, s.dir, v.sun_dir);
+					to_camera(host, right, v.sun_right);
+					to_camera(host, up, v.sun_up);
+					to_camera(host, dir, v.sun_dir);
 					v.sun_half = s.half;
 					v.sun_near = s.near_dist;
 					v.sun_n = float(g_sunN);
@@ -841,17 +845,17 @@ namespace layer
 				std::memcpy(v.prev_clip, m.prev_clip, sizeof v.prev_clip);
 				v.mvec_scale[0] = m.mvec_scale[0], v.mvec_scale[1] = m.mvec_scale[1];
 				v.camera_motion = m.camera_motion == 1;
-				double feet[3];
-				if (v.active && enginelink::shown_feet(feet))
+				carry::Seen her;
+				if (v.active && enginelink::shown_her(her))
 				{
 					const uint64_t frame = g_passFrame;
-					const float d[3] = {float(feet[0] - g_feet[0]), float(feet[1] - g_feet[1]), float(feet[2] - g_feet[2])};
-					if (g_feetKnown && g_feetFrame + 1 == frame && double(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) < kStepM * kStepM)
+					const float d[3] = {float(her.feet[0] - g_her.feet[0]), float(her.feet[1] - g_her.feet[1]), float(her.feet[2] - g_her.feet[2])};
+					if (g_feetKnown && g_feetFrame + 1 == frame && carry::went(g_her, her, kStepM))
 					{
 						to_camera(host, d, v.her_moved);
 						v.her_moved_known = true;
 					}
-					std::copy(feet, feet + 3, g_feet);
+					g_her = her;
 					g_feetFrame = frame;
 					g_feetKnown = true;
 				}
