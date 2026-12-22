@@ -334,11 +334,17 @@ function M.head_of(p, cx, cy, cz, was)
     if p.from_camera then return nil end
     local his = M.player_tall(p.half_height, p.tall)
     if his == nil then return nil end
-    local z = p.z + his * M.EYES
-    local dx, dy, dz = cx - p.x, cy - p.y, cz - z
+    -- along his own up (p.up, in her frame), not along her frame's: that one is set again only every UP_REANCHOR
+    -- degrees, and a head 4 m over his feet jumped 20 cm sideways at each (Astroneer's landing, four times a second:
+    -- her star beside him twitched with it, 2026-12-23)
+    local ux, uy, uz = 0, 0, 1
+    if p.up then ux, uy, uz = p.up[1], p.up[2], p.up[3] end
+    local over = his * M.EYES
+    local x, y, z = p.x + ux * over, p.y + uy * over, p.z + uz * over
+    local dx, dy, dz = cx - x, cy - y, cz - z
     local near = (was and M.EYES_NEAR or M.EYES_FAR) * his / (2 * M.REF_HALF_HEIGHT)
     if dx * dx + dy * dy + dz * dz < near * near then return nil end
-    return p.x, p.y, z
+    return x, y, z
 end
 
 --- Its line: G <head gl m>, or G alone (none).
@@ -2204,7 +2210,16 @@ local function tick()
                 yaw = math.deg(math.atan(dy, dx))
             end
             local vx, vy = M.real_velocity(his_motion, lx, ly, lvx, lvy, her_now)
-            p = { x = lx, y = ly, z = lz - half, yaw = yaw, vx = vx, vy = vy, falling = falling,
+            -- his feet under his middle along HIS up (M.head_of has why); in the world's axes straight down, as ever
+            local px, py, pz, up = lx, ly, lz - half, nil
+            if F ~= nil and hu ~= nil then
+                local n = math.sqrt(hu.X * hu.X + hu.Y * hu.Y + hu.Z * hu.Z)
+                if n > 1e-6 then
+                    local ux, uy, uz = M.dir_to_local(F, hu.X / n, hu.Y / n, hu.Z / n)
+                    px, py, pz, up = lx - ux * half, ly - uy * half, lz - uz * half, { ux, uy, uz }
+                end
+            end
+            p = { x = px, y = py, z = pz, up = up, yaw = yaw, vx = vx, vy = vy, falling = falling,
                 half_height = cache.half_height, tall = cache.tall }
             source, tracer_actor = (actor == pawn and "pawn" or "view target"), actor
         else
