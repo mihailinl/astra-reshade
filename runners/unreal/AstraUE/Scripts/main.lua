@@ -31,7 +31,8 @@ M.INTEGRATION = "astra.unreal"
 --   - when he walks off, she comes along BESIDE him on the side she is on, sometimes a little ahead, sometimes a little
 --     behind - never in his back, where a first-person player cannot see her; she paces him, not a point;
 --   - she never comes closer than KEEP on her own (round him, not through him);
---   - far, a floor apart or stuck, she is put near him IN A PUFF OF SMOKE.
+--   - far, a floor apart or stuck, she is put near him IN A PUFF OF SMOKE;
+--   - he flies (a landing pod, a rocket, a long fall): she flies beside him, and is put near him once he has landed.
 -- Why (the owner, 2026-12-06): her following in every game is this brain, not AstraUE's old one - a spot 1.4 m behind
 -- and 0.9 m right of him that turned with his body, where she ran whenever he moved (REDengine had ported it: «почему
 -- она всегда пытается быть ко мне максимально впритык»). The distances are tuned for M.REF_HALF_HEIGHT's capsule;
@@ -110,6 +111,15 @@ M.VANISH = 0.12                 -- s: a teleport's first puff covers her this lo
                                  -- own swap lead, astra-companion app/dress.rs). The owner, 2026-12-06: «когда она
                                  -- телепортируется, она должна делать это с анимацией дымка, которую мы используем при
                                  -- переодевании ... с места исчезновения взрыв дыма и в месте появления»
+M.FLY_SPEED = 2500.0            -- cm/s: he goes up or down faster than this, for FLY_FOR seconds, with no ground under her:
+M.FLY_FOR = 0.5                 -- he flies (a landing pod, a rocket, a long fall), and she flies beside him - her engine
+                                 -- makes her a star. No jump or short fall gets there: a free fall takes 2.5 s to. A pod has
+                                 -- no CharacterMovement, so it never counts as falling: she was put near it for every 3 m
+                                 -- of its way down, 66 puffs in one landing (Astroneer, up to 580 m/s)
+M.FLY_SAMPLE = 0.1              -- s: his speed as he flies, from where he was at least this long ago
+M.FLY_TAU = 0.4                 -- s: she comes in to her place beside him from where the flight found her
+M.FLY_LANDED, M.FLY_LANDED_FOR = 500.0, 0.25 -- he landed: ground under her and he goes up or down slower than this...
+M.FLY_STILL = 100.0             -- ...or no ground found, and he is slower than this altogether (cm/s)
 M.PUFF_DONE = 1.0               -- s: after her second puff, its effect is let go (teleport_done)
 -- his velocity as M.real_velocity measures it for the glue (the brain samples his position itself, as follow.hpp does)
 M.GO_START = 15.0               -- a displacement this much (cm/s) past 1.5x the game's report: the report is wrong (a
@@ -654,6 +664,7 @@ end
 -- (his trail is not among them: it is only walked by with a sweep, and in her own frame there is none)
 local REFRAME_POINTS = { { "x", "y" }, { "goal_x", "goal_y" }, { "hx", "hy" }, { "look_x", "look_y" }, { "roam_x", "roam_y" },
     { "sample_x", "sample_y" } }
+local REFRAME_POINTS_3 = { { "fly_sx", "fly_sy", "fly_sz" }, { "fly_px", "fly_py", "fly_pz" } } -- places with a height of their own
 local REFRAME_DIRS = { { "vx", "vy" }, { "pvx", "pvy" }, { "rvx", "rvy" }, { "slide_dir_x", "slide_dir_y" } }
 
 --- Re-expresses her state s, kept in frame A, in frame B (either nil: the world's axes): the same places and headings
@@ -682,6 +693,12 @@ function M.reframe(s, A, B)
             s[k[1]], s[k[2]] = lx, ly
             if k[1] == "x" then s.z = lz end
         end
+    end
+    for _, k in ipairs(REFRAME_POINTS_3) do
+        if type(s[k[1]]) == "number" then s[k[1]], s[k[2]], s[k[3]] = point(s[k[1]], s[k[2]], s[k[3]]) end
+    end
+    if type(s.fly_vx) == "number" then
+        s.fly_vx, s.fly_vy, s.fly_vz = M.dir_to_local(B, M.dir_to_world(A, s.fly_vx, s.fly_vy, s.fly_vz))
     end
     for _, k in ipairs(REFRAME_DIRS) do
         local x, y = s[k[1]], s[k[2]]
@@ -1516,6 +1533,63 @@ function M.puff_lines(s, seen)
     return lines
 end
 
+--- Is there ground under her: did the last trace find one? (No trace at all: nobody can say - `unknown`.)
+local function ground_under(s, ground, unknown)
+    if ground == nil then return unknown end
+    local g = s.trace
+    return g ~= nil and g.hit_at ~= nil and g.hit_at == g.at
+end
+
+--- His flight (FLY_SPEED), told from where he is alone: a pod or a rocket reports neither a speed nor a fall. Keeps
+--- s.fly_vx, fly_vy, fly_vz (cm/s, over FLY_SAMPLE) and s.fast_for (s: how long he has gone up or down that fast), and
+--- starts and ends s.flying. True in the frame he has landed.
+local function watch_flight(s, p, dt, now, ground)
+    s.fly_t = now or (s.fly_t or 0) + dt
+    if s.fly_sx == nil then
+        s.fly_sx, s.fly_sy, s.fly_sz, s.fly_st = p.x, p.y, p.z, s.fly_t
+        s.fly_vx, s.fly_vy, s.fly_vz, s.fast_for, s.landed_for = 0, 0, 0, 0, 0
+        return false
+    end
+    local age = s.fly_t - s.fly_st
+    if age >= M.FLY_SAMPLE then
+        s.fly_vx, s.fly_vy, s.fly_vz = (p.x - s.fly_sx) / age, (p.y - s.fly_sy) / age, (p.z - s.fly_sz) / age
+        s.fly_sx, s.fly_sy, s.fly_sz, s.fly_st = p.x, p.y, p.z, s.fly_t
+        s.fast_for = math.abs(s.fly_vz) > M.FLY_SPEED and s.fast_for + age or 0
+    end
+    if not s.flying then
+        if s.fast_for >= M.FLY_FOR and not ground_under(s, ground, false) then
+            s.flying, s.landed_for = true, 0
+            s.fly_px, s.fly_py, s.fly_pz = p.x, p.y, p.z
+            s.put_said = string.format("he flies: %.0f m/s up or down, no ground under her: she flies beside him", s.fly_vz * 0.01)
+        end
+        return false
+    end
+    local all = math.sqrt(s.fly_vx ^ 2 + s.fly_vy ^ 2 + s.fly_vz ^ 2)
+    local down = ground_under(s, ground, true) and math.abs(s.fly_vz) < M.FLY_LANDED or all < M.FLY_STILL
+    s.landed_for = down and s.landed_for + dt or 0
+    if s.landed_for < M.FLY_LANDED_FOR then return false end
+    s.flying, s.airborne, s.fast_for, s.has_sample = false, false, 0, false
+    return true
+end
+
+--- A frame of her flight beside him: she goes exactly as he goes, whatever way that is, and comes in to her place at
+--- his side, at his height. Her speed is his whole one, up and down with it: with airborne, her engine's word for a star.
+local function fly_beside(s, p, dt, ds)
+    local ox, oy, oz = s.x - s.fly_px, s.y - s.fly_py, s.z - s.fly_pz
+    local d, place = hypot(ox, oy), hypot(M.APPEAR_AHEAD, M.APPEAR_SIDE) * ds
+    local k = math.exp(-dt / M.FLY_TAU)
+    if d > place then
+        local to = (place + (d - place) * k) / d
+        ox, oy = ox * to, oy * to
+    end
+    s.x, s.y, s.z = p.x + ox, p.y + oy, p.z + oz * k
+    s.fly_px, s.fly_py, s.fly_pz = p.x, p.y, p.z
+    s.ground = p.z
+    s.vx, s.vy, s.v, s.acc = s.fly_vx, s.fly_vy, 0, 0
+    s.speed = math.sqrt(s.fly_vx ^ 2 + s.fly_vy ^ 2 + s.fly_vz ^ 2) * 0.01
+    s.airborne, s.collide_blocked = true, false
+end
+
 --- One frame of her follow brain (follow.hpp's step, in UE centimetres). s: her state (any table: the fields she needs
 --- are added); p: the player {x, y, z (feet), yaw (where he looks), falling, half_height (optional: the pawn's capsule
 --- half-height, for scale), from_camera (his position is the camera's: no actor), vx, vy (the glue's measure of his
@@ -1550,11 +1624,24 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
         s.done_left = s.done_left - dt
         if s.done_left <= 0 then s.puffs_done = s.puffs_done + 1 end
     end
+    local landed = watch_flight(s, p, dt, now, ground)
     if s.vanish_left > 0 then
         -- vanishing in her puff: she stands in it, then is put near him
         s.vx, s.vy, s.speed = 0, 0, 0
         s.vanish_left = s.vanish_left - dt
-        if s.vanish_left <= 0 then put(s, p, now, ground, sweep, ds) end
+        if s.vanish_left <= 0 then
+            put(s, p, now, ground, sweep, ds)
+            s.fly_px, s.fly_py, s.fly_pz = p.x, p.y, p.z
+        end
+        return s
+    end
+    if s.flying then
+        fly_beside(s, p, dt, ds)
+        return s
+    end
+    if landed then
+        s.put_said = "he landed: put near him"
+        begin_teleport(s, false)
         return s
     end
 
@@ -1605,7 +1692,9 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     local tx, ty = p.x - s.x, p.y - s.y
     local flat = hypot(tx, ty)
     local apart, too_far = math.abs((s.ground or p.z) - s.z), M.TELEPORT * big
-    if flat > too_far or apart > M.FLOOR_APART then
+    -- (he may be setting off on a flight: FLY_FOR tells, and until then she is not put after him)
+    local setting_off_to_fly = s.fast_for > 0 and not ground_under(s, ground, false)
+    if (flat > too_far or apart > M.FLOOR_APART) and not setting_off_to_fly then
         if flat > too_far then
             s.put_said = string.format("too far: %.1f m from him (over %.0f m), his pace %.2f m/s, hers %.2f m/s, %s: put near him",
                 flat * 0.01, too_far * 0.01, v * 0.01, (s.v or 0) * 0.01, s.mode or "-")
