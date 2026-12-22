@@ -10,6 +10,7 @@
 //   Staging    the upload buffers her picture goes through on a recording thread: reused only as late
 //   CopyRing   D3D12: which descriptor copies a draw reads - only the ones made since its command list's previous draw
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -230,6 +231,45 @@ namespace pretone_rules
 		{
 			used[i] = true;
 			used_at[i] = frame;
+		}
+	};
+
+	/// WHICH full-screen draw is the frame's tonemapper, when more than one has its shape and reads the scene colour. The
+	/// first one recorded is taken, and that is right in most games; but a game may read the scene colour in an earlier
+	/// full-screen draw that adds no bloom (Satisfactory: her pass went before that one, so the bloom of the tonemapper
+	/// after it was dimmed under her in few frames only). So now and then, in a frame whose first one reads no bloom, the
+	/// later ones are looked at too: once one of them reads the SAME scene colour and a bloom, a draw without a bloom is no
+	/// longer taken. Nothing changes in a game that never shows such a later draw. A game that stops showing one (a menu
+	/// without bloom) gets the first one back after kMisses frames, during which she is drawn at presentation; every such
+	/// return doubles the wait before the next look.
+	struct BloomPick
+	{
+		static constexpr uint32_t kMisses = 3, kEvery = 32, kMaxBackoff = 6;
+		std::atomic<bool> wait{false};       // a draw that reads no bloom is not the tonemapper
+		std::atomic<uint32_t> misses{0}, returns{0};
+
+		/// May this draw be taken?
+		bool take(bool has_bloom) const { return has_bloom || !wait.load(); }
+		/// In this frame, are the draws after one taken WITHOUT a bloom looked at?
+		bool look(uint64_t frame) const { return !wait.load() && frame % (uint64_t(kEvery) << std::min(returns.load(), kMaxBackoff)) == 0; }
+		/// One of them reads the same scene colour and a bloom. True: that is news.
+		bool later() { misses = 0; return !wait.exchange(true); }
+		/// The frame ended; `taken`: some draw was the tonemapper. True: the first draw is taken again from here on.
+		bool end(bool taken)
+		{
+			if (!wait.load())
+				return false;
+			if (taken)
+			{
+				misses = 0;
+				return false;
+			}
+			if (++misses < kMisses)
+				return false;
+			wait = false;
+			misses = 0;
+			++returns;
+			return true;
 		}
 	};
 

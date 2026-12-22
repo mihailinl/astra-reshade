@@ -2300,6 +2300,29 @@ static void test_layer_commits_values()
 	CHECK(body("void destroy_layers(").find("g_metaKnown = false;") != std::string::npos);
 }
 
+/// Two full-screen draws read the scene colour, the later one with a bloom: the first is taken until that is seen, then
+/// the later one; when it stops coming the first is taken again, and the next look is further off.
+static void test_bloom_pick()
+{
+	pretone_rules::BloomPick p;
+	CHECK(p.take(false) && p.take(true)); // nothing seen yet: the first draw, whatever it reads
+	CHECK(p.look(0) && !p.look(1) && !p.look(31) && p.look(32));
+	CHECK(!p.end(false) && !p.end(false) && !p.end(false) && !p.end(false) && p.take(false)); // no tonemapper at all: not its business
+	CHECK(p.later() && !p.later());
+	CHECK(!p.take(false) && p.take(true) && !p.look(32));
+	for (int i = 0; i < 100; ++i)
+		CHECK(!p.end(true));
+	CHECK(!p.end(false) && !p.end(false) && !p.end(true) && !p.take(false)); // two frames without one, then it is back
+	CHECK(!p.end(false) && !p.end(false) && p.end(false));
+	CHECK(p.take(false) && !p.look(32) && p.look(64));
+	for (int i = 0; i < 20; ++i)
+	{
+		p.later();
+		while (!p.end(false)) {}
+	}
+	CHECK(p.look(uint64_t(32) << 6) && !p.look(32 * 32)); // the wait doubles, up to a point
+}
+
 /// One version: what the add-on tells the engine is the runner's (astra-gi.toml), so a release cannot carry two.
 static void test_one_version()
 {
@@ -2867,6 +2890,7 @@ int main(int argc, char **argv)
 	test_link_waits_for_a_provider_camera_before_opening_the_socket();
 	test_link_backs_off();
 	test_layer_commits_values();
+	test_bloom_pick();
 	test_one_version();
 	test_tone();
 	test_tone_in_effect();

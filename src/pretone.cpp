@@ -163,6 +163,8 @@ namespace pretone
 		bool g_loggedFound = false, g_loggedAmbiguous = false, g_loggedCompute = false, g_loggedHdr = false, g_loggedNone = false, g_loggedApi = false,
 			 g_loggedFail = false, g_loggedHold = false, g_loggedGiveUp = false, g_loggedDeferred = false, g_loggedResChanges = false,
 			 g_loggedReads = false, g_loggedNoBloom = false;
+		pretone_rules::BloomPick g_bloomPick;        // which full-screen draw is taken, when several read the scene colour
+		std::atomic<uint64_t> g_noBloomScene{0};     // the scene colour of this frame's draw taken without a bloom (0: none)
 		std::atomic<uint64_t> g_periodNoBloom{0}, g_periodBloomUnseen{0}; // frames whose tonemapper read none / one in no state seen
 		char g_status[260] = "drawn at presentation (over the game's UI): no frame yet";
 		unsigned long long g_bloomLogged = 0; // layer::bloom_writes() at the last 30-s line (the present thread's)
@@ -1306,7 +1308,11 @@ namespace pretone
 							   passfind::trace_candidate_size(s->find.target.w, s->find.target.h, g_outW, g_outH);
 			if (!shape && !trace)
 				return false;
-			if (shape && !trace && g_foundAt.load() == g_presents.load())
+			const uint64_t present = g_presents.load();
+			const bool taken = g_foundAt.load() == present;
+			// after one taken without a bloom, now and then: is there a later one of the same scene colour WITH a bloom?
+			const bool looking = taken && g_noBloomScene.load() != 0 && g_bloomPick.look(present);
+			if (shape && !trace && taken && !looking)
 				return false; // the tonemapper was this frame's already (the UI's quads come after it)
 			passfind::Tex reads[24];
 			const size_t n = d3d11 ? d3d11_reads(cmd, false, reads, 24) : draw_reads(cmd, s->gfx, window, reads, 24);
@@ -1347,8 +1353,21 @@ namespace pretone
 					return false;
 				}
 			}
+			const passfind::Bloom bloom = passfind::bloom_read(scene, reads, n);
+			if (looking)
+			{
+				if (bloom.tex.id != 0 && scene.id == g_noBloomScene.load() && g_bloomPick.later())
+				{
+					logf("pretone: a later full-screen draw into format %u %ux%u reads the same scene colour and a %ux%u bloom: that one is the tonemapper",
+						 format_of(dev, s->find.target.id), s->find.vp_w, s->find.vp_h, bloom.tex.w, bloom.tex.h);
+				}
+				return false;
+			}
+			if (!g_bloomPick.take(bloom.tex.id != 0))
+				return false; // it reads the scene colour, but the tonemapper that adds the bloom comes later in the frame
 			if (g_foundAt.exchange(g_presents.load()) == g_presents.load())
 				return false;
+			g_noBloomScene = bloom.tex.id == 0 ? scene.id : 0;
 			if (ambiguous && !g_loggedAmbiguous)
 			{
 				g_loggedAmbiguous = true;
@@ -1356,7 +1375,6 @@ namespace pretone
 			}
 			// its bloom (added over the scene colour in this very draw): what else it reads, logged once - a game whose
 			// bloom is not found shows here what its tonemapper takes
-			const passfind::Bloom bloom = passfind::bloom_read(scene, reads, n);
 			// (once more in a frame without one: a game may alternate what it reads)
 			if (!g_loggedReads || (bloom.tex.id == 0 && !g_loggedNoBloom))
 			{
@@ -1615,6 +1633,9 @@ namespace pretone
 				!at_tonemapper() ? "her pass before the upscaler is not drawn yet"
 				: g_found > 0	 ? "a tonemapper is found, her pass is not drawn there yet"
 								 : "no tonemapper pass found yet");
+		if (g_bloomPick.end(g_foundAt.load() == frame))
+			logf("pretone: no full-screen draw reads the scene colour and a bloom any more: the first that reads the scene colour is taken again");
+		g_noBloomScene = 0;
 		g_presents = frame + 1;
 	}
 
