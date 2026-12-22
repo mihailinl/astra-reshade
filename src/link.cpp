@@ -90,6 +90,7 @@ namespace enginelink
 		History g_history[kHistory];
 		carry::Seen g_shown;        // her in the picture of the camera being presented (or the newest sent)
 		bool g_shownSet = false;
+		ULONGLONG g_nextLeftLog = 0; // (under g_historyLock)
 		std::mutex g_historyLock;
 
 		void sendf(const char *fmt, ...)
@@ -638,6 +639,14 @@ namespace enginelink
 		if (h.id != cam_id || !g_shownSet)
 			return false;
 		out = carry::since(h.her, g_shown);
+		if (h.her.epoch == g_shown.epoch && !carry::went(h.her, g_shown, carry::kStrideM) && GetTickCount64() >= g_nextLeftLog)
+		{
+			g_nextLeftLog = GetTickCount64() + 200;
+			const double d[3] = {g_shown.feet[0] - h.her.feet[0], g_shown.feet[1] - h.her.feet[1], g_shown.feet[2] - h.her.feet[2]};
+			logf("link: she was put elsewhere, her older picture stays where it was: %.1f m within %lld ms at %.0f m/s",
+				std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), (long long)(g_shown.at_ms - h.her.at_ms),
+				double(std::max(h.her.speed, g_shown.speed)));
+		}
 		return true;
 	}
 

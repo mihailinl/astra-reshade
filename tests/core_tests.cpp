@@ -823,6 +823,18 @@ static void test_carry()
 		carry::since(then, one_frame_on(dx, speed)).point(by_her, at);
 		CHECK(near(at[0], 101 + dx) && near(at[1], 51) && near(at[2], -30));
 	}
+	// a camera held up on its way arrives with the next one, a step of the dive apart: still one step
+	for (const auto &[dx, speed] : {std::pair<double, float>{6.3, 418.0f}, {7.3, 525.0f}, {6.6, 379.0f}})
+		for (const int64_t ms : {1000, 1001, 1003})
+		{
+			carry::Seen now = one_frame_on(dx, speed);
+			now.at_ms = ms;
+			carry::since(then, now).point(by_her, at);
+			CHECK(near(at[0], 101 + dx));
+			now = one_frame_on(dx, 4.0f); // and at a walk it is a teleport, however close they came
+			now.at_ms = ms;
+			CHECK(!carry::went(then, now, carry::kStrideM));
+		}
 	// as far at a walk's pace is a teleport: her picture stays where she vanished; so is a kilometre at any speed
 	carry::since(then, one_frame_on(7.2, 4.0f)).point(by_her, at);
 	CHECK(near(at[0], 101));
