@@ -7,6 +7,8 @@
 RESHADE_VERSION=6.9.1
 RESHADE_SETUP_SHA256=bbc176d567b1c4f68b91f1362fb24f3f607104a494f431d99427c2d819551f5a
 RESHADE_DLL_SHA256=df86e94e6ed75c8cc19866a33064ca6467e6122f8bcdb595f8d234241540852b
+# The Dear ImGui commit ReShade 6.9.1 is made with (its deps/imgui): the headers of our generic depth (generic-depth/)
+RESHADE_IMGUI_COMMIT=144727fad6ded3055d388dadc4072c9c25ee1891
 # ReShade's shader header: crosire/reshade-shaders, branch slim at fd00221 (CC0-1.0)
 RESHADE_FXH_SHA256=6dabfbbaf968c3871905d2ea17f96572ff7b1cec01310b5d0e5252b66b30174f
 # RED4ext 1.31.1 (WopsS/RED4ext, MIT), Cyberpunk 2077's plugin loader: the release zip as GitHub publishes it

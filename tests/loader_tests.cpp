@@ -316,6 +316,34 @@ static void test_start_rules()
 	CHECK(decide(false, true, false) == Run::Off); // an add-on with no ReShade beside it carries nothing
 }
 
+// ReShade's built-in generic depth off while ours runs, back on when ours is gone; nothing else in ReShade.ini moves.
+static void test_generic_depth()
+{
+	const auto off = [](const char *s) { return with_generic_depth(s, false); };
+	const auto on = [](const char *s) { return with_generic_depth(s, true); };
+	CHECK(off("") == "[ADDON]\r\nDisabledAddons=Generic Depth\r\n"); // the first start: no ReShade.ini yet
+	CHECK(on("") == "");
+	CHECK(off("[GENERAL]\r\nA=1\r\n") == "[GENERAL]\r\nA=1\r\n[ADDON]\r\nDisabledAddons=Generic Depth\r\n");
+	CHECK(off("[GENERAL]\nA=1") == "[GENERAL]\nA=1\n[ADDON]\nDisabledAddons=Generic Depth\n");
+	CHECK(off("[ADDON]\nAddonPath=x\n[DEPTH]\nB=2\n") == "[ADDON]\nDisabledAddons=Generic Depth\nAddonPath=x\n[DEPTH]\nB=2\n");
+	CHECK(off("[ADDON]") == "[ADDON]\r\nDisabledAddons=Generic Depth\r\n" || off("[ADDON]") == "[ADDON]\nDisabledAddons=Generic Depth\n");
+	// the player's own list is kept, ours last; already there: the text as it was
+	CHECK(off("[ADDON]\r\nDisabledAddons=Foo,Bar@b.addon64\r\nX=1\r\n") == "[ADDON]\r\nDisabledAddons=Foo,Bar@b.addon64,Generic Depth\r\nX=1\r\n");
+	CHECK(off("[ADDON]\nDisabledAddons=\n") == "[ADDON]\nDisabledAddons=Generic Depth\n");
+	const char *there = "[ADDON]\nDisabledAddons = Foo, Generic Depth\n";
+	CHECK(off(there) == there);
+	CHECK(on(there) == "[ADDON]\nDisabledAddons=Foo\n");
+	CHECK(on("[ADDON]\nDisabledAddons=Generic Depth") == "[ADDON]\nDisabledAddons=");
+	// a name that only holds it is another add-on's: ours, or one with an escaped comma
+	CHECK(off("[ADDON]\nDisabledAddons=Astra Generic Depth\n") == "[ADDON]\nDisabledAddons=Astra Generic Depth,Generic Depth\n");
+	CHECK(off("[ADDON]\nDisabledAddons=A,,Generic Depth\n") == "[ADDON]\nDisabledAddons=A,,Generic Depth,Generic Depth\n");
+	// another section's key of that name is not it; nor is ReShade's reading blind to a BOM
+	CHECK(off("[X]\nDisabledAddons=Generic Depth\n") == "[X]\nDisabledAddons=Generic Depth\n[ADDON]\nDisabledAddons=Generic Depth\n");
+	CHECK(off("\xEF\xBB\xBF[ADDON]\nDisabledAddons=Generic Depth\n") == "\xEF\xBB\xBF[ADDON]\nDisabledAddons=Generic Depth\n");
+	for (const char *s : {"", "[GENERAL]\nA=1\n", "[ADDON]\nDisabledAddons=Foo\n", "[ADDON]\nAddonPath=x\n"})
+		CHECK(off(off(s).c_str()) == off(s));
+}
+
 int main()
 {
 	test_has_flag();
@@ -329,6 +357,7 @@ int main()
 	test_strip_mods_paths();
 	test_status_json();
 	test_start_rules();
+	test_generic_depth();
 	std::printf("loader: %d checks, %d failed\n", g_checks, g_failed);
 	return g_failed == 0 ? 0 : 1;
 }

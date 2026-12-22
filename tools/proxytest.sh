@@ -162,6 +162,18 @@ expect plain "a plain Steam launch: nothing loaded, no dialog, exit 0, forwarded
 setup; run SteamAppId=$APPID -- "${ARGV[@]}"
 expect argv "Astra's argv: ReShade, then UE4SS, from the profile, each with its environment" loaded argv argv
 
+RS_INI="$PROFILE/reshade/ReShade.ini"
+GD_NAME=$(sed -n 's/.*kGenericDepthFile = L"\(.*\)";.*/\1/p' "$HERE/loader/loader_rules.h")
+depth_is() { [ "$(tr -d '\r' < "$RS_INI")" = "$1" ]; }
+expect depth-none "no generic depth of ours in the profile: no ReShade.ini written, ReShade's own stays on" [ ! -e "$RS_INI" ]
+setup; printf x > "$PROFILE/reshade/$GD_NAME"; run SteamAppId=$APPID -- "${ARGV[@]}"
+expect depth-off "our generic depth beside ReShade: the built-in one is off in ReShade.ini before ReShade loads" \
+	eval 'loaded depth-off argv && depth_is "[ADDON]
+DisabledAddons=Generic Depth"'
+rm -f "$PROFILE/reshade/$GD_NAME"; run SteamAppId=$APPID -- "${ARGV[@]}"
+expect depth-back "...and on again once ours is gone" eval 'loaded depth-back argv && depth_is "[ADDON]
+DisabledAddons="'
+
 setup; run -- "${ARGV[@]}"
 expect argv-no-appid "Astra's argv with no SteamAppId (a non-Steam launch): the profile from -AstraConfig" loaded argv-no-appid argv
 

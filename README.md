@@ -185,7 +185,8 @@ are listed at the top of the effect.
   games whose engine was changed, Borderlands 3 among them - each with a full `UE4SS-settings.ini` made from ours by
   `tools/ue4ss-game-configs.py`; all of them, verbatim, a folder's `UE4SS_Signatures` included - UE4SS reads those
   from that game's working directory only), and `reshade/`: ReShade 6.9.1 Addon (its `ReShade64.dll`, unmodified, as
-  `d3d_ReShade64.dll`), `astra.addon64` beside it and
+  `d3d_ReShade64.dll`), `astra.addon64` and `generic_depth.addon64` (our build of ReShade's generic depth, run in place
+  of the built-in one: [generic-depth/](generic-depth/README.md)) beside it and
   `astra-reshade/Shaders/{AstraPassthrough.fx, AstraGame.fxh, ReShade.fxh}`;
 - beside the game's **real** exe (`<Project>/Binaries/Win64/`, the `*-Win64-Shipping.exe` the launcher detects, never
   the root launcher stub): ONE file, `dwmapi.dll` - the loader (`loader/dwmapi_proxy.cpp`), digest-pinned;
@@ -269,7 +270,9 @@ theirs, `""` when they have none).
 nothing. Tested under Wine by `tools/proxytest.sh`; the package through the launcher players already have by
 `tools/oldlaunchertest.sh`.
 
-**No `ReShade.ini` ships**: ReShade rewrites it while the game runs. ReShade's defaults load the add-on (with no
+**No `ReShade.ini` ships**: ReShade rewrites it while the game runs. Before each start our loader makes sure of one entry
+in it, `[ADDON] DisabledAddons=Generic Depth` (added to the names already there), so ReShade's built-in generic depth does
+not run beside ours. ReShade's defaults load the add-on (with no
 `AddonPath`, add-ons are loaded from ReShade's base path, the profile's `reshade/`, where `astra.addon64` sits), and
 the add-on sets at load, only where missing, what her effect needs and ReShade's defaults lack (`src/config_rules.h`):
 `.\astra-reshade\Shaders\**` added to `EffectSearchPaths`, `PresetPath=.\astra-reshade\AstraPreset.ini`,

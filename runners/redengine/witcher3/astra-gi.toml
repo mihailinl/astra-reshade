@@ -97,6 +97,8 @@ sha256 = "@sha256:game/mods/modAstra/content/scripts/local/astra.ws@"
 # add-on of its folder), and astra-reshade/Shaders/: her effect, its game hooks and ReShade's shader header
 # (crosire/reshade-shaders, branch slim at fd00221, CC0-1.0). No ReShade.ini ships: ReShade rewrites it while the game
 # runs; the add-on sets what her effect needs, only where missing.
+# generic_depth.addon64: our build of ReShade 6.9.1's own generic depth add-on (BSD-3-Clause, changed: the source and what
+# is changed are in astra-reshade's generic-depth/); the loader turns the built-in one off in the profile's ReShade.ini.
 [[files]]
 from = "reshade/**"
 to = "${profile}/reshade/"

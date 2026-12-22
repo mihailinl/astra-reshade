@@ -4,7 +4,7 @@
 #   build/astra-gi-gta3.zip  astra-gi-gta3.toml ("GTA III - The Definitive Edition", exe-pinned) + its own
 #                            extra UE4SS_Signatures override (game-signatures/README.md explains why it is a
 #                            SEPARATE, exe-pinned package and not a file in the shared runner's ue4ss-overlay/)
-# from: our build (./build.sh -> build/astra.addon64 and build/dwmapi.dll, the game folder's loader), shaders/,
+# from: our build (./build.sh -> build/astra.addon64, build/generic_depth.addon64 and build/dwmapi.dll, the game folder's loader), shaders/,
 # runners/unreal/ (AstraUE, the UE4SS mod list, the manifests); UE4SS (downloaded, digest-checked), ReShade's Addon
 # build (tools/fetch-reshade.sh) and ReShade.fxh (the submodule's fetch_deps.sh), both digest-checked here. Fills each manifest's @sha256:<path>@ with
 # our files' digests. The staged layout is the manifest's: dwmapi.dll (the only game file), ue4ss/ and reshade/ (both
@@ -31,6 +31,7 @@ CGC_SHA256=edb6445506c75a3b0c20c039eca41820e8a3aaa07a4559b519fe66020352b111
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 need() { [ -f "$1" ] || { echo "missing $1 ($2)"; exit 1; }; }
 need "$HERE/build/astra.addon64" "run ./build.sh"
+need "$HERE/build/generic_depth.addon64" "run ./build.sh"
 need "$HERE/build/dwmapi.dll" "run ./build.sh"
 need "$TP/reshade-$RESHADE_VERSION-addon/ReShade64.dll" "run tools/fetch-reshade.sh"
 need "$TP/shaders/ReShade.fxh" "run extern/minecraft-in-death-stranding/tools/fetch_deps.sh"
@@ -74,6 +75,8 @@ RS_NAME=$(sed -n 's/.*kOurReShadeFile = L"\(.*\)";.*/\1/p' "$HERE/loader/loader_
 [ -n "$RS_NAME" ] || { echo "no kOurReShadeFile in loader/loader_rules.h"; exit 1; }
 cp "$TP/reshade-$RESHADE_VERSION-addon/ReShade64.dll" "$OUT/reshade/$RS_NAME"
 cp "$HERE/build/astra.addon64" "$OUT/reshade/astra.addon64"
+# our build of ReShade's generic depth, which the loader has ReShade run in place of its own (generic-depth/README.md)
+cp "$HERE/build/generic_depth.addon64" "$OUT/reshade/generic_depth.addon64"
 cp "$HERE/shaders/AstraPassthrough.fx" "$HERE/shaders/AstraGame.fxh" "$TP/shaders/ReShade.fxh" "$OUT/reshade/astra-reshade/Shaders/"
 cp "$HERE/LICENSE" "$OUT/LICENSES/astra-reshade-MIT.txt"
 cp "$OUT/ue4ss/LICENSE" "$OUT/LICENSES/RE-UE4SS-MIT.txt"
@@ -81,7 +84,9 @@ cp "$OUT/ue4ss/LICENSE" "$OUT/LICENSES/RE-UE4SS-MIT.txt"
 cp "$HERE/extern/minecraft-in-death-stranding/LICENSE" "$OUT/LICENSES/minecraft-in-death-stranding-MIT.txt"
 cp "$HERE/extern/minecraft-in-death-stranding/mc/LICENSE.universal-modder" "$OUT/LICENSES/universal-modder-MIT.txt"
 [ -f "$CACHE/ReShade-LICENSE.md" ] || curl -fsSL -o "$CACHE/ReShade-LICENSE.md" https://raw.githubusercontent.com/crosire/reshade/v$RESHADE_VERSION/LICENSE.md
+# ReShade64.dll's, and our changed build of its generic depth's (the same text: generic-depth/LICENSE.md)
 cp "$CACHE/ReShade-LICENSE.md" "$OUT/LICENSES/ReShade-BSD-3-Clause.md"
+cp "$HERE/generic-depth/LICENSE.md" "$OUT/LICENSES/generic_depth.addon64-BSD-3-Clause.md"
 
 # the manifest: our digests in, every file it names staged and matching what it pins; then the zip (reproducible)
 rm -f "$HERE/build/astra-gi.zip"
