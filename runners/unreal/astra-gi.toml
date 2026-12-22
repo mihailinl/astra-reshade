@@ -77,10 +77,12 @@ anti_cheat = "none"
 from = "ue4ss/**"
 to = "${profile}/ue4ss/"
 
-# ReShade 6.8.0 with full add-on support (ReShade64.dll from ReShade_Setup_6.8.0_Addon.exe, unmodified, as
+# ReShade 6.9.1 with full add-on support (ReShade64.dll from ReShade_Setup_6.9.1_Addon.exe, unmodified, as
 # d3d_ReShade64.dll: no system DLL's name, and "d3d" so it hooks DirectX only - loader/loader_rules.h::kOurReShadeFile),
 # our add-on beside it, and astra-reshade/Shaders/: her effect, its game hooks (the foundation's own, empty)
 # and ReShade's shader header (crosire/reshade-shaders, branch slim at fd00221, CC0-1.0).
+# generic_depth.addon64: our build of ReShade 6.9.1's own generic depth add-on (BSD-3-Clause, changed: the source and what
+# is changed are in astra-reshade's generic-depth/); the loader turns the built-in one off in the profile's ReShade.ini.
 [[files]]
 from = "reshade/**"
 to = "${profile}/reshade/"

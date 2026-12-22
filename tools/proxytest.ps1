@@ -24,7 +24,7 @@
 #   .\tools\proxytest.ps1 [-Proxy <dwmapi.dll>] [-ReShade <ReShade64.dll>]
 param(
 	[string]$Proxy = '',
-	[string]$ReShade = $(if ($env:RESHADE_DLL) { $env:RESHADE_DLL } else { Join-Path $PSScriptRoot '..\extern\minecraft-in-death-stranding\third_party\reshade-6.8.0-addon\ReShade64.dll' })
+	[string]$ReShade = $(if ($env:RESHADE_DLL) { $env:RESHADE_DLL } else { Join-Path $PSScriptRoot '..\extern\minecraft-in-death-stranding\third_party\reshade-6.9.1-addon\ReShade64.dll' })
 )
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
