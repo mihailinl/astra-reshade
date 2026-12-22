@@ -17,6 +17,8 @@ namespace lines
 		virtual void carried(int on) = 0;
 		/// turn nullptr: "F" alone (the axes stayed); else the unit quaternion x, y, z, w the line gave
 		virtual void rebase(const float *turn) = 0;
+		/// pos nullptr: "G" alone (no head to look at: the camera)
+		virtual void look(const double *pos) = 0;
 		/// value NaN: "null" (hand it back to her set's default)
 		virtual void param(const char *name, float value) = 0;
 		/// scale NaN: "null" (the world runs at its own rate again)
