@@ -2321,6 +2321,34 @@ static void test_bloom_pick()
 		while (!p.end(false)) {}
 	}
 	CHECK(p.look(uint64_t(32) << 6) && !p.look(32 * 32)); // the wait doubles, up to a point
+
+	// Satisfactory's frame as the add-on traced it, 1920x1080 upscaled to a 2560x1440 present
+	const auto tex = [](uint64_t id, uint32_t format, uint32_t w, uint32_t h) {
+		passfind::Tex t;
+		t.id = id;
+		t.format = format;
+		t.w = w;
+		t.h = h;
+		t.kind = passfind::kind_of(format);
+		return t;
+	};
+	const auto draw = [&](passfind::Tex target) {
+		passfind::Tracker t;
+		t.target = target;
+		t.vp_w = target.w;
+		t.vp_h = target.h;
+		return t;
+	};
+	const passfind::Tracker copy = draw(tex(1, 90, 1920, 1080)), tonemap = draw(tex(2, 24, 2560, 1440));
+	const passfind::Tex copy_reads[] = {tex(3, 10, 1920, 1080)};
+	const passfind::Tex tonemap_reads[] = {tex(4, 70, 2048, 1024), tex(5, 26, 1280, 720), tex(6, 10, 2560, 1440)};
+	CHECK(passfind::tonemapper_shape(copy, 3, 1, 2560, 1440) && passfind::tonemapper_shape(tonemap, 3, 1, 2560, 1440));
+	const passfind::Tex first = passfind::scene_read(copy, copy_reads, 1), last = passfind::scene_read(tonemap, tonemap_reads, 3);
+	CHECK(first.id == 3 && passfind::bloom_read(first, copy_reads, 1).tex.id == 0);
+	CHECK(last.id == 6 && passfind::bloom_read(last, tonemap_reads, 3).tex.id == 5);
+	const uint64_t taken = uint64_t(first.w) << 32 | first.h;
+	CHECK(pretone_rules::BloomPick::upscaled_or_same(taken, last.w, last.h) && pretone_rules::BloomPick::upscaled_or_same(taken, 1920, 1080));
+	CHECK(!pretone_rules::BloomPick::upscaled_or_same(taken, 960, 540) && !pretone_rules::BloomPick::upscaled_or_same(0, 2560, 1440));
 }
 
 /// One version: what the add-on tells the engine is the runner's (astra-gi.toml), so a release cannot carry two.
