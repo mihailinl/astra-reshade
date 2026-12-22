@@ -2973,19 +2973,18 @@ do
     end
     check(met >= 5 and right, string.format("away: at the wall her back is to it, its distance right (%d times)", met))
     check(stood, "away: she stands still before she sits (her set takes no rest from a walk)")
-    -- on the lid of a box: no room to sit; on a slope she does
-    local lid, hill = 0, 0
-    for seed = 1, 4 do
-        local _, _, _, on_lid = away(nil, 900, seed * 7919, { ground = function() return 0 end })
-        hill = hill + #on_lid
-        local her_box
-        local _, _, _, downs = away(nil, 900, seed * 7919, {
-            each = function(_, _, h) her_box = h end,
-            ground = function(x, y) return her_box and math.max(math.abs(x - her_box.x), math.abs(y - her_box.y)) < 15 and 18 or 0 end,
-        })
-        lid = lid + #downs
+    -- on the lid of a box: no room to sit, and she does not choose it; on the floor she does
+    local lid = function(x, y) return math.max(math.abs(x - 200), math.abs(y)) < 15 and 18 or 0 end
+    local on_lid, hill = 0, 0
+    for seed = 1, 40 do
+        local h = { scale = 1, x = 200, y = 0, z = 18, ground = 18, rng = seed * 7919 }
+        local to = M.find_floor(h, { x = 0, y = 0 }, nil, function(x, y) return lid(x, y) end, M.KEEP, M.ROAM_RADIUS)
+        if to ~= nil then
+            hill = hill + 1
+            if lid(to.x, to.y) > 0 then on_lid = on_lid + 1 end
+        end
     end
-    check(lid == 0 and hill > 0, string.format("away: never on the lid of a box (%d times; on the floor %d)", lid, hill))
+    check(on_lid == 0 and hill > 0, string.format("away: never on the lid of a box (%d times; on the floor %d)", on_lid, hill))
     -- a table before her one way: she sits the other way
     local s = { scale = 1, x = 0, y = 0 }
     local table_ = box_sweep({ { 30, -60, 90, 60 } }, 12)
@@ -2998,6 +2997,22 @@ do
         for _, d in ipairs(downs) do if d.token ~= "rest_floor" then post = post + 1 end end
     end
     check(post == 0, "away: a post is no wall to lean on")
+    -- no room where she stands (crates all round her): she walks to open floor near him instead of never sitting
+    local near = { scale = 1, x = 200, y = 0, z = 0, rng = 7 }
+    local crates = box_sweep({ { 170, 45, 230, 60 }, { 170, -60, 230, -45 }, { 245, -30, 260, 30 }, { 140, -30, 155, 30 } }, 12)
+    local tight = true
+    for yaw = 0, 330, 30 do if M.sit_room(near, crates, nil, near.x, near.y, 0, yaw) then tight = false end end
+    local open = M.find_floor(near, { x = 0, y = 0 }, function(x1, y1, x2, y2, r) return r ~= M.SWEEP_RADIUS * 0.9 and crates(x1, y1, x2, y2, r) end, nil, M.KEEP, M.ROAM_RADIUS)
+    check(tight and open ~= nil and dist(open, near) > 40 and dist(open, { x = 0, y = 0 }) <= M.ROAM_RADIUS + 1,
+        "away: no room where she stands - she finds open floor near him")
+    -- a wall across the room is one to sit by, and she is not called back from it while he stands
+    local far, long = 0, true
+    for seed = 1, 6 do
+        local her_, _, said_, downs = away({ { 850, -2000, 880, 2000 } }, 1200, seed * 104729)
+        for _, d in ipairs(downs) do if d.token ~= "rest_floor" and dist(d, { x = 0, y = 0 }) > M.ROAM_RADIUS * 1.3 then far = far + 1 end end
+        if her_.teleports > 0 then long = false end
+    end
+    check(far >= 2 and long, string.format("away: she goes to a wall across the room (%d times)", far))
     -- he walks off while she is down: she is told to get up before she walks, and comes along
     local down_at, up_at, moved_at
     local her, p = away(nil, 2400, 7919, { each = function(p_, now, h)

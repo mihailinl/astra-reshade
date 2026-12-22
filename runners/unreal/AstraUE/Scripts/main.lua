@@ -255,7 +255,10 @@ M.PLAY_SECONDS = 20.0           -- how long she stands for something of her own 
 M.REST_STILL = 0.5              -- she has stood this long before she sits: told so while she still walks up to her spot,
                                 -- her set would not take it (its rests begin from standing)
 M.REST_UP = 2.2                 -- she gets up before she walks (he runs off: at once)
-M.WALL_LOOK = 450.0             -- a wall this near her is one to rest at
+M.WALL_LOOK = 900.0             -- a wall this near her is one to rest at
+M.WALL_CHANCE = 0.65            -- by a wall rather than out on the floor, this often, when there is room for both
+M.REST_FAR = 1000.0             -- the farthest from him she sits down
+M.FLOOR_LOOKS = 16              -- so many spots near him are looked at for one with room to sit
 M.WALL_BACK = 36.0              -- where she stands from it: her set's wall poses have her back this far behind her feet
 M.SIT_FLOOR = { { 0, -30 }, { 0, 30 }, { 40, -30 }, { 40, 0 }, { 40, 30 }, { 75, 0 } } -- the floor under a seated body
                                 -- is felt here (cm ahead of her feet, to her side)
@@ -1362,7 +1365,8 @@ end
 
 --- A wall near her to rest at: {x, y (where her feet go), yaw (her back to it), tall (she can lean on it standing)}, or
 --- nil. Felt with a ball at the heights her back meets it: flat across her shoulders, no shelf or railing, ground of her
---- own height before it, a straight walk to it that keeps out of his personal space.
+--- own height before it, a straight walk to it that keeps out of his personal space. Any of the first few fit ones, a
+--- near one more often.
 function M.find_wall(s, p, sweep, ground, keep, far)
     if sweep == nil then return nil end
     local k = math.max(1, s.scale or 1)
@@ -1373,14 +1377,16 @@ function M.find_wall(s, p, sweep, ground, keep, far)
         return nil
     end
     local seen, turn = {}, range(s, 0, TAU)
-    for i = 1, 12 do
-        local a = turn + i * TAU / 12
+    for i = 1, 24 do
+        local a = turn + i * TAU / 24
         local ux, uy = math.cos(a), math.sin(a)
         local d = feel(s.x, s.y, ux, uy, look, 80)
         if d ~= nil then seen[#seen + 1] = { d, ux, uy } end
     end
-    table.sort(seen, function(a, b) return a[1] < b[1] end)
-    for i = 1, math.min(4, #seen) do
+    -- each in an order drawn for it, the near ones mostly first; the first fit one is taken
+    for _, v in ipairs(seen) do v[4] = -math.log(math.max(rand01(s), 1e-9)) * (200 + v[1]) end
+    table.sort(seen, function(a, b) return a[4] < b[4] end)
+    for i = 1, math.min(12, #seen) do
         local d, ux, uy = seen[i][1], seen[i][2], seen[i][3]
         local stand, half = 80 * k, 20 * k
         -- which way it faces: felt to both sides
@@ -1393,7 +1399,7 @@ function M.find_wall(s, p, sweep, ground, keep, far)
                 -- into the wall, square to it
                 local c, sn = math.cos(slope), math.sin(slope)
                 local ix, iy = ux * c - uy * sn, ux * sn + uy * c
-                local mid = (d1 + d2) / 2
+                local mid = (d1 + d2) / 2 + r / c - r -- (the ball met it before its middle did, the more so aslant)
                 local wx, wy = bx + ux * mid, by + uy * mid
                 local ox, oy = wx - ix * stand, wy - iy * stand
                 local function flat(h)
@@ -1421,6 +1427,39 @@ function M.find_wall(s, p, sweep, ground, keep, far)
     return nil
 end
 
+--- Open floor to sit on, half turned to him, whichever way there is room for her legs: where she stands, else a spot
+--- near him she walks straight to. {x, y, yaw, token} or nil.
+function M.find_floor(s, p, sweep, ground, keep, roam_radius)
+    local apart, nearer = hypot(s.x - p.x, s.y - p.y), math.max(keep * 1.2, 100)
+    for i = 0, M.FLOOR_LOOKS do
+        local x, y = s.x, s.y
+        if i > 0 then
+            local a, r = range(s, 0, TAU), range(s, nearer, math.max(nearer + 100, roam_radius))
+            x, y = p.x + math.cos(a) * r, p.y + math.sin(a) * r
+        end
+        local z = s.ground or s.z
+        -- on the ground itself: she stands a little off it on a slope or a rug
+        if ground ~= nil then z = ground(x, y, z + 60, z - 60) end
+        local ok = z ~= nil
+        if ok and i > 0 then
+            local sx, sy = x - s.x, y - s.y
+            local u = clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
+            ok = hypot(s.x + sx * u - p.x, s.y + sy * u - p.y) >= math.min(keep * 0.9, apart - 5)
+                and not (sweep ~= nil and sweep(s.x, s.y, x, y, M.SWEEP_RADIUS * 0.9))
+        end
+        if ok then
+            local to_him = math.deg(math.atan(p.y - y, p.x - x))
+            local turn = range(s, 25, 55) * (rand01(s) < 0.5 and -1 or 1)
+            for _, more in ipairs({ 1, -1, 2.2, -2.2 }) do
+                if M.sit_room(s, sweep, ground, x, y, z, to_him + turn * more) then
+                    return { x = x, y = y, yaw = to_him + turn * more, token = "rest_floor" }
+                end
+            end
+        end
+    end
+    return nil
+end
+
 --- She is seated (or leaning): the token her set answers.
 local function rest_down(s, token)
     s.mode, s.rest_phase = "rest", "down"
@@ -1436,23 +1475,18 @@ local function pick_rest(s, p, sweep, ground, keep, roam_radius, ds)
     local r = rand01(s)
     if r < M.REST_CHANCE then
         if (s.rest_again or 0) > 0 then return false end
-        local wall = M.find_wall(s, p, sweep, ground, keep, roam_radius * 1.3)
-        if wall ~= nil then
-            s.rest_to = wall
-            wall.token = (wall.tall and rand01(s) < 0.4) and "rest_lean" or "rest_wall"
-            s.mode, s.roam_x, s.roam_y, s.roam_speed, s.roam_left = "roam", wall.x, wall.y, range(s, 110, 150), 12
-        else
-            -- where she stands: half turned to him, whichever way there is room for her legs
-            local to_him = math.deg(math.atan(p.y - s.y, p.x - s.x))
-            local turn = range(s, 25, 55) * (rand01(s) < 0.5 and -1 or 1)
-            local yaw = nil
-            for _, more in ipairs({ 1, -1, 2.2, -2.2 }) do
-                if yaw == nil and M.sit_room(s, sweep, ground, s.x, s.y, s.ground or s.z, to_him + turn * more) then yaw = to_him + turn * more end
-            end
-            if yaw == nil then return false end
-            s.rest_to = { x = s.x, y = s.y, yaw = yaw, token = "rest_floor" }
-            s.mode, s.rest_phase, s.rest_left = "rest", "back", 3
+        local function wall()
+            local to = M.find_wall(s, p, sweep, ground, keep, M.REST_FAR * ds)
+            if to ~= nil then to.token = (to.tall and rand01(s) < 0.4) and "rest_lean" or "rest_wall" end
+            return to
         end
+        local function floor() return M.find_floor(s, p, sweep, ground, keep, roam_radius) end
+        local to
+        if rand01(s) < M.WALL_CHANCE then to = wall() or floor() else to = floor() or wall() end
+        if to == nil then return false end
+        s.rest_to = to
+        s.mode, s.roam_x, s.roam_y, s.roam_speed = "roam", to.x, to.y, range(s, 110, 150)
+        s.roam_left = hypot(to.x - s.x, to.y - s.y) / s.roam_speed + 4
         return true
     elseif r < M.REST_CHANCE + M.PLAY_CHANCE then
         s.rest_said = (s.rest_said or "") .. "T rest_play\n"
@@ -1492,7 +1526,10 @@ local function rest_step(s, dt, leave, at_once, big)
         end
     else
         s.rest_left = s.rest_left - dt
-        if s.rest_left <= 0 then begin_idle(s, true) end
+        if s.rest_left <= 0 then
+            begin_idle(s, true)
+            s.from_rest = true -- (a rest may be farther off than her strolls: she walks back from it, no puff)
+        end
     end
     s.x, s.y = s.x + mx, s.y + my
     s.vx, s.vy = mx / dt, my / dt
@@ -1714,6 +1751,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     -- far as her strolls take her (plus a step) before she comes back
     local going_away = s.walking > M.WALKING_FOR and (s.pvx * tx + s.pvy * ty) > 0
     local leash = math.max(follow_start, roam_radius + 100 * ds)
+    if s.rest_to ~= nil then leash = math.max(leash, (M.REST_FAR + 100) * ds) end -- (a rest may be farther off)
     local runs_off = going_away and hypot(s.rvx, s.rvy) > M.RUN_OFF
     if s.mode == "rest" then
         rest_step(s, dt, runs_off or flat > (going_away and follow_start or leash), runs_off, big)
@@ -1743,11 +1781,12 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             local at = s.trip_dist + 50 * ds
             s.behind_for = 0
             if away <= at then
+                s.from_rest = nil
                 begin_idle(s, false)
             else
                 gx, gy = p.x - ux * at, p.y - uy * at
                 local left = away - at
-                if flat - at > far_behind and s.stood >= M.FAR_STOPPED then
+                if flat - at > far_behind and s.stood >= M.FAR_STOPPED and not s.from_rest then
                     -- far behind when he stopped: near him in a puff, not a long walk up
                     s.put_said = string.format("far behind (a: he stood %.1f s): %.1f m from her place, his pace %.2f m/s, hers %.2f m/s: put near him",
                         s.stood, left * 0.01, v * 0.01, (s.v or 0) * 0.01)
@@ -1762,6 +1801,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             -- he walks: she keeps her place beside him, on the side she is on (switching only once she is clearly on
             -- the other - he turned round), pacing him: his pace along his heading, a little faster while she is
             -- behind her place (a little slower ahead of it), and across toward it - her gait does the rest
+            s.from_rest = nil
             local dx, dy = his_heading(s)
             local rx, ry = -dy, dx -- his right (UE)
             if (-tx * rx - ty * ry) * s.side < -50 * ds then s.side = -s.side end
