@@ -31,6 +31,8 @@ namespace pipeserver
 			}
 			void anchor(const char *point) override { astra_provider_anchor(point); }
 			void carried(int on) override { astra_provider_carried(on); }
+			void rebase(const float *turn) override { astra_provider_rebase(turn); }
+			void look(const double *pos) override { astra_provider_look(pos); }
 			void param(const char *name, float value) override { astra_provider_param(name, value); }
 			void time(float scale) override { astra_provider_time(scale); }
 			void touch(const double *pos, float r) override { astra_provider_touch(pos, r); }

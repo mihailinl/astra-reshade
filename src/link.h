@@ -7,6 +7,7 @@
 // Coordinates: the provider's (glTF world, metres) minus a floating origin near her, so the engine's f32
 // stays precise in a world kilometres wide. Cameras sent are remembered by id (64 of them): the compositor
 // re-projects a picture from the camera it was drawn with, looked up here.
+#include "carry.h"
 #include "view.h"
 #include <string>
 
@@ -22,11 +23,12 @@ namespace enginelink
 	/// The camera (absolute world) a picture was drawn with, the projection aspect it was drawn at, and the
 	/// floating origin then (what the engine calls world in that frame = absolute - origin).
 	bool pose_of(unsigned long long cam_id, view::Pose &out, float &aspect, double origin[3]);
-	/// How far she moved (world) since the camera `cam_id` was sent: an older picture of her moves along.
-	bool moved_since(unsigned long long cam_id, double out[3]);
-	/// Her feet (absolute world) in the picture of the camera being presented: how far she moved from one frame to the
-	/// next, for her motion vectors into the game's upscaler.
-	bool shown_feet(double out[3]);
+	/// From where she was when the camera `cam_id` was sent to where she is in the presented frame: an older picture of her
+	/// moves along (carry.h).
+	bool carried_since(unsigned long long cam_id, carry::Carry &out);
+	/// Her in the picture of the camera being presented: how far she moved from one frame to the next, for her motion
+	/// vectors into the game's upscaler.
+	bool shown_her(carry::Seen &out);
 	/// The revision of the bone list (her feet, hello_rules::Bone) the last hello reply on this connection streams: a
 	/// frame's bone section is read only while its REV is this (0: none - no reply yet, or an engine without bones).
 	int bones_rev();
