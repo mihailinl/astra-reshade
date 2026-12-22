@@ -5,6 +5,7 @@
 //   head_from()    her head out of the same section - for a provider whose player touches it (astra_provider_head)
 //   ground_from()  what a provider said of the ground under her feet (astra_provider_ground), as kept
 //   ground_json()  the `ground` field of her placement (BRIDGE.md `avatar`), out of what the provider found
+#include "carry.h"
 #include "hello_rules.h"
 #include "provider_core.h"
 #include "ring.h"
@@ -14,9 +15,9 @@
 
 namespace feet_rules
 {
-	/// One bone of the frame's section, absolute: `origin` the link's floating origin the frame was drawn at, `moved` how
-	/// far she went since. False: the section is not of the list the last hello reply streams (`rev`), or it lacks the bone.
-	inline bool bone_from(const ring::Bones &b, int rev, uint16_t index, const double origin[3], const double moved[3], double at[3])
+	/// One bone of the frame's section, absolute: `origin` the link's floating origin the frame was drawn at, `moved` where
+	/// she went since. False: the section is not of the list the last hello reply streams (`rev`), or it lacks the bone.
+	inline bool bone_from(const ring::Bones &b, int rev, uint16_t index, const double origin[3], const carry::Carry &moved, double at[3])
 	{
 		if (!b.valid || rev <= 0 || b.rev != uint32_t(rev))
 			return false;
@@ -27,7 +28,8 @@ namespace feet_rules
 				continue;
 			double p[3];
 			for (int i = 0; i < 3; ++i)
-				p[i] = origin[i] + b.origin[i] + double(e.pos[i]) + moved[i];
+				p[i] = origin[i] + b.origin[i] + double(e.pos[i]);
+			moved.point(p, p);
 			if (!provider::finite3(p))
 				return false;
 			for (int i = 0; i < 3; ++i)
@@ -38,10 +40,10 @@ namespace feet_rules
 	}
 
 	/// Her feet as the frame shows them: `origin` the link's floating origin the frame was drawn at (the engine's world
-	/// = absolute - origin), `moved` how far she went since (the picture is moved along with her). Only a section of
+	/// = absolute - origin), `moved` where she went since (the picture is moved along with her). Only a section of
 	/// the list the last hello reply streams (`rev`, its bones_rev) is read: frames drawn before the engine took the list
 	/// carry another one. False: no foot known.
-	inline bool feet_from(const ring::Bones &b, int rev, const double origin[3], const double moved[3], provider::Feet &out)
+	inline bool feet_from(const ring::Bones &b, int rev, const double origin[3], const carry::Carry &moved, provider::Feet &out)
 	{
 		provider::Feet f;
 		if (bone_from(b, rev, hello_rules::kLeftFoot, origin, moved, f.left))
@@ -56,7 +58,7 @@ namespace feet_rules
 
 	/// Her head (the bone `head`: where her neck meets her skull) as the frame shows it, as feet_from reads her feet.
 	/// False: not known (her body lacks it, an engine that streams no bones, a section of another list).
-	inline bool head_from(const ring::Bones &b, int rev, const double origin[3], const double moved[3], provider::Head &out)
+	inline bool head_from(const ring::Bones &b, int rev, const double origin[3], const carry::Carry &moved, provider::Head &out)
 	{
 		provider::Head h;
 		if (!bone_from(b, rev, hello_rules::kHead, origin, moved, h.pos))

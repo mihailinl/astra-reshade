@@ -1,5 +1,6 @@
 // Native tests of the add-on's portable core: the pipe's line protocol, the provider's seqlocked state, the
 // camera math and the frame-ring reader (crop included). Run: tests/run.sh (any Linux/macOS clang++ or g++).
+#include "carry.h"
 #include "camera_pace.h"
 #include "config_rules.h"
 #include "cue_rules.h"
@@ -492,8 +493,7 @@ static void test_view()
 	const double pb[3] = {9.5, 2.1, -4.0};
 	const float fb[3] = {0.2f, -0.1f, -1}, ub[3] = {0, 1, 0.05f};
 	CHECK(view::make_pose(pb, fb, ub, 0.45f, b));
-	const double none[3] = {0, 0, 0};
-	const view::Warp w = view::warp(a, b, none);
+	const view::Warp w = view::warp(a, b);
 	CHECK(!w.identity);
 	const float local[3] = {0.4f, -0.3f, -6.0f};
 	double world[3];
@@ -504,9 +504,11 @@ static void test_view()
 	double back[3];
 	apply(b, in_b, back);
 	CHECK(near(back[0], world[0], 1e-3) && near(back[1], world[1], 1e-3) && near(back[2], world[2], 1e-3));
-	CHECK(view::warp(a, a, none).identity);
-	const double moved[3] = {0.5, 0, 0};
-	CHECK(!view::warp(a, a, moved).identity);
+	CHECK(view::warp(a, a).identity);
+	carry::Carry moved;
+	CHECK(view::warp(a, moved.pose(a)).identity);
+	moved.to[0] = 0.5;
+	CHECK(!view::warp(a, moved.pose(a)).identity);
 
 	// fov: horizontal 90 at 16:9 -> vertical tan = 1 / 1.7778
 	CHECK(near(view::tan_half_vertical(90.0f, true, 16.0f / 9.0f), 9.0 / 16.0));
@@ -799,6 +801,57 @@ static void test_ring()
 	CHECK(ring::read_latest(fr.mem.data(), h, 12, plain_copy, f, colour, depth, sun) == ring::Result::ok && !f.bones.valid);
 }
 
+/// An older picture of her goes with her (carry.h): at any speed of hers, never over a teleport, and over a change of the
+/// provider's coordinates.
+static void test_carry()
+{
+	provider::Avatar av;
+	av.pos[0] = 100, av.pos[1] = 50, av.pos[2] = -30;
+	av.speed = 4.0f;
+	const carry::Seen then = carry::seen(av, 1000);
+	const double by_her[3] = {101, 51, -30};
+	double at[3];
+	const auto one_frame_on = [&](double dx, float speed) {
+		provider::Avatar b = av;
+		b.pos[0] += dx;
+		b.speed = speed;
+		return carry::seen(b, 1016);
+	};
+	// a walk, and a dive at 450 m/s (7.2 m in a frame): what was beside her still is
+	for (const auto &[dx, speed] : {std::pair<double, float>{0.06, 4.0f}, {7.2, 450.0f}, {16.0, 450.0f}})
+	{
+		carry::since(then, one_frame_on(dx, speed)).point(by_her, at);
+		CHECK(near(at[0], 101 + dx) && near(at[1], 51) && near(at[2], -30));
+	}
+	// as far at a walk's pace is a teleport: her picture stays where she vanished; so is a kilometre at any speed
+	carry::since(then, one_frame_on(7.2, 4.0f)).point(by_her, at);
+	CHECK(near(at[0], 101));
+	carry::since(then, one_frame_on(1000, 450.0f)).point(by_her, at);
+	CHECK(near(at[0], 101));
+	// a velocity says how fast as well as a speed does
+	av.has_vel = true;
+	av.vel[1] = -300;
+	CHECK(near(carry::seen(av, 0).speed, 300));
+
+	// new coordinates, 590 m of origin and a quarter turn about up: a camera 2 m before her (-z of then) that looked at
+	// her (+z) is 2 m from her still, on the side the turn takes it to, and looks at her
+	provider::Avatar now = av;
+	now.frame_epoch = av.frame_epoch + 1;
+	now.pos[0] = 590, now.pos[1] = 0, now.pos[2] = 5;
+	const float r = std::sqrt(0.5f);
+	now.turn[1] = r, now.turn[3] = r;
+	const carry::Carry c = carry::since(then, carry::seen(now, 1016));
+	view::Pose cam;
+	const double eye[3] = {100, 51, -32};
+	const float fwd[3] = {0, 0, 1}, up[3] = {0, 1, 0};
+	CHECK(view::make_pose(eye, fwd, up, 0.5f, cam));
+	const view::Pose moved = c.pose(cam);
+	CHECK(near(moved.pos[0], 588, 1e-3) && near(moved.pos[1], 1, 1e-3) && near(moved.pos[2], 5, 1e-3));
+	CHECK(near(-moved.col[2][0], 1) && near(moved.col[2][2], 0) && near(moved.col[1][1], 1));
+	// and her motion between the two is not known
+	CHECK(!carry::went(then, carry::seen(now, 1016), 0.75) && carry::went(then, one_frame_on(7.2, 450.0f), 0.75));
+}
+
 /// Her feet out of a frame's bones, and the ground a provider finds under them as her placement says it (feet_rules.h).
 static void test_feet_rules()
 {
@@ -810,7 +863,9 @@ static void test_feet_rules()
 	b.bone[0] = { hello_rules::kRightFoot, true, { 0.1f, 0.08f, 0.2f }, { 0, 0, 0, 1 } };
 	b.bone[1] = { hello_rules::kLeftFoot, true, { -0.1f, 0.09f, -0.2f }, { 0, 0, 0, 1 } };
 	b.bone[2] = { 7, true, { 9, 9, 9 }, { 0, 0, 0, 1 } }; // no foot, no head
-	const double origin[3] = { 1000, 0, -2000 }, moved[3] = { 0.5, 0, 0 };
+	const double origin[3] = { 1000, 0, -2000 };
+	carry::Carry moved;
+	moved.to[0] = 0.5;
 	provider::Feet f;
 	// absolute: the floating origin + the section's origin + the bone, moved along with her as the picture is
 	CHECK(feet_rules::feet_from(b, 3, origin, moved, f) && f.mask == 3);
@@ -2871,6 +2926,7 @@ int main(int argc, char **argv)
 	test_view();
 	test_camera_pace();
 	test_ring();
+	test_carry();
 	test_feet_rules();
 	test_passfind();
 	test_pretone_rules();
