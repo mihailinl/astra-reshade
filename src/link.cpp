@@ -90,6 +90,7 @@ namespace enginelink
 		History g_history[kHistory];
 		carry::Seen g_shown;        // her in the picture of the camera being presented (or the newest sent)
 		bool g_shownSet = false;
+		carry::Track g_track;       // (under g_historyLock)
 		ULONGLONG g_nextLeftLog = 0; // (under g_historyLock)
 		std::mutex g_historyLock;
 
@@ -568,6 +569,7 @@ namespace enginelink
 			h.pose = sent;
 			h.aspect = float(g_viewW) / float(g_viewH);
 			h.her = carry::seen(av, newest.at_ms);
+			g_track.next(h.her);
 			std::copy(g_origin, g_origin + 3, h.origin);
 		}
 
