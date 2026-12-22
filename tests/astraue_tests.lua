@@ -313,6 +313,171 @@ do
 end
 
 do
+    -- far behind when he stops: she is put near him in a puff once he has stood FAR_STOPPED, not after a long walk up
+    -- (her as a streak of light for ~5 s, Astroneer); a little behind, she walks up as before
+    local function stop_with_her_behind(gap)
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+        M.follow(her, p, 1 / 60)
+        for _ = 1, math.ceil(M.PUFF_DONE * 60) + 1 do M.follow(her, p, 1 / 60) end
+        her.x, her.y, her.mode = p.x - gap, 0, "follow"
+        local out0 = her.puffs_out
+        local t = 0
+        while t < 1.5 do
+            M.follow(her, p, 1 / 60)
+            t = t + 1 / 60
+            if her.puffs_out > out0 then break end
+        end
+        local said = her.put_said
+        for _ = 1, 30 do M.follow(her, p, 1 / 60) end
+        return her.puffs_out - out0, t, dist(her, p), said
+    end
+    local puffs, t, d, said = stop_with_her_behind(1500)
+    check(said ~= nil and said:find("(a: he stood", 1, true) ~= nil and said:find("m from her place", 1, true) ~= nil,
+        "the puff says which rule, how far, his pace and hers: " .. tostring(said))
+    check(puffs == 1 and t < 0.1 and d < 500,
+        string.format("15 m behind while he stands: put near him in a puff at once (%.2f s, %.0f cm away)", t, d))
+    puffs = stop_with_her_behind(600)
+    check(puffs == 0, "6 m behind when he stops: she walks up, no puff")
+    -- he walks with her beside him, she is left 15 m behind, and he stops: the puff waits for his stop to hold
+    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 300, vy = 0, falling = false }
+    M.follow(her, p, 1 / 60)
+    for _ = 1, 120 do
+        p.x = p.x + 5
+        M.follow(her, p, 1 / 60)
+    end
+    her.x, her.mode = p.x - 1500, "follow"
+    p.vx = 0
+    local out0, at = her.puffs_out, nil
+    for i = 1, 180 do
+        M.follow(her, p, 1 / 60)
+        if at == nil and her.puffs_out > out0 then at = i / 60 end
+    end
+    check(at ~= nil and at >= M.FAR_STOPPED and at < M.FAR_STOPPED + 1.5,
+        string.format("15 m behind when he stops walking: one puff once his stop holds (%s s)", at and string.format("%.2f", at) or "-"))
+end
+
+do
+    -- he goes faster than she can come (a big player's run): three quarters of the teleport's distance behind her place
+    -- for FAR_SECONDS without closing in, she is put near him; behind a walker she catches, no puff
+    local function walk_with_her_behind(pace, gap, secs, size)
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = pace, vy = 0, falling = false,
+            half_height = M.REF_HALF_HEIGHT * (size or 1) }
+        M.follow(her, p, 1 / 60)
+        for _ = 1, 600 do -- at his pace first (her top, when she cannot match it)
+            p.x = p.x + pace / 60
+            M.follow(her, p, 1 / 60)
+        end
+        her.x, her.y, her.mode = p.x - gap, her.y, "follow"
+        local out0, at, said = her.puffs_out, nil, nil
+        for i = 1, secs * 60 do
+            p.x = p.x + pace / 60
+            M.follow(her, p, 1 / 60)
+            if at == nil and her.puffs_out > out0 then at, said = i / 60, her.put_said end
+        end
+        return her.puffs_out - out0, at, said
+    end
+    local edge = M.TELEPORT * 2.26 * M.FAR_WALKING
+    local puffs, at, said = walk_with_her_behind(1250, edge + 100, 8, 2.26)
+    check(said ~= nil and said:find("(b: ", 1, true) ~= nil and said:find("closing", 1, true) ~= nil,
+        "the puff says rule b and her closing speed: " .. tostring(said))
+    check(puffs == 1 and at ~= nil and at >= M.FAR_SECONDS - 0.1 and at < M.FAR_SECONDS + 1,
+        string.format("a 12.5 m/s run beside a 2.26 player she cannot match, %.0f m behind: one puff near him after %s s",
+            (edge + 100) / 100, at and string.format("%.1f", at) or "-"))
+    check(edge >= 5000 and edge < M.TELEPORT * 2.26, string.format("... and the rule waits until she is %.1f m behind her place: over 50, under the teleport's", edge / 100))
+    puffs = walk_with_her_behind(1250, edge - 1000, 5, 2.26)
+    check(puffs == 0, "behind the same run, 10 m short of that: no puff within 5 s")
+    puffs = walk_with_her_behind(300, 900, 10)
+    check(puffs == 0, "a walker she catches up with, 9 m behind: no puff")
+end
+
+do
+    -- behind a big player (Astroneer: his walk 7.8 m/s, his size 2.25) she may go above him by as much more as he is
+    -- bigger: 15 m behind she closed at 0.6 m/s with a standard + 100; behind a standard player nothing changes
+    local function chase(pace, gap, secs, size)
+        local half = M.REF_HALF_HEIGHT * size
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = pace, vy = 0, falling = false, half_height = half }
+        M.follow(her, p, 1 / 60)
+        for _ = 1, 600 do -- walking beside him a while first, at his pace
+            p.x = p.x + pace / 60
+            M.follow(her, p, 1 / 60)
+        end
+        her.x = her.x - gap -- then left this much further behind
+        local from, top, out0 = p.x - her.x, 0, her.puffs_out
+        for _ = 1, secs * 60 do
+            p.x = p.x + pace / 60
+            M.follow(her, p, 1 / 60)
+            top = math.max(top, math.sqrt(her.vx ^ 2 + her.vy ^ 2))
+        end
+        return from - (p.x - her.x), top, her.puffs_out - out0
+    end
+    local closed, top, puffs = chase(782, 1000, 3, 2.25)
+    check(closed > 400 and puffs == 0, string.format("10 m further behind a big player's 7.8 m/s walk: %.1f m closed in 3 s, no puff (a standard + 100 closes under 3)", closed / 100))
+    check(top <= M.MAX_SPEED * 1.25 * 2.25 + 1, string.format("... never faster than 1.25 x MAX_SPEED times his size (%.0f cm/s)", top))
+    closed, top = chase(400, 1000, 3, 1)
+    check(top <= M.MAX_SPEED + 1, string.format("10 m behind a standard 4 m/s runner she keeps to MAX_SPEED (%.0f cm/s)", top))
+    -- her run looks natural only up to RUN_TOP times her size: behind a big player's 13.3 m/s run she runs at most that
+    -- and falls behind (later put near him), never sprints after him; beside a standard player nothing changes
+    local _, top133 = chase(1330, 0, 8, 2.26)
+    check(top133 <= M.RUN_TOP * 2.26 + 1 and top133 >= M.RUN_TOP * 2.26 - 50,
+        string.format("behind a 2.26 player's 13.3 m/s run she runs at her natural top, %.0f cm/s (%.0f)", top133, M.RUN_TOP * 2.26))
+    local _, top8 = chase(800, 1000, 4, 1)
+    check(top8 >= M.MAX_SPEED * 1.25 - 1, string.format("behind a standard 8 m/s runner her top is still 1.25 x MAX_SPEED (%.0f cm/s)", top8))
+end
+
+do
+    -- he turns round and walks back: she turns with him and comes after him, never put near him for it. Beside a big
+    -- player (Astroneer: his walk 8.4 m/s, his size 2.26) her gait at a standard person's 300 cm/s^2 up and 450 down
+    -- ran on 9 m the old way and took 3.5 s back up to his pace: 30 m behind in 4 s, put near him (UE4SS.log, five
+    -- times in eight minutes); her gait scales with her size
+    local function turn_back(pace, size, secs)
+        local half = M.REF_HALF_HEIGHT * size
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = pace, vy = 0, falling = false, half_height = half }
+        M.follow(her, p, 1 / 60)
+        for _ = 1, 600 do
+            p.x = p.x + pace / 60
+            M.follow(her, p, 1 / 60)
+        end
+        p.vx, p.yaw = -pace, 180
+        local out0, furthest, last = her.puffs_out, 0, 0
+        for _ = 1, secs * 60 do
+            p.x = p.x - pace / 60
+            M.follow(her, p, 1 / 60)
+            last = dist(her, p)
+            furthest = math.max(furthest, last)
+        end
+        return her.puffs_out - out0, furthest, last
+    end
+    local puffs, furthest, last = turn_back(840, 2.26, 20)
+    check(puffs == 0 and furthest < M.TELEPORT * 0.8,
+        string.format("a big player turns round at 8.4 m/s: she comes after him, no puff (furthest %.1f m)", furthest / 100))
+    check(last < M.FAR_BEHIND * 2.26, string.format("... and is back beside him within 20 s (%.1f m)", last / 100))
+    -- every puff says which rule put her: far from him, it is the 30 m one
+    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+    M.follow(her, p, 1 / 60)
+    her.x = p.x - M.TELEPORT - 500
+    M.follow(her, p, 1 / 60)
+    check(her.put_said ~= nil and her.put_said:find("too far: 35.0 m from him", 1, true) == 1, "a puff from 35 m says the 30 m rule: " .. tostring(her.put_said))
+    -- ...and beside a big player the 30 m are times his size: 50 m from a 2.26 one is no puff, 70 m is
+    local function put_from(size, far)
+        local q = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = M.REF_HALF_HEIGHT * size }
+        local h = fresh_her()
+        M.follow(h, q, 1 / 60)
+        h.x = q.x - far
+        local out0 = h.puffs_out
+        M.follow(h, q, 1 / 60)
+        return h.puffs_out - out0, h.put_said
+    end
+    local n50, s50 = put_from(2.26, 5000)
+    local n70, s70 = put_from(2.26, 7000)
+    local n35 = put_from(0.8, 3500)
+    check(n50 == 0 and n70 == 1 and s70 ~= nil and s70:find("(over 68 m)", 1, true) ~= nil,
+        string.format("beside a 2.26 player: 50 m is no puff (%d), 70 m is one: %s", n50, tostring(s70)))
+    check(n35 == 1, "beside a smaller player it is still 30 m, never less")
+    puffs, furthest, last = turn_back(300, 1, 10)
+    check(puffs == 0 and last < M.FAR_BEHIND, string.format("a standard walker turns round: she comes after him, no puff (furthest %.1f m, then %.1f m)", furthest / 100, last / 100))
+end
+
+do
     -- a slow walker (60 cm/s, below WALKING: Poppy Playtime's measured slow walk was 51-70 cm/s): he counts as standing
     -- about, so she comes along in calm walk-ups once he is past her leash - never a run, never into him
     local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 60, vy = 0, falling = false }
@@ -402,6 +567,94 @@ do
     check(her.puffs_out == 1 and near(her.z, 0, 1), "a floor apart: she vanishes in a puff, where she stood")
     for _ = 1, math.ceil(M.VANISH * 60) + 1 do M.follow(her, p, 1 / 60) end
     check(her.teleports == before + 1 and her.puffs_in == 2 and near(her.z, -1000), "a floor apart: VANISH later she is put on his floor")
+end
+
+-------------------------------------------------------------------------------- his flight: a pod, a rocket, a long fall
+do
+    -- flat ground at z = 0, found only within a trace's reach (as in a game: nothing under a pod high up)
+    local function flat_ground(_, _, from, to) return from >= 0 and to <= 0 and 0 or nil end
+    local FPS = 60
+
+    -- a landing pod: no fall reported, 0..580 m/s in 6 s and back to none over the ground, 150 m/s sideways with it
+    local her, now = fresh_her(), 0
+    local p = { x = 0, y = 0, z = 250000, yaw = 0, vx = 0, vy = 0, falling = false, half_height = 150 }
+    local function step(ground) now = now + 1 / FPS; M.follow(her, p, 1 / FPS, now, ground) end
+    for _ = 1, 60 do step(flat_ground) end
+    local puffs, vz, most_apart, flew_at, slow_flying, seen = her.puffs_out, 0, 0, nil, 0, 0
+    while p.z > 0 do
+        vz = math.min(58000, vz + 9700 / FPS, math.sqrt(2 * 30000 * p.z) + 100)
+        p.z = math.max(0, p.z - vz / FPS)
+        p.x = p.x + math.min(vz, 15000) / FPS
+        step(flat_ground)
+        if her.airborne then
+            flew_at = flew_at or vz
+            seen = seen + 1
+            if seen > 2 * FPS then most_apart = math.max(most_apart, math.sqrt(dist(her, p) ^ 2 + (her.z - p.z) ^ 2)) end
+            if vz > 5000 and her.speed < 0.6 * vz * 0.01 then slow_flying = slow_flying + 1 end
+        end
+    end
+    check(flew_at ~= nil and flew_at < 9000, "a landing pod: she flies beside him soon after it is fast: " .. tostring(flew_at))
+    check(her.puffs_out == puffs, "a landing pod: not one puff on the way down: " .. (her.puffs_out - puffs))
+    check(most_apart < 700, string.format("a landing pod: beside him all the way, sideways too: %.0f cm", most_apart))
+    check(slow_flying == 0, "a landing pod: her speed is his whole one, down with it: " .. slow_flying)
+    for _ = 1, 3 * FPS do step(flat_ground) end
+    check(her.puffs_out == puffs + 1 and near(her.z, 0, 1), "landed: one puff, on the ground: " .. (her.puffs_out - puffs))
+    check(not her.airborne and not her.flying and her.speed < 3 and dist(her, p) < 900, "landed: she stands beside him")
+end
+
+do
+    -- not a flight: a jump, a fall of 20 m, a run down a steep slope; and he falls off a cliff she stands on
+    local function flat_ground(_, _, from, to) return from >= 0 and to <= 0 and 0 or nil end
+    local function run(falling, z_at, seconds, ground)
+        local her, now = fresh_her(), 0
+        local p = { x = 0, y = 0, z = z_at(0), yaw = 0, vx = 0, vy = 0, falling = falling }
+        for _ = 1, 60 do now = now + 1 / 60; M.follow(her, p, 1 / 60, now, ground) end
+        local flew = false
+        for i = 1, seconds * 60 do
+            p.z, now = z_at(i / 60), now + 1 / 60
+            M.follow(her, p, 1 / 60, now, ground)
+            flew = flew or her.airborne or her.flying
+        end
+        return flew, her
+    end
+    for _, falling in ipairs({ true, false }) do -- (a pawn with no CharacterMovement never says it falls)
+        check(not run(falling, function(t) return math.max(0, 900 * t - 490 * t * t) end, 3, flat_ground), "a jump is no flight")
+        check(not run(falling, function(t) return math.max(-2000, -490 * t * t) end, 3, nil), "a fall of 20 m is no flight")
+        check(not run(falling, function(t) return -1500 * t end, 3, nil), "down at 15 m/s is no flight")
+    end
+    local flew, her = run(true, function(t) return -490 * t * t end, 6, flat_ground)
+    check(not flew and near(her.z, 0, 1), "he falls off a cliff she stands on: she stays on it")
+
+    -- he is moved 100 m up in one frame (a fast travel): a puff there within a third of a second, no flight
+    local n
+    flew, her = run(false, function(t) n = t > 1 and 10000 or 0; return n end, 2, nil)
+    check(not flew and her.puffs_out == 1 and near(her.z, 10000, 1), "a fast travel is a puff, not a flight: " .. her.puffs_out)
+end
+
+do
+    -- a new frame of his up in the middle of a flight: she goes on beside him, at the same place in the world
+    local her, now, z = fresh_her(), 0, 500000
+    local tilt = math.rad(20)
+    local F = M.next_frame(nil, 0, 0, z, 0, math.sin(tilt), math.cos(tilt))
+    check(F ~= nil, "a frame of his up, tilted")
+    local frame = nil
+    local function step()
+        now, z = now + 1 / 60, z - 200
+        local x, y, lz = M.to_local(frame, 0, 0, z)
+        M.follow(her, { x = x, y = y, z = lz, yaw = 0, vx = 0, vy = 0, falling = false }, 1 / 60, now, nil)
+    end
+    for _ = 1, 180 do step() end
+    check(her.airborne, "she flies before the new frame")
+    local ax, ay, az = M.to_world(frame, her.x, her.y, her.z)
+    M.reframe(her, frame, F)
+    frame = F
+    local puffs = her.puffs_out
+    step()
+    local bx, by, bz = M.to_world(frame, her.x, her.y, her.z)
+    check(math.abs(bx - ax) < 10 and math.abs(by - ay) < 10 and near(bz - az, -200, 10),
+        string.format("a new frame moves her only as he goes: %.1f %.1f %.1f", bx - ax, by - ay, bz - az))
+    for _ = 1, 30 do step() end
+    check(her.airborne and her.puffs_out == puffs and near(her.speed, 120, 2), "and she flies on, at his speed: " .. her.speed)
 end
 
 -------------------------------------------------------------------------------- 0.2.5: one speed, no second filter (C)
@@ -645,6 +898,21 @@ function make_world(opts)
             w.traces = w.traces + 1
             if w.trace_error then error("LineTraceSingle is not a function in this game") end
             w.trace_args = { context = context, from = from, to = to, channel = channel, ignore = ignore, ignore_self = ignore_self }
+            if w.planet then
+                -- a round planet (w.planet: centre cx, cy, cz and radius r, cm): the segment's first point on its surface
+                local P = w.planet
+                local dx, dy, dz = to.X - from.X, to.Y - from.Y, to.Z - from.Z
+                local mx, my, mz = from.X - P.cx, from.Y - P.cy, from.Z - P.cz
+                local a, b, c = dx * dx + dy * dy + dz * dz, 2 * (mx * dx + my * dy + mz * dz), mx * mx + my * my + mz * mz - P.r * P.r
+                local disc = b * b - 4 * a * c
+                if a <= 0 or disc < 0 then return false end
+                local t = (-b - math.sqrt(disc)) / (2 * a)
+                if t < 0 or t > 1 then return false end
+                w.ground_hits = (w.ground_hits or 0) + 1
+                hit.ImpactPoint = { X = from.X + dx * t, Y = from.Y + dy * t, Z = from.Z + dz * t }
+                hit.bBlockingHit = true
+                return true
+            end
             if to.Z > from.Z then return w.sun_blocked == true end -- a trace up toward the sun
             if w.ground == nil or w.ground > from.Z or w.ground < to.Z then return false end
             hit.ImpactPoint = { X = from.X, Y = from.Y, Z = w.ground }
@@ -705,9 +973,11 @@ function make_world(opts)
     })
     local pawn = object({
         K2_GetActorLocation = function() return w.pawn_loc or { X = 1000, Y = 2000, Z = 188 } end,
-        K2_GetActorRotation = function() return { Pitch = 0, Yaw = 90, Roll = 0 } end,
+        K2_GetActorRotation = function() return w.pawn_rot or { Pitch = 0, Yaw = 90, Roll = 0 } end,
+        -- w.pawn_up (settable): his up, else the world's +Z (a planet's player is tilted: the planet test below)
+        GetActorUpVector = function() return w.pawn_up or { X = 0, Y = 0, Z = 1 } end,
         GetVelocity = function() return w.pawn_vel or { X = 0, Y = 0, Z = 0 } end,
-        CapsuleComponent = object({ GetScaledCapsuleHalfHeight = function() return 88 end }),
+        CapsuleComponent = object({ GetScaledCapsuleHalfHeight = function() return w.pawn_half or 88 end }),
         CharacterMovement = object({ IsFalling = function() return false end }),
     })
     local pcm = object({
@@ -1052,6 +1322,48 @@ do
     local sun = false
     for _, s in ipairs(logs) do if s:find("the game's sun: DirectionalLightComponent /Game/Maps/Test.Test:PersistentLevel.Sun.Light", 1, true) then sun = true end end
     check(sun, "Unreal 4: the atmosphere's sun (bUsedAsAtmosphereSunLight) is the sun, though bAtmosphereSunLight does not exist")
+end
+
+-------------------------------------------------------------------------------- the player crouches, a whole run
+do
+    local written = {}
+    local fake_pipe = { write = function(self, s) written[#written + 1] = s return self end, setvbuf = function() end, close = function() end }
+    local real_open, real_clock, real_print = io.open, os.clock, print
+    io.open = function(name, mode)
+        if name == M.PIPE then return fake_pipe end
+        return real_open(name, mode)
+    end
+    local clock = 900.0
+    os.clock = function() return clock end
+    local logs = {}
+    print = function(s) logs[#logs + 1] = s end
+    local world = make_world()
+    local loop
+    LoopInGameThreadAfterFrames = function(_, fn) loop = fn end
+    dofile(path)
+    for i = 1, 1500 do -- 25 s: standing, crouched from the 5th second to the 15th (the capsule 40, its middle 48 lower), standing
+        local low = i > 300 and i <= 900
+        world.pawn_half, world.pawn_loc = low and 40 or 88, { X = 1000, Y = 2000, Z = low and 140 or 188 }
+        world.frame = 20000 + i
+        clock = clock + 1 / 60
+        loop()
+    end
+    io.open, os.clock, print = real_open, real_clock, real_print
+    local lines, same = 0, true
+    for _, w in ipairs(written) do
+        for a in w:gmatch("A [^\n]+") do
+            lines = lines + 1
+            same = same and a:match("(%S+)$") == "1"
+        end
+    end
+    local read, low = 0, false
+    for _, l in ipairs(logs) do
+        if l:find("the player's capsule", 1, true) then read = read + 1 end
+        if l:find("her size x1.00, his capsule 40 of 88 cm", 1, true) then low = true end
+    end
+    check(lines > 1000 and same, "the player crouches and stands up: every line of hers keeps her size")
+    check(read == 1, "... his mesh is read once, not at each crouch")
+    check(low, "... and the log gives her size and his capsule as they are")
 end
 
 -------------------------------------------------------------------------------- no add-on: it still reads and logs the camera
@@ -1627,14 +1939,15 @@ do
     local sweep = box_sweep({ { -20, -1000, 20, 1000 } }, M.SWEEP_RADIUS)
     local her, p, now, entered_wall = fresh_her(), { x = -500, y = 0, z = 0, yaw = 0, vx = 300, vy = 0, falling = false }, 0, false
     M.follow(her, p, 1 / 60, now, nil, sweep)
-    local rescued_frame
+    local rescued_frame, said
     for i = 1, 600 do
         p.x = p.x + 5
         now = now + 1 / 60
         M.follow(her, p, 1 / 60, now, nil, sweep)
         if her.x > -20 and her.x < 20 then entered_wall = true end
-        if (her.stuck_teleports or 0) > 0 and rescued_frame == nil then rescued_frame = i end
+        if (her.stuck_teleports or 0) > 0 and rescued_frame == nil then rescued_frame, said = i, her.put_said end
     end
+    check(said ~= nil and said:find("stuck: ", 1, true) == 1, "collision + stuck: the puff says it was the stuck rule: " .. tostring(said))
     check(not entered_wall, "collision + stuck: a sealed wall, player walking away - she never enters it")
     check(rescued_frame ~= nil and rescued_frame / 60 < M.TELEPORT / 300,
         string.format("collision + stuck: rescued well before the raw TELEPORT distance would have caught it (%s frames)", tostring(rescued_frame)))
@@ -1718,16 +2031,19 @@ do
 end
 
 do
-    -- integration (I), the nav stub: FindPathToLocationSynchronously is asked no more than once per NAV_EVERY
-    -- (0.5 s) - never per frame - and a missing/invalid path changes nothing (today's straight-line goal).
-    local _, world = run_frames({}, 120, function(w) -- 2 s at 60 fps: at most 4-5 queries, never ~120
+    -- integration (I), the nav stub: with NAV_QUERY off (the default) FindPathToLocationSynchronously is never
+    -- asked, even with a navmesh there - a synchronous query hung Satisfactory's game thread - and she still
+    -- comes along with him by the straight line.
+    local hers = {}
+    local _, world = run_frames({}, 120, function(w) -- 2 s at 60 fps
         w.ground = 0
         w.nav_points = { { X = 100, Y = 0, Z = 0 }, { X = 200, Y = 0, Z = 0 } }
         w.pawn_loc = { X = -400, Y = 0, Z = 88 }
         w.on_frame = function(i) w.pawn_loc.X = w.pawn_loc.X + 3 w.pawn_vel = { X = 180, Y = 0, Z = 0 } end
-    end)
-    check((world.nav_calls or 0) >= 1 and (world.nav_calls or 0) <= 6,
-        string.format("integration: the navmesh query is rate-limited to about every %.1f s, never per frame (%s calls in 2 s)", M.NAV_EVERY, tostring(world.nav_calls)))
+    end, hers)
+    check(not M.NAV_QUERY and (world.nav_calls or 0) == 0,
+        string.format("integration: the navmesh is never asked for a path while NAV_QUERY is off (%s calls in 2 s)", tostring(world.nav_calls)))
+    check(#hers > 1 and hers[#hers][1] > hers[1][1], "integration: without the navmesh she still comes along with him")
     local _, world2 = run_frames({}, 60, function(w)
         w.ground = 0
         w.nav_error = true
@@ -2042,6 +2358,60 @@ do
     -- level right beside her raised one. Every other case keeps z. M.update_ground is called directly here
     -- (not through M.follow) to isolate the ground logic from the placement cascade's own spot math.
 
+    -- a hillside rising ahead of him: her spot is above the whole trace window (put at his height there she stood inside
+    -- the hill and sank to her neck as she strolled up it, Astroneer). She looks from LOOK_UP higher and stands on it -
+    -- whether a ray from inside meets the hill's surface (both sides) or not (one side)
+    for _, case in ipairs({ { false, 1 }, { true, 1 }, { false, 2.25 } }) do
+        local both, size = case[1], case[2]
+        local function hill(x, y, from, to)
+            local h = 0.6 * x
+            if from >= to then
+                if h <= from and h >= to then return h end
+            elseif both and h >= from and h <= to then
+                return h
+            end
+            return nil
+        end
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = M.REF_HALF_HEIGHT * size }
+        local now = 0
+        M.follow(her, p, 1 / 60, now, hill)
+        local first = her.z - 0.6 * her.x
+        local worst = 0
+        for i = 1, 10 * 60 do
+            now = now + 1 / 60
+            M.follow(her, p, 1 / 60, now, hill)
+            if i > 60 then worst = math.max(worst, math.abs(her.z - 0.6 * her.x)) end
+        end
+        local kind = (both and "(a ray from inside meets it" or "(a ray from inside passes") .. (size > 1 and ", a big player)" or ")")
+        check(her.x > 100 and math.abs(first) < 1, string.format("put on a hillside above the trace window: she stands on it %s (%.0f cm off)", kind, first))
+        check(worst < 15, string.format("... and stays on it as she strolls about %s (worst %.0f cm)", kind, worst))
+    end
+
+    -- a building: a hole in the floor at her spot, and an upper floor over it all (a slab, or one plane seen from above
+    -- only). Looking from higher finds the upper floor: never hers - a ceiling over her (a slab), a floor at his level
+    -- between them (the OBJECT_BAND rule), or, the hole reaching to his feet, no rise toward it (RISE_SHARE)
+    local function upstairs(hole_from, slab)
+        return function(x, y, from, to)
+            local hole = x > hole_from and x < 450 and y > -350 and y < 350
+            if from >= to then
+                if 280 <= from and 280 >= to then return 280 end
+                if not hole and 0 <= from and 0 >= to then return 0 end
+            elseif slab and 250 >= from and 250 <= to then
+                return 250
+            end
+            return nil
+        end
+    end
+    check(M.surface(upstairs(150, true), 300, 0, 0, 100, -300, 1) == nil, "looking from higher: an upper floor over a slab's underside is a ceiling")
+    check(M.surface(upstairs(150, false), 300, 0, 0, 100, -300, 1) == 280, "looking from higher: one plane seen from above only is found (the other rules judge it)")
+    for _, case in ipairs({ { 150, true }, { 150, false }, { 50, true }, { 50, false } }) do
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+        M.follow(her, p, 1 / 60, 0, upstairs(case[1], case[2]))
+        check(her.z < 100, string.format("a hole from %d cm, an upper floor over it (%s): she is not put upstairs (%.0f cm)", case[1],
+            case[2] and "a slab" or "one plane", her.z))
+    end
+
+
     -- (i) the slope still stands at 54 cm (fe33078's own case, unaffected: the slope's midpoint reads neither
     -- nil nor close to p.z, so it never qualifies as "clear evidence").
     local function slope(x, y, from, to)
@@ -2181,6 +2551,388 @@ do
     end
     check(not frozen_rescue, "review fix: a tight room, the player pacing - no stuck teleport leaves her within 1 cm of where she was")
     check(not entered_wall, "review fix: a tight room, the player pacing - she never enters a wall")
+end
+
+-------------------------------------------------------------------------------- her size against his (Astroneer)
+do
+    check(M.size_for(nil) == 1 and M.size_for(0) == 1, "no capsule read: her own size")
+    check(M.size_for(M.REF_HALF_HEIGHT) == 1 and M.size_for(M.REF_HALF_HEIGHT * 0.8) == 1 and M.size_for(M.REF_HALF_HEIGHT * 1.3) == 1,
+        "a capsule near a human's (Poppy Playtime's smaller one too): her own size")
+    check(near(M.size_for(M.REF_HALF_HEIGHT * 2), 2), "a capsule twice a human's: she is twice as tall")
+    check(near(M.size_for(M.REF_HALF_HEIGHT * 0.5), 0.5), "a capsule half a human's: she is half as tall")
+    check(M.size_for(M.REF_HALF_HEIGHT * 10) == M.SIZE_LIMITS[2] and M.size_for(1) == M.SIZE_LIMITS[1], "an absurd capsule: within SIZE_LIMITS")
+    -- his mesh standing above his capsule (Astroneer: suit, helmet, pack) sizes her by the mesh
+    local big = M.REF_HALF_HEIGHT * 1.7
+    check(near(M.size_for(big, 2 * big * 1.3), 1.7 * 1.3), "a mesh 1.3 times his capsule: she is sized by the mesh")
+    check(near(M.size_for(big, 2 * big * 0.8), 1.7), "a mesh below his capsule: the capsule")
+    check(near(M.size_for(big, 2 * big * 3), 1.7), "a mesh far past his capsule (a weapon, a cape): not believed")
+    check(M.size_for(M.REF_HALF_HEIGHT, 2 * M.REF_HALF_HEIGHT * 1.5) == 1, "a human capsule keeps her own size, whatever his mesh")
+    -- his mesh's height: a static mesh's local bounds; a skeletal one (Astroneer's astronaut: GetLocalBounds is not a
+    -- function of it, the call throws) through its asset's imported bounds, extended bounds, or the property
+    local function throws() error("no such function") end
+    local static = { GetLocalBounds = function(_, lo, hi) lo.Z, hi.Z = -10, 170 end }
+    local t, how = M.mesh_tall(static)
+    check(t == 180 and how:find("static", 1, true) ~= nil, "a static mesh: its local bounds")
+    local function skeletal(asset_name, asset)
+        return setmetatable({ GetLocalBounds = throws }, { __index = function(_, k) if k == asset_name then return asset end error("no " .. k) end })
+    end
+    local astro = { IsValid = function() return true end, GetImportedBounds = function() return { BoxExtent = { Z = 205 } } end }
+    t, how = M.mesh_tall(skeletal("SkeletalMesh", astro))
+    check(t == 410 and how:find("GetImportedBounds", 1, true) ~= nil, "a skeletal mesh (UE4): its imported bounds, the box's full height")
+    local ue5 = { GetImportedBounds = throws, GetBounds = function() return { BoxExtent = { Z = 90 } } end }
+    t, how = M.mesh_tall(skeletal("SkeletalMeshAsset", ue5))
+    check(t == 180 and how:find("GetBounds", 1, true) ~= nil, "UE5's SkeletalMeshAsset, no imported-bounds function: its extended bounds")
+    local prop = { GetImportedBounds = throws, GetBounds = throws, ImportedBounds = { BoxExtent = { Z = 100 } } }
+    t, how = M.mesh_tall(skeletal("SkinnedAsset", prop))
+    check(t == 200 and how:find("ImportedBounds", 1, true) ~= nil, "no bounds function at all: the ImportedBounds property")
+    local invalid = { IsValid = function() return false end, GetImportedBounds = function() return { BoxExtent = { Z = 205 } } end }
+    check(M.mesh_tall(skeletal("SkeletalMesh", invalid)) == nil, "an invalid asset is not read")
+    check(M.mesh_tall(skeletal("SkeletalMesh", { GetImportedBounds = function() return { BoxExtent = { Z = 0 } } end })) == nil,
+        "empty bounds: unknown")
+    check(M.mesh_tall(nil) == nil and M.mesh_tall({ GetLocalBounds = throws }) == nil, "no mesh, or nothing readable: unknown")
+    check(near(M.size_for(150, 410), 410 / (2 * M.REF_HALF_HEIGHT)), "Astroneer: a 410 cm astronaut over a 150 cm half-height capsule")
+    -- his mesh component: an ACharacter's Mesh; else the first of each class asked (Astroneer's pawn has no Mesh)
+    local function comp(name, ok) return { IsValid = function() return ok ~= false end, GetFName = function() return { ToString = function() return name end } end } end
+    local skel_cls, static_cls = {}, {}
+    local character = { Mesh = comp("CharacterMesh0") }
+    local m, found = M.player_mesh(character, { skel_cls })
+    check(m == character.Mesh and found == "Mesh", "an ACharacter: its Mesh")
+    local astro_suit = comp("Body")
+    local no_mesh = setmetatable({ GetComponentByClass = function(_, c) if c == skel_cls then return astro_suit end return nil end },
+        { __index = function(_, k) error("no property " .. k) end })
+    m, found = M.player_mesh(no_mesh, { skel_cls, static_cls })
+    check(m == astro_suit and found == "Body", "no Mesh property: the first skeletal mesh component, named in the log")
+    local only_static = comp("Hull")
+    local pawn_static = { Mesh = comp("dead", false), GetComponentByClass = function(_, c) if c == static_cls then return only_static end return nil end }
+    m, found = M.player_mesh(pawn_static, { skel_cls, static_cls })
+    check(m == only_static and found == "Hull", "an invalid Mesh and no skeletal one: a static mesh component")
+    check(M.player_mesh({ GetComponentByClass = function() return nil end }, { skel_cls }) == nil and M.player_mesh(nil) == nil,
+        "nothing found: none")
+    -- his mesh's world scale: the reflected K2_GetComponentScale (GetComponentScale is C++ only in UE4)
+    local ue4_comp = { K2_GetComponentScale = function() return { X = 0.8, Y = 0.8, Z = 0.8 } end, GetComponentScale = throws }
+    local sz, by = M.mesh_scale(ue4_comp)
+    check(near(sz, 0.8) and by == "K2_GetComponentScale", "UE4: the scale from K2_GetComponentScale")
+    sz, by = M.mesh_scale({ K2_GetComponentScale = throws, GetComponentScale = throws, RelativeScale3D = { Z = -1.25 } })
+    check(near(sz, 1.25) and by == "RelativeScale3D", "no scale function: RelativeScale3D, a mirrored mesh's as its size")
+    sz, by = M.mesh_scale({ K2_GetComponentScale = function() return { Z = 0 } end })
+    check(sz == 1 and by == "none", "a zero scale or none readable: 1")
+    check(M.mesh_scale(nil) == 1, "no mesh: 1")
+    -- his skeleton's height: the highest bone over the lowest, in the mesh's own space
+    local function name(s) return { ToString = function() return s end } end
+    local bones = { { "root", 0 }, { "foot_l", 8 }, { "head", 300 }, { "helmet", 340 } }
+    local skel = { GetNumBones = function() return #bones end, GetBoneName = function(_, i) return bones[i + 1][1] end,
+        GetBoneLocation = function(_, nm, space) if space ~= 1 then error("not component space") end
+            for _, b in ipairs(bones) do if b[1] == nm then return { Z = b[2] } end end end }
+    local h, top, n = M.skeleton_tall(skel)
+    check(h == 340 and top == "helmet" and n == 4, "the highest bone over the lowest, named")
+    for _, b in ipairs(bones) do b[1] = name(b[1]) end
+    skel.GetBoneLocation = function(_, nm, space) for _, b in ipairs(bones) do if b[1] == nm then return { Z = b[2] } end end end
+    h, top = M.skeleton_tall(skel)
+    check(h == 340 and top == "helmet", "FName bone names read by ToString")
+    check(M.skeleton_tall({ GetNumBones = throws }) == nil and M.skeleton_tall(nil) == nil, "no bones readable: nil")
+    -- his height: midway between his top bone (inside his head) and his asset's box (all it holds)
+    check(near(M.his_height(506, 289), 397.5), "Astroneer: midway between the box and the bones")
+    check(M.his_height(180, 190) == 190, "a box lower than his bones: the bones")
+    check(M.his_height(460, nil) == 460 and M.his_height(nil, 170) == 170 and M.his_height(nil, nil) == nil, "one of them, or none")
+    -- a navmesh path only near him: never across the world (a new level's first frame, her spot from the last one)
+    check(M.nav_near(7480, -174666, 2716, 7620, -174756, 2716), "nav: 2 m from him - asked")
+    check(not M.nav_near(7480, -174666, 2716, -81600, 217477, 1396), "nav: 4 km from him (Satisfactory's menu to its world) - not asked")
+    check(M.nav_near(0, 0, 0, M.NAV_MAX, 0, 0) and not M.nav_near(0, 0, 0, M.NAV_MAX + 1, 0, 0), "nav: NAV_MAX is the edge")
+    check(near(M.size_for(150, M.his_height(506, 289)), 397.5 / (2 * M.REF_HALF_HEIGHT)), "Astroneer's astronaut: her size from the midway height")
+    local function last_field(s)
+        local f = {}
+        for v in M.avatar_line(s):gmatch("%S+") do f[#f + 1] = v end
+        return #f, tonumber(f[#f])
+    end
+    local base = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, speed = 0 }
+    local n, sc = last_field(base)
+    check(n == 16 and sc == 1, "her line without a size: 16 fields, scale 1 (what every add-on reads)")
+    base.scale = 2
+    n, sc = last_field(base)
+    check(n == 16 and near(sc, 2), "her line carries her size as its scale")
+    local s, p = {}, { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, half_height = M.REF_HALF_HEIGHT * 2 }
+    M.follow(s, p, 0, 100, nil, nil, nil)
+    check(near(s.scale, 2), "following a big player sets her size")
+    -- another player of another height: held for SIZE_HOLD, then smoothly, never at a step
+    local now, step, before = 100, 0, s.scale
+    local function on(seconds, him)
+        for _ = 1, math.floor(seconds * 60 + 0.5) do
+            now, before = now + 1 / 60, s.scale
+            M.follow(s, him, 1 / 60, now, nil, nil, nil)
+            step = math.max(step, math.abs(s.scale - before))
+        end
+    end
+    local human = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, half_height = M.REF_HALF_HEIGHT }
+    on(0.9, human)
+    check(s.scale == 2, "a human one after him: her size holds first")
+    on(3, human)
+    check(s.scale == 1 and step < 0.06, "... then she is her own size again, smoothly")
+    M.follow(s, p, 1 / 60, now, nil, nil, nil)
+    on(0.3, human)
+    check(s.scale == 1, "one odd frame never resizes her")
+    -- the player crouches: the capsule he has now is lower, how tall he stands is not
+    local function crouch(stand, low, tall)
+        local w, h, pawn = {}, {}, {}
+        local lo, hi = 1e9, 0
+        local t = 0
+        for i = 1, 900 do -- 5 s standing, 5 s crouched, 5 s standing
+            local half = (i > 300 and i <= 600) and low or stand
+            t = t + 1 / 60
+            M.follow(h, { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, half_height = half, tall = tall,
+                standing = M.standing(w, pawn, half, 1, half == low) }, 1 / 60, t, nil, nil, nil)
+            lo, hi = math.min(lo, h.scale), math.max(hi, h.scale)
+        end
+        return lo, hi
+    end
+    local lo, hi = crouch(88, 40, 180)
+    check(lo == 1 and hi == 1, "he crouches, 88 to 40 cm and back: her size stays 1")
+    lo, hi = crouch(150, 75, 398)
+    check(lo == hi and near(lo, 398 / (2 * M.REF_HALF_HEIGHT)), "a big one crouches, 150 to 75 cm and back: hers stays")
+    local w, a, b = {}, {}, {}
+    check(M.standing(w, a, 88, 1) == 88 and M.standing(w, a, 40, 1) == 88 and M.standing(w, a, 0, nil) == 88, "standing: the tallest of this pawn, a vehicle keeps it")
+    check(M.standing(w, a, 44, 0.5) == 44, "... scaled down to a half he is half as tall")
+    check(M.standing(w, b, 150, 1) == 150 and M.standing(w, a, 88, 1) == 88, "another pawn starts over, taller or lower")
+    check(M.standing(w, b, 40, 1, true) == 88 and M.standing(w, b, 150, 1, false) == 150, "first seen crouched: the last one's height until he stands")
+    check(M.standing({}, a, 40, 1, true) == M.REF_HALF_HEIGHT and M.standing({}, a, 0) == nil, "... with no one before him a standard character's; never a capsule: none")
+end
+
+-------------------------------------------------------------------------------- his head: where she looks, where he is
+do
+    local ref = 2 * M.REF_HALF_HEIGHT
+    local him = { x = 100, y = 50, z = 10, half_height = M.REF_HALF_HEIGHT }
+    local x, y, z = M.head_of(him, -300, 50, 200, false)
+    check(x == 100 and y == 50 and near(z, 10 + ref * M.EYES), "third person: his head over his feet")
+    check(M.head_of(him, 100, 50, 10 + ref * M.EYES + 5, true) == nil, "first person: the camera is his eyes, no head is given")
+    local head = 10 + ref * M.EYES
+    check(M.head_of(him, 100 - 75, 50, head, true) ~= nil and M.head_of(him, 100 - 75, 50, head, false) == nil,
+        "a camera between EYES_NEAR and EYES_FAR keeps the answer it had")
+    check(M.head_of(him, 100 - 95, 50, head, false) ~= nil and M.head_of(him, 100 - 55, 50, head, true) == nil, "... past either it changes")
+    check(M.head_of({ x = 0, y = 0, z = 0, from_camera = true, half_height = 88 }, 500, 0, 0, false) == nil, "no actor: the camera")
+    check(M.head_of({ x = 0, y = 0, z = 0, half_height = 0 }, 500, 0, 0, false) == nil and M.head_of({ x = 0, y = 0, z = 0 }, 500, 0, 0, false) == nil,
+        "no capsule: the camera")
+    local _, _, tall = M.head_of({ x = 0, y = 0, z = 0, half_height = 150, tall = 397.5 }, -900, 0, 400, false)
+    check(near(tall, 397.5 * M.EYES), "Astroneer's astronaut: the head of his whole height, not of his capsule")
+    check(M.size_for(150, 397.5) == 397.5 / ref, "... the height her size is taken from")
+    check(M.look_line(100, 50, 175) == "G 1.0000 1.7500 0.5000\n" and M.look_line(nil) == "G\n", "its line, in glTF metres; none: G alone")
+end
+
+-------------------------------------------------------------------------------- her frame: his own up (a planet)
+do
+    local function unit(x, y, z) local n = math.sqrt(x * x + y * y + z * z) return x / n, y / n, z / n end
+    local function dot(a, b) return a[1] * b[1] + a[2] * b[2] + a[3] * b[3] end
+
+    -- the world's up gives back the world's axes, and no frame is taken for it
+    local F = M.make_frame(0, 0, 0, 0, 0, 1, 1, 0, 0)
+    check(near(F.ex[1], 1) and near(F.ey[2], 1) and near(F.ez[3], 1), "a frame on the world's up has the world's axes (X, Y, Z: UE's handedness)")
+    check(M.next_frame(nil, 5, 6, 7, 0.01, 0, 1) == nil, "an up within UP_ENGAGE of +Z keeps the world's axes (every ordinary game)")
+    check(M.next_frame(nil, 5, 6, 7, nil, nil, nil) == nil, "an up that cannot be read keeps the world's axes")
+    local a, b, c = M.to_local(nil, 1, 2, 3)
+    check(a == 1 and b == 2 and c == 3, "the world's axes change nothing")
+
+    -- a tilted up: an orthonormal frame, ez along it, ex the world's X laid flat, points there and back
+    local ux, uy, uz = unit(math.sin(math.rad(40)), 0, math.cos(math.rad(40)))
+    F = M.next_frame(nil, 100, 200, 300, ux, uy, uz)
+    check(F ~= nil, "an up 40 degrees off +Z takes her own frame")
+    check(near(dot(F.ez, { ux, uy, uz }), 1) and near(dot(F.ex, F.ey), 0) and near(dot(F.ex, F.ez), 0) and near(dot(F.ey, F.ez), 0)
+        and near(dot(F.ex, F.ex), 1) and near(dot(F.ey, F.ey), 1), "her frame is orthonormal, ez his up")
+    local cx, cy, cz = F.ex[2] * F.ey[3] - F.ex[3] * F.ey[2], F.ex[3] * F.ey[1] - F.ex[1] * F.ey[3], F.ex[1] * F.ey[2] - F.ex[2] * F.ey[1]
+    check(near(cx, F.ez[1]) and near(cy, F.ez[2]) and near(cz, F.ez[3]), "ex x ey = ez: the world's handedness, no mirror")
+    local lx, ly, lz = M.to_local(F, 100, 200, 300)
+    check(near(lx, 0) and near(ly, 0) and near(lz, 0), "his feet are her frame's origin")
+    lx, ly, lz = M.to_local(F, 100 + ux * 50, 200 + uy * 50, 300 + uz * 50)
+    check(near(lx, 0) and near(ly, 0) and near(lz, 50), "50 cm along his up is 50 cm up in her frame")
+    local wx, wy, wz = M.to_world(F, M.to_local(F, 1234, -567, 89))
+    check(near(wx, 1234, 1e-6) and near(wy, -567, 1e-6) and near(wz, 89, 1e-6), "a point goes to her frame and back unchanged")
+    check(M.next_frame(F, 0, 0, 0, unit(math.sin(math.rad(42)), 0, math.cos(math.rad(42)))) == F, "an up turned less than UP_REANCHOR keeps her frame")
+    -- (his forward, well off her frame's ex, is passed as a caller might: a new frame must not take it)
+    local G = M.next_frame(F, 0, 0, 0, math.sin(math.rad(45)), 0, math.cos(math.rad(45)), -0.8, 0.6, 0)
+    check(G ~= F and G ~= nil, "an up turned past UP_REANCHOR sets her frame again at his feet")
+    -- a new frame turns about his up as little as it can: its ex is the old one's laid flat, so a heading keeps its
+    -- angle across it (an ex from his forward swung the frame round, and her engine saw her turn by as much)
+    check(dot(F.ex, G.ex) > math.cos(math.rad(M.UP_REANCHOR + 3)), string.format("a new frame keeps the old one's ex but for the tilt (%.1f deg)",
+        math.deg(math.acos(math.min(1, dot(F.ex, G.ex))))))
+    do
+        local t = { x = 0, y = 0, z = 0, yaw = 150, heading = math.rad(150) }
+        M.reframe(t, F, G)
+        check(math.abs((t.yaw - 150 + 540) % 360 - 180) < M.UP_REANCHOR + 3, string.format("her yaw's number barely moves across a new frame (150 -> %.1f)", t.yaw))
+    end
+
+    -- the turn her engine is told on a rebase: a direction given in the old frame (glTF axes, as her A line gives it),
+    -- turned by it, is the same direction given in the new one - from the world's axes into a frame, and between frames
+    do
+        local function rotate(qx, qy, qz, qw, vx, vy, vz)
+            -- v + 2w (q x v) + 2 q x (q x v)
+            local cx, cy, cz = qy * vz - qz * vy, qz * vx - qx * vz, qx * vy - qy * vx
+            local dx, dy, dz = qy * cz - qz * cy, qz * cx - qx * cz, qx * cy - qy * cx
+            return vx + 2 * (qw * cx + dx), vy + 2 * (qw * cy + dy), vz + 2 * (qw * cz + dz)
+        end
+        local function same_way(A, B, what)
+            local qx, qy, qz, qw = M.frame_turn(A, B)
+            local worst = 0
+            for _, d in ipairs({ { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { unit(0.3, -0.7, 0.4) } }) do
+                local ax, ay, az = M.dir_to_gl(M.dir_to_local(A, d[1], d[2], d[3]))
+                local bx, by, bz = M.dir_to_gl(M.dir_to_local(B, d[1], d[2], d[3]))
+                local rx, ry, rz = rotate(qx, qy, qz, qw, ax, ay, az)
+                worst = math.max(worst, math.abs(rx - bx), math.abs(ry - by), math.abs(rz - bz))
+            end
+            check(qx ~= nil and qw > 0 and math.abs(qx * qx + qy * qy + qz * qz + qw * qw - 1) < 1e-9 and worst < 1e-9,
+                string.format("%s: the turn takes a direction in the old frame to the same one in the new (off by %.1e)", what, worst))
+            return qw
+        end
+        local w = same_way(F, G, "a new frame")
+        check(math.abs(math.deg(2 * math.acos(w)) - 5) < 0.5, string.format("... and turns by the frames' tilt (%.2f deg)", math.deg(2 * math.acos(w))))
+        same_way(nil, F, "the world's axes into her frame")
+        same_way(G, nil, "her frame back to the world's axes")
+        check(M.frame_turn(F, F) == nil and M.frame_turn(nil, nil) == nil, "the same axes: no turn")
+        check(M.rebase_line(F, F) == "F\n", "the same axes: the rebase line alone")
+        local line = M.rebase_line(F, G)
+        local n = 0
+        for v in line:gmatch("%S+") do n = n + 1 end
+        check(line:sub(1, 2) == "F " and n == 5 and line:sub(-1) == "\n", "a turn: F and its four numbers - " .. line:gsub("\n", ""))
+    end
+
+    -- re-expressed in another frame, she stays where she was in the world, facing and moving the same way
+    local s = { x = 120, y = -40, z = 3, yaw = 30, heading = math.rad(30), vx = 50, vy = 10, ground = 2, goal_x = 300, goal_y = 0,
+        trace = { x = 120, y = -40, z = 2 } }
+    local before = { M.to_world(F, s.x, s.y, s.z) }
+    local fwd = { M.dir_to_world(F, math.cos(math.rad(30)), math.sin(math.rad(30)), 0) }
+    local vel = { M.dir_to_world(F, 50, 10, 0) }
+    M.reframe(s, F, G)
+    local after = { M.to_world(G, s.x, s.y, s.z) }
+    check(near(after[1], before[1], 1e-6) and near(after[2], before[2], 1e-6) and near(after[3], before[3], 1e-6),
+        "a new frame never moves her in the world")
+    local fwd2 = { M.dir_to_world(G, math.cos(math.rad(s.yaw)), math.sin(math.rad(s.yaw)), 0) }
+    local tilt = math.cos(math.rad(5)) - 1e-6 -- G is 5 degrees from F: a heading across it tilts by that much at most
+    check(dot(fwd, fwd2) > tilt, "a new frame keeps the way she faces (within its 5 degree turn)")
+    local vel2 = { M.dir_to_world(G, s.vx, s.vy, 0) }
+    check(dot({ unit(vel[1], vel[2], vel[3]) }, { unit(vel2[1], vel2[2], vel2[3]) }) > tilt, "... and the way she moves")
+    local gw = { M.to_world(G, s.trace.x, s.trace.y, s.trace.z) }
+    local gb = { M.to_world(F, 120, -40, 2) }
+    check(near(gw[1], gb[1], 1e-6) and near(gw[3], gb[3], 1e-6), "her last ground hit is re-expressed with her")
+    local s2 = { x = 10, y = 20, z = 30, yaw = 45 }
+    M.reframe(s2, nil, nil)
+    check(s2.x == 10 and s2.y == 20 and s2.z == 30 and near(s2.yaw, 45), "the world's axes to the world's: nothing changes")
+end
+
+-------------------------------------------------------------------------------- his head along his own up
+do
+    local up = { math.sin(math.rad(3)), 0, math.cos(math.rad(3)) }
+    local x, y, z = M.head_of({ x = 0, y = 0, z = 0, up = up, half_height = 150, tall = 397.5 }, -900, 0, 400, false)
+    local over = 397.5 * M.EYES
+    check(near(x, up[1] * over) and y == 0 and near(z, up[3] * over), "his up leans in her frame: his head leans with it")
+end
+
+-------------------------------------------------------------------------------- a planet, a whole run through UE4SS's stub
+do
+    local written = {}
+    local fake_pipe = { write = function(self, s) written[#written + 1] = s return self end, setvbuf = function() end, close = function() end }
+    local real_open, real_clock, real_print = io.open, os.clock, print
+    io.open = function(name, mode)
+        if name == M.PIPE then return fake_pipe end
+        return real_open(name, mode)
+    end
+    local clock = 500.0
+    os.clock = function() return clock end
+    local logs = {}
+    print = function(s) logs[#logs + 1] = s end
+    local world = make_world()
+    -- a small planet (50 m: its curve shows within her few metres) centred below the origin; he stands 100 degrees
+    -- round it from its top (past its equator: a ray down the world's -Z there never meets it), his up away from its\n    -- centre, facing along +Y (round the planet's side)
+    local R, C = 5000, { 0, 0, -5000 }
+    world.planet = { cx = C[1], cy = C[2], cz = C[3], r = R }
+    local function stand(deg)
+        local ux, uz = math.sin(math.rad(deg)), math.cos(math.rad(deg))
+        world.pawn_up = { X = ux, Y = 0, Z = uz }
+        world.pawn_loc = { X = C[1] + ux * (R + 88), Y = C[2], Z = C[3] + uz * (R + 88) }
+        world.pawn_rot = { Pitch = 0, Yaw = 90, Roll = 0 }
+        -- the camera 3 m behind him (round the planet: -Y) and 2 m up his up, looking along +Y
+        world.cam_loc = { X = C[1] + ux * (R + 200), Y = C[2] - 300, Z = C[3] + uz * (R + 200) }
+    end
+    stand(100)
+    local loop
+    LoopInGameThreadAfterFrames = function(_, fn) loop = fn end
+    local Mw = dofile(path)
+    local function run(n)
+        for _ = 1, n do
+            world.frame = world.frame + 1
+            clock = clock + 1 / 60
+            loop()
+        end
+    end
+    run(240)
+    local said = false
+    for _, l in ipairs(logs) do if l:find("she follows his own up", 1, true) then said = true end end
+    check(said and Mw.frame ~= nil, "a player 100 degrees round a planet: she takes his up for hers (and says so)")
+    -- her feet from her A line (glTF metres in her frame) back to the world: on the planet's surface, beside him
+    local function her_world()
+        local a
+        for i = #written, 1, -1 do
+            a = written[i]:match("\nA [^\n]+") or written[i]:match("^A [^\n]+")
+            if a then break end
+        end
+        local f = {}
+        for v in a:gmatch("%S+") do f[#f + 1] = tonumber(v) or v end
+        return Mw.to_world(Mw.frame, f[2] * 100, f[4] * 100, f[3] * 100)
+    end
+    local hx, hy, hz = her_world()
+    local r = math.sqrt((hx - C[1]) ^ 2 + (hy - C[2]) ^ 2 + (hz - C[3]) ^ 2)
+    local feet = { world.pawn_loc.X - world.pawn_up.X * 88, world.pawn_loc.Y, world.pawn_loc.Z - world.pawn_up.Z * 88 }
+    local apart = math.sqrt((hx - feet[1]) ^ 2 + (hy - feet[2]) ^ 2 + (hz - feet[3]) ^ 2)
+    check(math.abs(r - R) < 5, string.format("she stands on the planet's surface, not in the air or inside it (%.1f cm off)", r - R))
+    check(apart > 50 and apart < 600, string.format("she stands beside him (%.0f cm)", apart))
+    check((world.ground_hits or 0) > 0, "her ground rays hit the planet (along his up, not the world's -Z)")
+    -- the camera and she, as the add-on is told: the same distance apart as in the world (one rigid change of axes)
+    local c
+    for i = #written, 1, -1 do c = written[i]:match("\nC [^\n]+") or written[i]:match("^C [^\n]+") if c then break end end
+    local cf = {}
+    for v in c:gmatch("%S+") do cf[#cf + 1] = tonumber(v) or v end
+    local cwx, cwy, cwz = Mw.to_world(Mw.frame, cf[3] * 100, cf[5] * 100, cf[4] * 100)
+    -- his head goes out in the same frame, after a frame's F line and before her placement, in every write
+    local function heads()
+        local worst, order, count = 0, true, 0
+        for _, w in ipairs(written) do
+            local g, a = w:find("\nG [^\n]+\n"), w:find("\nA ")
+            if a then
+                count = count + 1
+                if not g or g > a or (w:find("\nF") and w:find("\nF") > g) then order = false end
+            end
+        end
+        local g = {}
+        for v in (written[#written]:match("\nG ([^\n]+)") or ""):gmatch("%S+") do g[#g + 1] = tonumber(v) end
+        if #g ~= 3 then return false, order, count end
+        local gx, gy, gz = Mw.to_world(Mw.frame, g[1] * 100, g[3] * 100, g[2] * 100)
+        local up, over = world.pawn_up, 176 * Mw.EYES - 88
+        worst = math.max(math.abs(gx - world.pawn_loc.X - up.X * over), math.abs(gy - world.pawn_loc.Y), math.abs(gz - world.pawn_loc.Z - up.Z * over))
+        -- (her frame may lag his up by UP_REANCHOR; his head never does, or it would step sideways at every new frame)
+        return worst < 0.1, order, count
+    end
+    local right, order, count = heads()
+    check(right and order and count > 100, "his head: over his feet along his own up, given with every placement")
+    check(near(cwx, world.cam_loc.X, 0.5) and near(cwy, world.cam_loc.Y, 0.5) and near(cwz, world.cam_loc.Z, 0.5),
+        "the camera line is the camera, in her frame")
+
+    -- he walks round the planet 8 degrees (about 7 m): her frame is set again at his feet, she keeps to the surface
+    local F0 = Mw.frame
+    local steady = true
+    for i = 1, 80 do
+        stand(100 + i * 0.1)
+        run(3)
+        steady = steady and heads()
+    end
+    check(steady, "his head is over his feet along his own up at every step of it, between new frames too")
+    run(240)
+    local u = world.pawn_up
+    check(Mw.frame ~= F0 and Mw.angle_deg(Mw.frame.ez[1], Mw.frame.ez[2], Mw.frame.ez[3], u.X, u.Y, u.Z) <= Mw.UP_REANCHOR,
+        "walking round the planet sets her frame again near his up")
+    hx, hy, hz = her_world()
+    r = math.sqrt((hx - C[1]) ^ 2 + (hy - C[2]) ^ 2 + (hz - C[3]) ^ 2)
+    feet = { world.pawn_loc.X - u.X * 88, world.pawn_loc.Y, world.pawn_loc.Z - u.Z * 88 }
+    apart = math.sqrt((hx - feet[1]) ^ 2 + (hy - feet[2]) ^ 2 + (hz - feet[3]) ^ 2)
+    right, order = heads()
+    check(right and order, "after new frames his head is in the frame of the placement it goes with")
+    check(math.abs(r - R) < 5, string.format("after his walk she is still on the surface (%.1f cm off)", r - R))
+    check(apart < 600, string.format("after his walk she is still beside him (%.0f cm)", apart))
+    io.open, os.clock, print = real_open, real_clock, real_print
 end
 
 io.stdout:write(string.format("AstraUE: %d checks, %d failed\n", checks, failed))

@@ -68,14 +68,13 @@ namespace view
 		bool identity = true;
 	};
 
-	inline Warp warp(const Pose &host, const Pose &from, const double moved[3])
+	inline Warp warp(const Pose &host, const Pose &from)
 	{
 		Warp w;
-		const double fp[3] = {from.pos[0] + moved[0], from.pos[1] + moved[1], from.pos[2] + moved[2]};
 		for (int i = 0; i < 3; ++i)
 			for (int j = 0; j < 3; ++j)
 				w.row[i][j] = from.col[i][0] * host.col[j][0] + from.col[i][1] * host.col[j][1] + from.col[i][2] * host.col[j][2];
-		const float d[3] = {float(host.pos[0] - fp[0]), float(host.pos[1] - fp[1]), float(host.pos[2] - fp[2])};
+		const float d[3] = {float(host.pos[0] - from.pos[0]), float(host.pos[1] - from.pos[1]), float(host.pos[2] - from.pos[2])};
 		for (int i = 0; i < 3; ++i)
 			w.t[i] = from.col[i][0] * d[0] + from.col[i][1] * d[1] + from.col[i][2] * d[2];
 		bool same = std::fabs(host.tan_half_v - from.tan_half_v) < 1e-5f;

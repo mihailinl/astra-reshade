@@ -14,7 +14,7 @@ the old law took her from a stand to 7 m/s in 0.7 s). His pace and position are 
 every 0.15 s made her twitch beside him). Too far, a floor apart or stuck, she is put near him IN A PUFF OF SMOKE: the
 provider raises `teleport_out` where she stands, puts her 0.12 s later and raises `teleport_in`, then `teleport_done`;
 her animation set throws the dress change's smoke on them (astra-companion `feat/teleport-puff`), and the add-on keeps
-her old picture where it was across the jump (`link.cpp` `kTeleportM`).
+her old picture where it was across the jump (`carry.h`).
 ReShade (the add-on build) and `astra.addon64` are installed as for any game (the repo's README, *Install*).
 
 | | Cyberpunk 2077 (`cyberpunk/`) | The Witcher 3 (`witcher3/`) |

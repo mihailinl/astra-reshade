@@ -31,7 +31,8 @@ M.INTEGRATION = "astra.unreal"
 --   - when he walks off, she comes along BESIDE him on the side she is on, sometimes a little ahead, sometimes a little
 --     behind - never in his back, where a first-person player cannot see her; she paces him, not a point;
 --   - she never comes closer than KEEP on her own (round him, not through him);
---   - far, a floor apart or stuck, she is put near him IN A PUFF OF SMOKE.
+--   - far, a floor apart or stuck, she is put near him IN A PUFF OF SMOKE;
+--   - he flies (a landing pod, a rocket, a long fall): she flies beside him, and is put near him once he has landed.
 -- Why (the owner, 2026-12-06): her following in every game is this brain, not AstraUE's old one - a spot 1.4 m behind
 -- and 0.9 m right of him that turned with his body, where she ran whenever he moved (REDengine had ported it: «почему
 -- она всегда пытается быть ко мне максимально впритык»). The distances are tuned for M.REF_HALF_HEIGHT's capsule;
@@ -42,7 +43,24 @@ M.KEEP = 160.0                  -- her personal space: she never comes closer to
 M.FOLLOW_START = 350.0          -- how far he may walk off before she comes along
 M.ROAM_RADIUS = 500.0           -- how far from him she strolls on her own while he stands (0: she stays put)
 M.MAX_SPEED = 700.0             -- her top speed (cm/s) - unless he is faster (the top-speed rule in M.follow)
-M.TELEPORT = 3000.0             -- further than this from him: she is put near him, in a puff
+M.RUN_TOP = 520.0               -- cm/s times her size: her run looks natural up to this (her run cycle's own stride;
+                                 -- faster, the engine's next gait looked wrong): beside a big player she runs at most
+                                 -- this, never under the standard 1.25 x MAX_SPEED, and falls behind a faster run
+                                 -- rather than sprint unnaturally (Astroneer, 2.26: 11.8 m/s behind his 13.3)
+M.TELEPORT = 3000.0             -- further than this from him: she is put near him, in a puff (times his size, never
+                                 -- less: beside a big player 30 m was 13 m of a person's - Astroneer, 2.26 - and the
+                                 -- Unity games' own 20-60 m are a person's metres)
+M.FAR_BEHIND = 600.0            -- cm (times his size, ds): coming along with him and this far from where she is going,
+                                 -- she is put near him in a puff - once he has stood FAR_STOPPED (her long walk-up from
+                                 -- 10-26 m was ~5 s of her as a streak of light, Astroneer)...
+M.FAR_STOPPED = 0.5             -- s
+M.FAR_SECONDS, M.FAR_CLOSING = 5.0, 30.0 -- ...or while he walks, once she has been FAR_WALKING of the teleport's
+M.FAR_WALKING = 0.75             -- distance (M.TELEPORT times his size) from her place for 5 s and is all but not closing
+                                 -- in (30 cm/s, eased over a second: her own speeding up at the start does not count).
+                                 -- Only a pace she cannot match, or something in her way: at 6 m and 100 cm/s she was
+                                 -- put near him while she visibly ran after him, and a put is her engine's flight as a
+                                 -- streak of light; at twice FAR_BEHIND (27 m beside a 2.26 player) she was put near him
+                                 -- 35 m behind his run, too near for a player who let her fall behind (Astroneer)
 M.FLOOR_APART = 300.0           -- ...or a floor apart
 M.APPEAR_AHEAD, M.APPEAR_SIDE = 290.0, 164.0 -- where she is put: in front of him at a side (the side she was on),
                                  -- 29.5 degrees off where he looks, 3.3 m (put behind him, a first-person player never
@@ -93,6 +111,15 @@ M.VANISH = 0.12                 -- s: a teleport's first puff covers her this lo
                                  -- own swap lead, astra-companion app/dress.rs). The owner, 2026-12-06: «когда она
                                  -- телепортируется, она должна делать это с анимацией дымка, которую мы используем при
                                  -- переодевании ... с места исчезновения взрыв дыма и в месте появления»
+M.FLY_SPEED = 2500.0            -- cm/s: he goes up or down faster than this, for FLY_FOR seconds, with no ground under her:
+M.FLY_FOR = 0.5                 -- he flies (a landing pod, a rocket, a long fall), and she flies beside him - her engine
+                                 -- makes her a star. No jump or short fall gets there: a free fall takes 2.5 s to. A pod has
+                                 -- no CharacterMovement, so it never counts as falling: she was put near it for every 3 m
+                                 -- of its way down, 66 puffs in one landing (Astroneer, up to 580 m/s)
+M.FLY_SAMPLE = 0.1              -- s: his speed as he flies, from where he was at least this long ago
+M.FLY_TAU = 0.4                 -- s: she comes in to her place beside him from where the flight found her
+M.FLY_LANDED, M.FLY_LANDED_FOR = 500.0, 0.25 -- he landed: ground under her and he goes up or down slower than this...
+M.FLY_STILL = 100.0             -- ...or no ground found, and he is slower than this altogether (cm/s)
 M.PUFF_DONE = 1.0               -- s: after her second puff, its effect is let go (teleport_done)
 -- his velocity as M.real_velocity measures it for the glue (the brain samples his position itself, as follow.hpp does)
 M.GO_START = 15.0               -- a displacement this much (cm/s) past 1.5x the game's report: the report is wrong (a
@@ -103,6 +130,15 @@ M.GO_STOP = 8.0                 -- below this (cm/s) his measured speed is a bod
 M.TRACE_MIN, M.TRACE_MAX = 0.05, 0.25 -- never more often than this; at least this often
 M.TRACE_MOVE = 15.0             -- sooner than TRACE_MAX once she moved this far
 M.TRACE_UP, M.TRACE_DOWN = 100.0, 300.0 -- from this far above the higher of her and the player's feet, to this far below the lower
+                                 -- (both times his size, when he is bigger than a standard character)
+M.LOOK_UP = 300.0               -- cm (times his size): nothing in that window, she looks from this much higher - on a
+                                 -- hillside her spot can be above it all (put at his height ahead of him on a slope she
+                                 -- stood inside the hill and sank to her neck as she strolled up it, Astroneer)...
+M.SAME_SURFACE = 5.0            -- cm: ...and takes what it finds only if a ray up from her feet meets nothing below it,
+                                 -- or that same surface from inside: an upper floor over her is a ceiling to her...
+M.RISE_SHARE = 0.25             -- ...and only if the ground between them rises toward it - halfway it reads at least
+                                 -- this share of the rise below it (a hillside reads about half; an upper floor seen
+                                 -- from above alone, over a pit beside him, reads flat)
 M.STEP_UP = 50.0                -- ground higher than this above her feet is hers only with no ceiling between (a ledge,
                                  -- not a balcony) - and (fix #2, M.SWEEP_RADIUS below) the swept capsule's own step
                                  -- allowance: a stair/kerb no taller than this never blocks her sweep either, the
@@ -184,6 +220,15 @@ M.NAV_EVERY = 0.5               -- seconds between navmesh path queries (optiona
                                  -- game with no AI) answers invalid/empty every time - unchanged, see M.nav_goal
 M.NAV_LOOKAHEAD = 150.0         -- cm: a path point this near her is skipped for the next one - she steers at the
                                  -- next useful bend, not every polyline vertex
+M.NAV_QUERY = false             -- ask the game's navmesh for a path at all. Off: the query is synchronous on the game
+                                 -- thread, and in Satisfactory it never came back even with her 3 m from him (the game
+                                 -- stopped answering, its memory grew ~130 MB/s); no game has shown the hint helping.
+                                 -- Off, she walks the straight line to her spot, round what blocks it (M.follow's sweep)
+M.NAV_MAX = 3000.0              -- cm: no path is asked for while she is further than this from him (M.TELEPORT: she is
+                                 -- put near him then anyway). The query is synchronous on the game thread, and one
+                                 -- across a big world never came back: Satisfactory, on its world's first frame, from
+                                 -- her spot in the menu scene to him 4 km away - the game stopped answering, its memory
+                                 -- grew ~130 MB/s, with UE4SS alone it loaded fine
 
 -- the game's sun
 M.SUN_FIND_EVERY = 5.0          -- seconds before searching again when no sun was found, doubling while none is (a level
@@ -239,14 +284,236 @@ function M.projected_tan_v(project, x, y, z, fx, fy, fz, ux, uy, uz)
     return t
 end
 
---- The camera line: C <frame> <pos gl m> <fwd gl> <up gl> <fov> <h|v> <aspect> <near m>
-function M.camera_line(frame, loc, rot, fov, horizontal, aspect, near_cm)
-    local px, py, pz = M.to_gl(loc.X, loc.Y, loc.Z)
+--- The camera line: C <frame> <pos gl m> <fwd gl> <up gl> <fov> <h|v> <aspect> <near m>; F: her frame (nil, the
+--- world's axes), the camera given in it as she is
+function M.camera_line(frame, loc, rot, fov, horizontal, aspect, near_cm, F)
+    local px, py, pz = M.to_gl(M.to_local(F, loc.X, loc.Y, loc.Z))
     local fx, fy, fz, ux, uy, uz = M.rotator_axes(rot.Pitch, rot.Yaw, rot.Roll)
+    fx, fy, fz = M.dir_to_local(F, fx, fy, fz)
+    ux, uy, uz = M.dir_to_local(F, ux, uy, uz)
     fx, fy, fz = M.dir_to_gl(fx, fy, fz)
     ux, uy, uz = M.dir_to_gl(ux, uy, uz)
     return string.format("C %d %.4f %.4f %.4f %s %s %s %s %s %s %.4f %s %.5f %.4f\n", frame, px, py, pz, fmt(fx), fmt(fy), fmt(fz), fmt(ux),
         fmt(uy), fmt(uz), fov, horizontal and "h" or "v", aspect or 0, (near_cm or 0) * 0.01)
+end
+
+--- Her size against the player's. A game whose person is far from a human's size (Astroneer's astronauts dwarf
+--- her) gets her scaled by his height against a standard UE character's (2 * M.REF_HALF_HEIGHT), so she stands
+--- beside him as she would beside a person; a capsule within SIZE_BAND of the reference (Poppy Playtime's smaller one
+--- included) keeps her own size. His height is his capsule's, or his mesh's when that is taller (`tall`, his
+--- skeletal mesh's local bounds): at x1.70 by Astroneer's 150 cm capsule she still stood well below the astronaut's
+--- shoulder - his suit, helmet and pack stand far above his capsule. A mesh more than SIZE_MESH_MAX times his capsule
+--- is not believed (a weapon, a cape in its bounds). No capsule read: her own size.
+M.SIZE_BAND = { 0.7, 1.4 }
+M.SIZE_LIMITS = { 0.3, 3.0 }
+M.SIZE_MESH_MAX = 1.6
+--- How tall he is in cm by that rule (a capsule within SIZE_BAND: the capsule's height), and whether it is a human's.
+function M.player_tall(half_height, tall)
+    if type(half_height) ~= "number" or not (half_height > 0) then return nil, true end
+    local r, his = half_height / M.REF_HALF_HEIGHT, 2 * half_height
+    if r >= M.SIZE_BAND[1] and r <= M.SIZE_BAND[2] then return his, true end
+    if type(tall) == "number" and tall > his and tall <= his * M.SIZE_MESH_MAX then his = tall end
+    return his, false
+end
+function M.size_for(half_height, tall)
+    local his, human = M.player_tall(half_height, tall)
+    if human then return 1 end
+    return math.max(M.SIZE_LIMITS[1], math.min(M.SIZE_LIMITS[2], his / (2 * M.REF_HALF_HEIGHT)))
+end
+
+--- His capsule's half height as he STANDS: what her size and her distances go by. A Character's crouch, slide or crawl
+--- shrinks the capsule itself (88 cm to 40 by default), and by that reading she halved beside every player who crouched.
+--- So: the tallest the capsule of this pawn has been, times the scale it has now - a pawn scaled down does shrink, another
+--- pawn starts over. One first seen crouched is taken for the last one's height, else a standard character's, until he
+--- stands; no capsule (a vehicle): the last one's still. w: the memory (any table); half: the capsule's now, scaled;
+--- scale: its component's; crouched: ACharacter's bIsCrouched. nil: no capsule was ever read.
+function M.standing(w, pawn, half, scale, crouched)
+    if type(half) ~= "number" or not (half > 0) then return w.half end
+    if type(scale) ~= "number" or not (scale > 1e-3) then scale = 1 end
+    if pawn ~= w.pawn then w.pawn, w.tallest = pawn, nil end
+    if crouched and w.tallest == nil then
+        w.half = w.half or M.REF_HALF_HEIGHT * scale
+        return w.half
+    end
+    local own = half / scale
+    if w.tallest == nil or own > w.tallest + 0.5 then w.tallest = own end
+    w.half = w.tallest * scale
+    return w.half
+end
+
+--- Her size, a frame on: the first known one at once; a new one only once it has held for SIZE_HOLD, then smoothly
+--- (as the Unity runner sizes her), or at once while she is out of sight in her puff. wanted nil: not known, she keeps hers.
+M.SIZE_HOLD = 1.0 -- s
+M.SIZE_TAU = 0.35 -- s
+function M.size_step(s, wanted, dt, hidden)
+    if wanted == nil then
+        s.scale = s.scale or 1
+        return
+    end
+    if s.size_to == nil or hidden then
+        s.scale, s.size_to, s.size_next, s.size_held = wanted, wanted, wanted, 0
+        return
+    end
+    if math.abs(wanted - s.size_next) > 0.03 * s.size_next then
+        s.size_next, s.size_held = wanted, 0
+    elseif s.size_next ~= s.size_to then
+        s.size_held = s.size_held + dt
+        if s.size_held >= M.SIZE_HOLD then s.size_to = s.size_next end
+    end
+    if s.scale ~= s.size_to then
+        s.scale = s.size_to + (s.scale - s.size_to) * math.exp(-dt / M.SIZE_TAU)
+        if math.abs(s.scale - s.size_to) < 0.002 then s.scale = s.size_to end
+    end
+end
+
+--- His head, for her to look at and for her engine to know where he is (the add-on's astra_provider_look): EYES of his
+--- height over his feet, in her frame - or nil, the camera: no actor or no capsule to read it from, or the camera is
+--- his own eyes (first person: within EYES_NEAR of his head; once it counts as his eyes, until past EYES_FAR, so a camera
+--- resting at the edge does not flick her gaze). Without it her engine guesses his place along the camera's view at a
+--- distance learnt from the camera's turns, wrong whenever a third-person camera zooms (Astroneer: 20 m off, taken as 12).
+--- (cx, cy, cz): the camera in her frame; was: whether she looked at his head a frame ago.
+M.EYES = 0.93
+M.EYES_NEAR = 60 -- cm, times his height against a standard character's
+M.EYES_FAR = 90
+function M.head_of(p, cx, cy, cz, was)
+    if p.from_camera then return nil end
+    local his = M.player_tall(p.half_height, p.tall)
+    if his == nil then return nil end
+    -- along his own up (p.up, in her frame), not along her frame's: that one is set again only every UP_REANCHOR
+    -- degrees, and a head 4 m over his feet jumped 20 cm sideways at each (Astroneer's landing, four times a second:
+    -- her star beside him twitched with it, 2026-12-23)
+    local ux, uy, uz = 0, 0, 1
+    if p.up then ux, uy, uz = p.up[1], p.up[2], p.up[3] end
+    local over = his * M.EYES
+    local x, y, z = p.x + ux * over, p.y + uy * over, p.z + uz * over
+    local dx, dy, dz = cx - x, cy - y, cz - z
+    local near = (was and M.EYES_NEAR or M.EYES_FAR) * his / (2 * M.REF_HALF_HEIGHT)
+    if dx * dx + dy * dy + dz * dz < near * near then return nil end
+    return x, y, z
+end
+
+--- Its line: G <head gl m>, or G alone (none).
+function M.look_line(x, y, z)
+    if x == nil then return "G\n" end
+    return string.format("G %.4f %.4f %.4f\n", M.to_gl(x, y, z))
+end
+
+--- His mesh's height in cm (unscaled; the caller multiplies by its component scale) and where it was read, else nil
+--- and why: a static mesh's local bounds (GetLocalBounds is a UStaticMeshComponent function only), else his skeletal
+--- mesh asset's imported bounds (Astroneer's astronaut is a skeletal mesh: GetLocalBounds failed on it and her size
+--- stayed the capsule's) - the function, else the extended bounds, else the property itself - the asset named
+--- SkeletalMesh (UE4), SkeletalMeshAsset or SkinnedAsset (UE5). Every step guarded: a missing one is only skipped.
+local function box_height(b)
+    if b == nil then return nil end
+    local ok, z = pcall(function() return b.BoxExtent.Z end)
+    if ok and type(z) == "number" and z > 0 then return 2 * z end
+    return nil
+end
+function M.mesh_tall(mesh)
+    if mesh == nil then return nil, "no mesh" end
+    local lo, hi = {}, {} -- out parameters: UE4SS fills the tables passed for them
+    local ok = pcall(function() mesh:GetLocalBounds(lo, hi) end)
+    if ok and type(lo.Z) == "number" and type(hi.Z) == "number" and hi.Z > lo.Z then return hi.Z - lo.Z, "its static mesh's bounds" end
+    for _, name in ipairs({ "SkeletalMesh", "SkeletalMeshAsset", "SkinnedAsset" }) do
+        local okA, asset = pcall(function() return mesh[name] end)
+        if okA and asset ~= nil then
+            local valid = true
+            pcall(function() if asset.IsValid ~= nil then valid = asset:IsValid() end end)
+            if valid then
+                for _, how in ipairs({ "GetImportedBounds", "GetBounds" }) do
+                    local okF, bounds = pcall(function() return asset[how](asset) end)
+                    local t = okF and box_height(bounds) or nil
+                    if t then return t, "its skeletal mesh's " .. how end
+                end
+                local okP, bounds = pcall(function() return asset.ImportedBounds end)
+                local t = okP and box_height(bounds) or nil
+                if t then return t, "its skeletal mesh's ImportedBounds" end
+            end
+        end
+    end
+    return nil, "no bounds readable"
+end
+
+--- His mesh component's height scale in the world (its bounds are its asset's, unscaled) and what it was read by:
+--- `K2_GetComponentScale` is the reflected one in UE4 and UE5 (`GetComponentScale` is C++ only, so calling it alone
+--- read nothing and left Astroneer's astronaut at his asset's 460 cm), then `RelativeScale3D`. 1 when none reads.
+function M.mesh_scale(comp)
+    if comp == nil then return 1, "none" end
+    for _, fn in ipairs({ "K2_GetComponentScale", "GetComponentScale" }) do
+        local ok, z = pcall(function() return comp[fn](comp).Z end)
+        if ok and type(z) == "number" and z ~= 0 then return math.abs(z), fn end
+    end
+    local ok, z = pcall(function() return comp.RelativeScale3D.Z end)
+    if ok and type(z) == "number" and z ~= 0 then return math.abs(z), "RelativeScale3D" end
+    return 1, "none"
+end
+
+--- His skeleton's height in its own (upright) space: the highest bone over the lowest, unscaled, and the highest's name.
+--- An asset's bounds can hold far more than he shows (Astroneer's: 460 cm over a body about 340 cm tall); his bones
+--- are where he is drawn. nil when he has no bones to read (a static mesh).
+function M.skeleton_tall(mesh)
+    if mesh == nil then return nil end
+    local okN, n = pcall(function() return mesh:GetNumBones() end)
+    if not okN or type(n) ~= "number" or n < 2 then return nil, "no bone count" end
+    local function bone_z(name)
+        local ok, z = pcall(function() return mesh:GetBoneLocation(name, 1).Z end) -- EBoneSpaces::ComponentSpace
+        if ok and type(z) == "number" then return z end
+        ok, z = pcall(function() return mesh:GetSocketTransform(name, 2).Translation.Z end) -- RTS_Component
+        if ok and type(z) == "number" then return z end
+        return nil
+    end
+    local lo, hi, top = nil, nil, nil
+    for i = 0, math.min(n, 512) - 1 do
+        pcall(function()
+            local name = mesh:GetBoneName(i)
+            local z = bone_z(name)
+            if type(z) ~= "number" then return end
+            if lo == nil or z < lo then lo = z end
+            if hi == nil or z > hi then
+                hi = z
+                local okS, s = pcall(function() return type(name) == "string" and name or name:ToString() end)
+                top = okS and s or "?"
+            end
+        end)
+    end
+    if lo == nil or hi == nil or hi <= lo then return nil, "no bone readable of " .. n end
+    return hi - lo, top, n
+end
+
+--- His height from what was read of his mesh: his highest bone sits inside his head (a floor) and his asset's box
+--- holds what he never shows (a ceiling: Astroneer's astronaut 289 cm by bones, 506 cm by the box, about 400 seen),
+--- so with both his height is midway; with one, that one. nil with neither.
+function M.his_height(box, bones)
+    if type(box) == "number" and type(bones) == "number" then
+        if box > bones then return (box + bones) / 2 end
+        return bones
+    end
+    if type(box) == "number" then return box end
+    if type(bones) == "number" then return bones end
+    return nil
+end
+
+--- His mesh component and what it was found as: his `Mesh` (an ACharacter's), else the first component of each class
+--- in `classes` (UClass objects: a skeletal mesh component's, then a static one's) - Astroneer's player pawn has a
+--- capsule but no `Mesh` ("no mesh": her size stayed the capsule's). nil when none is valid.
+local function live(o)
+    if o == nil then return false end
+    local ok, v = pcall(function() return o:IsValid() end)
+    return ok and v == true
+end
+function M.player_mesh(pawn, classes)
+    if pawn == nil then return nil, "no pawn" end
+    local ok, m = pcall(function() return pawn.Mesh end)
+    if ok and live(m) then return m, "Mesh" end
+    for _, cls in ipairs(classes or {}) do
+        local okC, comp = pcall(function() return pawn:GetComponentByClass(cls) end)
+        if okC and live(comp) then
+            local name = "a component"
+            pcall(function() name = comp:GetFName():ToString() end)
+            return comp, name
+        end
+    end
+    return nil, "no mesh"
 end
 
 --- Her line: A <feet gl m> <fwd gl> <up gl> <vel gl m/s> <speed m/s> <airborne> <scale>
@@ -255,8 +522,8 @@ function M.avatar_line(s)
     local yr = math.rad(s.yaw)
     local fx, fy, fz = M.dir_to_gl(math.cos(yr), math.sin(yr), 0)
     local vx, vy, vz = M.dir_to_gl(s.vx * 0.01, s.vy * 0.01, 0)
-    return string.format("A %.4f %.4f %.4f %s %s %s 0 1 0 %.3f %.3f %.3f %.3f %d 1\n", px, py, pz, fmt(fx), fmt(fy), fmt(fz), vx, vy, vz,
-        s.speed, s.airborne and 1 or 0)
+    return string.format("A %.4f %.4f %.4f %s %s %s 0 1 0 %.3f %.3f %.3f %.3f %d %s\n", px, py, pz, fmt(fx), fmt(fy), fmt(fz), vx, vy, vz,
+        s.speed, s.airborne and 1 or 0, s.scale and s.scale ~= 1 and string.format("%.3f", s.scale) or "1")
 end
 
 --- Turns `from` toward `to` (degrees) by at most `step` degrees.
@@ -264,6 +531,211 @@ function M.turn(from, to, step)
     local d = (to - from + 540) % 360 - 180
     if d > step then d = step elseif d < -step then d = -step end
     return (from + d + 540) % 360 - 180
+end
+
+---------------------------------------------------------------------------------------------------- her frame: his own up
+
+--- Everything she does assumes UE's +Z is up: she walks in the XY plane, traces the ground straight down along -Z. A
+--- game whose player stands on a planet (Astroneer: small round planets, gravity toward each one's centre) breaks
+--- that - off the planet's pole his up is tilted, her ground rays miss every time (73 of 73 in Astroneer's menu,
+--- 2026-12-21) and she stands at his height in the world's XY plane: in the air or inside the planet, never beside
+--- him. So her own frame follows HIS up (the actor's up vector): an origin and three axes, ez his up, in which all of
+--- her maths runs unchanged; her pipe lines, the camera's and the sun's are given in it too, so what the add-on draws
+--- is the same picture (one rigid change of axes for everything it is told). M.frame nil is the world's own axes:
+--- every game whose player's up stays within UP_ENGAGE of +Z never leaves it, so nothing changes there. Once his up
+--- leaves it, the frame is set at his feet; it stays put (a moving origin would read his walk as standing still) and
+--- is set again at his feet when his up has turned UP_REANCHOR away from its ez (about 150 m of walking on a 3 km
+--- planet), her state re-expressed in the new one exactly (M.reframe) - no jump. While in her own frame the capsule
+--- sweep (always upright in the world) and the navmesh hint (world points) are off: the straight step, as without them.
+M.UP_ENGAGE = 2.0   -- degrees between his up and the world's +Z before her frame leaves the world's axes
+M.UP_REANCHOR = 3.0 -- degrees his up may turn from her frame's before the frame is set again at his feet
+
+local function dot3(ax, ay, az, bx, by, bz) return ax * bx + ay * by + az * bz end
+
+--- The angle between two unit vectors, in degrees.
+function M.angle_deg(ax, ay, az, bx, by, bz)
+    return math.deg(math.acos(math.max(-1, math.min(1, dot3(ax, ay, az, bx, by, bz)))))
+end
+
+--- A frame at (ox, oy, oz) whose ez is (ux, uy, uz) (normalised here) and whose ex is (fx, fy, fz) laid flat on the
+--- plane across ez (the world's X, else Y, when that is nearly along ez); ey = ez x ex, UE's own handedness (the world's
+--- axes give back X, Y, Z). nil when the up has no length.
+function M.make_frame(ox, oy, oz, ux, uy, uz, fx, fy, fz)
+    local n = math.sqrt(dot3(ux, uy, uz, ux, uy, uz))
+    if not (n > 1e-6) then return nil end
+    ux, uy, uz = ux / n, uy / n, uz / n
+    local function flat(x, y, z)
+        local d = dot3(x, y, z, ux, uy, uz)
+        x, y, z = x - d * ux, y - d * uy, z - d * uz
+        local m = math.sqrt(dot3(x, y, z, x, y, z))
+        if m < 1e-3 then return nil end
+        return x / m, y / m, z / m
+    end
+    local ex, ey, ez = flat(fx or 1, fy or 0, fz or 0)
+    if ex == nil then ex, ey, ez = flat(1, 0, 0) end
+    if ex == nil then ex, ey, ez = flat(0, 1, 0) end
+    return {
+        ox = ox, oy = oy, oz = oz,
+        ex = { ex, ey, ez },
+        ey = { uy * ez - uz * ey, uz * ex - ux * ez, ux * ey - uy * ex },
+        ez = { ux, uy, uz },
+    }
+end
+
+--- A world point (UE cm) in frame F, and back; F nil: the world's axes, unchanged.
+function M.to_local(F, x, y, z)
+    if F == nil then return x, y, z end
+    local dx, dy, dz = x - F.ox, y - F.oy, z - F.oz
+    return dot3(dx, dy, dz, F.ex[1], F.ex[2], F.ex[3]), dot3(dx, dy, dz, F.ey[1], F.ey[2], F.ey[3]),
+        dot3(dx, dy, dz, F.ez[1], F.ez[2], F.ez[3])
+end
+
+function M.to_world(F, x, y, z)
+    if F == nil then return x, y, z end
+    return F.ox + x * F.ex[1] + y * F.ey[1] + z * F.ez[1], F.oy + x * F.ex[2] + y * F.ey[2] + z * F.ez[2],
+        F.oz + x * F.ex[3] + y * F.ey[3] + z * F.ez[3]
+end
+
+--- A direction in frame F, and back (no origin).
+function M.dir_to_local(F, x, y, z)
+    if F == nil then return x, y, z end
+    return dot3(x, y, z, F.ex[1], F.ex[2], F.ex[3]), dot3(x, y, z, F.ey[1], F.ey[2], F.ey[3]), dot3(x, y, z, F.ez[1], F.ez[2], F.ez[3])
+end
+
+function M.dir_to_world(F, x, y, z)
+    if F == nil then return x, y, z end
+    return x * F.ex[1] + y * F.ey[1] + z * F.ez[1], x * F.ex[2] + y * F.ey[2] + z * F.ez[2], x * F.ex[3] + y * F.ey[3] + z * F.ez[3]
+end
+
+--- The frame she uses now, given the one she used (F, nil: the world's), his feet (ox, oy, oz) and his up:
+--- F itself while his up stays within UP_ENGAGE of the world's +Z (never left) or within UP_REANCHOR of F's ez,
+--- else a new frame at his feet whose ex is F's laid flat on it (the world's X when leaving the world's axes): the
+--- least turn about his up, so a new frame tilts by about UP_REANCHOR and never swings round. Everything her engine is
+--- told is in her frame, and an ex taken from his forward swung the frame up to 180 degrees about his up at each
+--- re-anchor: her engine read her facing as turned by that much and turned her back over a second, while she ran
+--- after him (Astroneer). An up that cannot be read (nil, no length) keeps F.
+function M.next_frame(F, ox, oy, oz, ux, uy, uz)
+    if ux == nil then return F end
+    local n = math.sqrt(dot3(ux, uy, uz, ux, uy, uz))
+    if not (n > 1e-6) then return F end
+    ux, uy, uz = ux / n, uy / n, uz / n
+    if F == nil then
+        if M.angle_deg(ux, uy, uz, 0, 0, 1) <= M.UP_ENGAGE then return nil end
+    elseif M.angle_deg(ux, uy, uz, F.ez[1], F.ez[2], F.ez[3]) <= M.UP_REANCHOR then
+        return F
+    end
+    local fx, fy, fz = 1, 0, 0
+    if F ~= nil then fx, fy, fz = F.ex[1], F.ex[2], F.ex[3] end
+    return M.make_frame(ox, oy, oz, ux, uy, uz, fx, fy, fz) or F
+end
+
+--- The turn from frame A to frame B (either nil: the world's axes) as her engine takes it on a rebase: the unit
+--- quaternion x, y, z, w in glTF axes (the A line's) taking a direction given in A to the same direction given in B; nil
+--- when the axes are the same (only the origin moved). Her engine turns what it keeps about her by it: without it a
+--- streak of her light 3-16 m from her body jumped 0.3-0.85 m at every new frame (its 2-3 degree tilt, Astroneer).
+function M.frame_turn(A, B)
+    local function axes(F)
+        if F == nil then return { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } end
+        return F.ex, F.ey, F.ez
+    end
+    local a, b = { axes(A) }, { axes(B) }
+    -- m[i][j]: B's axis i along A's axis j (UE), so a direction's B coordinates are m times its A ones; then the same in
+    -- glTF's axis order (x, z, y): a reflection on both sides, so still a turn
+    local g = { 1, 3, 2 }
+    local m = {}
+    for i = 1, 3 do
+        m[i] = {}
+        for j = 1, 3 do
+            local bi, aj = b[g[i]], a[g[j]]
+            m[i][j] = bi[1] * aj[1] + bi[2] * aj[2] + bi[3] * aj[3]
+        end
+    end
+    local x, y, z, w
+    local tr = m[1][1] + m[2][2] + m[3][3]
+    if tr > 0 then
+        local s = 0.5 / math.sqrt(tr + 1)
+        w, x, y, z = 0.25 / s, (m[3][2] - m[2][3]) * s, (m[1][3] - m[3][1]) * s, (m[2][1] - m[1][2]) * s
+    elseif m[1][1] > m[2][2] and m[1][1] > m[3][3] then
+        local s = 2 * math.sqrt(1 + m[1][1] - m[2][2] - m[3][3])
+        w, x, y, z = (m[3][2] - m[2][3]) / s, 0.25 * s, (m[1][2] + m[2][1]) / s, (m[1][3] + m[3][1]) / s
+    elseif m[2][2] > m[3][3] then
+        local s = 2 * math.sqrt(1 + m[2][2] - m[1][1] - m[3][3])
+        w, x, y, z = (m[1][3] - m[3][1]) / s, (m[1][2] + m[2][1]) / s, 0.25 * s, (m[2][3] + m[3][2]) / s
+    else
+        local s = 2 * math.sqrt(1 + m[3][3] - m[1][1] - m[2][2])
+        w, x, y, z = (m[2][1] - m[1][2]) / s, (m[1][3] + m[3][1]) / s, (m[2][3] + m[3][2]) / s, 0.25 * s
+    end
+    local n = math.sqrt(x * x + y * y + z * z + w * w)
+    if w < 0 then n = -n end
+    x, y, z, w = x / n, y / n, z / n, w / n
+    if w > 0.9999999 then return nil end
+    return x, y, z, w
+end
+
+--- The rebase line for a change from frame A to frame B: "F\n" when the axes stayed, else "F <qx> <qy> <qz> <qw>\n".
+function M.rebase_line(A, B)
+    local x, y, z, w = M.frame_turn(A, B)
+    if x == nil then return "F\n" end
+    return string.format("F %.7f %.7f %.7f %.7f\n", x, y, z, w)
+end
+
+-- Her state, as M.follow keeps it: places (an x and a y at her height), directions in her plane, angles.
+local REFRAME_POINTS = { { "x", "y" }, { "goal_x", "goal_y" }, { "hx", "hy" }, { "look_x", "look_y" }, { "roam_x", "roam_y" },
+    { "sample_x", "sample_y" } }
+local REFRAME_POINTS_3 = { { "fly_sx", "fly_sy", "fly_sz" }, { "fly_px", "fly_py", "fly_pz" } } -- places with a height of their own
+local REFRAME_DIRS = { { "vx", "vy" }, { "pvx", "pvy" }, { "rvx", "rvy" }, { "slide_dir_x", "slide_dir_y" } }
+
+--- Re-expresses her state s, kept in frame A, in frame B (either nil: the world's axes): the same places and headings
+--- in the world, so a change of frame never moves her. Her height and ground go with her own place; a place she only
+--- keeps an x and y of is taken at her height. The ground trace's memory is re-expressed too (its last hit is still
+--- good for GROUND_KEEP).
+function M.reframe(s, A, B)
+    local hz = s.z or 0
+    local function point(x, y, z)
+        return M.to_local(B, M.to_world(A, x, y, z))
+    end
+    local function dir(x, y)
+        local wx, wy, wz = M.dir_to_world(A, x, y, 0)
+        local lx, ly = M.dir_to_local(B, wx, wy, wz)
+        return lx, ly
+    end
+    if type(s.ground) == "number" and type(s.x) == "number" and type(s.y) == "number" then
+        local _, _, gz = point(s.x, s.y, s.ground)
+        s.ground = gz
+    end
+    for _, k in ipairs(REFRAME_POINTS) do
+        local x, y = s[k[1]], s[k[2]]
+        if type(x) == "number" and type(y) == "number" then
+            local lx, ly, lz = point(x, y, hz)
+            s[k[1]], s[k[2]] = lx, ly
+            if k[1] == "x" then s.z = lz end
+        end
+    end
+    for _, k in ipairs(REFRAME_POINTS_3) do
+        if type(s[k[1]]) == "number" then s[k[1]], s[k[2]], s[k[3]] = point(s[k[1]], s[k[2]], s[k[3]]) end
+    end
+    if type(s.fly_vx) == "number" then
+        s.fly_vx, s.fly_vy, s.fly_vz = M.dir_to_local(B, M.dir_to_world(A, s.fly_vx, s.fly_vy, s.fly_vz))
+    end
+    for _, k in ipairs(REFRAME_DIRS) do
+        local x, y = s[k[1]], s[k[2]]
+        if type(x) == "number" and type(y) == "number" then s[k[1]], s[k[2]] = dir(x, y) end
+    end
+    if type(s.yaw) == "number" then
+        local x, y = dir(math.cos(math.rad(s.yaw)), math.sin(math.rad(s.yaw)))
+        s.yaw = math.deg(math.atan(y, x))
+    end
+    if type(s.heading) == "number" then
+        local x, y = dir(math.cos(s.heading), math.sin(s.heading))
+        s.heading = math.atan(y, x)
+    end
+    local g = s.trace
+    if g ~= nil and type(g.x) == "number" and type(g.y) == "number" then
+        local gz = type(g.z) == "number" and g.z or hz
+        local lx, ly, lz = point(g.x, g.y, gz)
+        g.x, g.y = lx, ly
+        if type(g.z) == "number" then g.z = lz end
+    end
 end
 
 ---------------------------------------------------------------------------------------------------- the sun
@@ -308,10 +780,11 @@ function M.pick_sun(lights)
 end
 
 --- The light line: L <toward the sun, glTF> <linear colour> <intensity> <visible>. rot: the light component's rotation
---- (it shines along its forward axis); color: its FColor; temperature: kelvin or nil; lux: its Intensity.
-function M.light_line(rot, color, temperature, lux, visible)
+--- (it shines along its forward axis); color: its FColor; temperature: kelvin or nil; lux: its Intensity; F: her frame
+--- (nil, the world's axes), the direction given in it.
+function M.light_line(rot, color, temperature, lux, visible, F)
     local fx, fy, fz = M.rotator_axes(rot.Pitch, rot.Yaw, rot.Roll)
-    local tx, ty, tz = M.dir_to_gl(-fx, -fy, -fz)
+    local tx, ty, tz = M.dir_to_gl(M.dir_to_local(F, -fx, -fy, -fz))
     local r, g, b = M.srgb_to_linear(color.R or 255), M.srgb_to_linear(color.G or 255), M.srgb_to_linear(color.B or 255)
     if temperature then
         local kr, kg, kb = M.temperature_rgb(temperature)
@@ -347,12 +820,34 @@ end
 --- floor); finding nothing there is not "no floor" - on a continuous slope or a hill, the surface already found
 --- (z itself) IS the only floor there is, and the OLD retrace discarding it (review finding) sank her through
 --- her own real floor the moment she stood more than OBJECT_BAND above the player's feet on one.
+--- The first surface at (x, y) down from `top` to `bottom`; with none, the first from LOOK_UP higher down to `top`, if a
+--- ray up from `feet` meets nothing short of it (an upper floor over her is a ceiling to her: SAME_SURFACE) - nil when
+--- neither. `big`: his size (>= 1). The second value: true when it came from higher.
+function M.surface(ground, x, y, feet, top, bottom, big)
+    local z = ground(x, y, top, bottom)
+    if z ~= nil then return z, false end
+    local up = ground(x, y, top + M.LOOK_UP * big, top)
+    if up == nil then return nil, false end
+    local seen = ground(x, y, feet + M.STEP_UP * 0.5, up + 1)
+    if seen ~= nil and seen < up - M.SAME_SURFACE then return nil, false end
+    return up, true
+end
+
+--- His standing height against a standard character's (1: unknown).
+function M.his_scale(p)
+    local half = p.standing or p.half_height
+    return type(half) == "number" and half > 0 and half / M.REF_HALF_HEIGHT or 1
+end
+
 function M.update_ground(s, p, now, ground, force)
     s.trace = s.trace or {}
     local g = s.trace
     if ground ~= nil and now ~= nil and (force or M.should_trace(g, now, s.x, s.y)) then
-        local bottom = math.min(s.z, p.z) - M.TRACE_DOWN
-        local z = ground(s.x, s.y, math.max(s.z, p.z) + M.TRACE_UP, bottom)
+        local big = math.max(1, M.his_scale(p))
+        local top = math.max(s.z, p.z) + M.TRACE_UP * big
+        local bottom = math.min(s.z, p.z) - M.TRACE_DOWN * big
+        local z, risen = M.surface(ground, s.x, s.y, s.z, top, bottom, big)
+        if risen then g.risen = (g.risen or 0) + 1 end
         if z ~= nil and not force and z > s.z + M.STEP_UP and ground(s.x, s.y, s.z + M.STEP_UP * 0.5, z - 1) ~= nil then
             z = ground(s.x, s.y, s.z + M.STEP_UP, bottom) -- under a ceiling: her own floor
             g.ceilings = (g.ceilings or 0) + 1
@@ -376,8 +871,8 @@ function M.update_ground(s, p, now, ground, force)
                 -- airborne (a jump, a ladder) p.z is no floor height at all: no verdict, keep z.
                 if not p.falling then
                     local midx, midy = (s.x + p.x) / 2, (s.y + p.y) / 2
-                    local mid_z = ground(midx, midy, math.max(s.z, p.z) + M.TRACE_UP, bottom)
-                    if mid_z == nil or math.abs(mid_z - p.z) <= M.OBJECT_CONTINUITY then
+                    local mid_z = M.surface(ground, midx, midy, p.z, top, bottom, big)
+                    if mid_z == nil or math.abs(mid_z - p.z) <= M.OBJECT_CONTINUITY or (risen and mid_z > z - M.RISE_SHARE * (z - p.z)) then
                         z = nil -- an object (or, unclear, the safe side): not her floor
                         g.objects = (g.objects or 0) + 1
                     end
@@ -433,6 +928,12 @@ end
 --- once per NAV_EVERY seconds, so a comparatively expensive synchronous query never runs every frame.
 function M.nav_due(at, now)
     return at == nil or now - at >= M.NAV_EVERY
+end
+
+--- Is she near enough to him (within NAV_MAX, straight) for a navmesh path to be asked for at all?
+function M.nav_near(fx, fy, fz, tx, ty, tz)
+    local dx, dy, dz = tx - fx, ty - fy, tz - fz
+    return dx * dx + dy * dy + dz * dz <= M.NAV_MAX * M.NAV_MAX
 end
 
 --- Her next steering goal given a cached navmesh path (optional - nil/empty `points`: the plain goal,
@@ -670,26 +1171,31 @@ end
 
 --- The speed (cm/s) she slows into a stop `left` cm on at: ARRIVE's, begun her gait's own lag (SPEED_TAU) earlier -
 --- from the plain law she still walked ~70 cm/s where a stroll ended and ran 30-50 cm past it (2026-12-06).
-local function arrive_speed(s, left)
-    return math.sqrt(2 * M.ARRIVE * math.max(0, left - s.v * M.SPEED_TAU))
+local function arrive_speed(s, left, big)
+    return math.sqrt(2 * M.ARRIVE * (big or 1) * math.max(0, left - s.v * M.SPEED_TAU))
 end
 
 --- Her GAIT toward the velocity she wants (wx, wy, cm/s): her heading (s.heading) turns at most LATERAL / speed
 --- (TURN_MAX from a stand), she slows into a sharp turn, and her speed (s.v) changes at most ACCEL + ACCEL_PER * the
 --- speed she is after (ACCEL_TOP at most) up and BRAKE down, the change (s.acc) coming in at JERK_UP / JERK_DOWN, never
---- past the speed she wants.
-function M.gait(s, wx, wy, dt)
+--- past the speed she wants. `big` (1 when nil): her size as M.follow's distances take it - a person that much bigger
+--- covers that many more cm in the same time, so every cm/s^2 and cm/s^3 here is times it, her turn rate the same.
+--- Unscaled, beside a big player (Astroneer, 2.26) she braked 2 s and ran on 9 m the old way when he turned round,
+--- then took 3.5 s back up to his 8.4 m/s walk: 30 m behind in 4 s, put near him five times in eight minutes.
+function M.gait(s, wx, wy, dt, big)
+    big = big or 1
     local want, sp_want = hypot(wx, wy), 0
     if s.v < 5 and want <= M.SET_OFF then s.heading = math.rad(s.yaw) end -- standing: she sets off the way she faces
     if want > 0.1 then
         local err = (math.atan(wy, wx) - s.heading + math.pi) % TAU - math.pi
-        local rate = math.min(M.TURN_MAX, M.LATERAL / math.max(s.v, 0.1)) * dt
+        local rate = math.min(M.TURN_MAX, M.LATERAL * big / math.max(s.v, 0.1)) * dt
         local turn = clamp(err, -rate, rate)
         s.heading = (s.heading + turn + math.pi) % TAU - math.pi
         sp_want = want * clamp(math.cos(err - turn), 0, 1)
     end
-    local a_want = clamp((sp_want - s.v) / M.SPEED_TAU, -M.BRAKE, math.min(M.ACCEL_TOP, M.ACCEL + M.ACCEL_PER * sp_want))
-    s.acc = s.acc + clamp(a_want - s.acc, -M.JERK_DOWN * dt, M.JERK_UP * dt)
+    local a_want = clamp((sp_want - s.v) / M.SPEED_TAU, -M.BRAKE * big,
+        math.min(M.ACCEL_TOP * big, M.ACCEL * big + M.ACCEL_PER * sp_want))
+    s.acc = s.acc + clamp(a_want - s.acc, -M.JERK_DOWN * big * dt, M.JERK_UP * big * dt)
     local sp = s.v + s.acc * dt
     -- never past the speed she wants on her way to it (the ramp's own lag)
     if (s.acc > 0 and s.v <= sp_want and sp > sp_want) or (s.acc < 0 and s.v >= sp_want and sp < sp_want) then sp, s.acc = sp_want, 0 end
@@ -790,9 +1296,66 @@ function M.puff_lines(s, seen)
     return lines
 end
 
+--- Is there ground under her: did the last trace find one? (No trace at all: nobody can say - `unknown`.)
+local function ground_under(s, ground, unknown)
+    if ground == nil then return unknown end
+    local g = s.trace
+    return g ~= nil and g.hit_at ~= nil and g.hit_at == g.at
+end
+
+--- His flight (FLY_SPEED), told from where he is alone: a pod or a rocket reports neither a speed nor a fall. Keeps
+--- s.fly_vx, fly_vy, fly_vz (cm/s, over FLY_SAMPLE) and s.fast_for (s: how long he has gone up or down that fast), and
+--- starts and ends s.flying. True in the frame he has landed.
+local function watch_flight(s, p, dt, now, ground)
+    s.fly_t = now or (s.fly_t or 0) + dt
+    if s.fly_sx == nil then
+        s.fly_sx, s.fly_sy, s.fly_sz, s.fly_st = p.x, p.y, p.z, s.fly_t
+        s.fly_vx, s.fly_vy, s.fly_vz, s.fast_for, s.landed_for = 0, 0, 0, 0, 0
+        return false
+    end
+    local age = s.fly_t - s.fly_st
+    if age >= M.FLY_SAMPLE then
+        s.fly_vx, s.fly_vy, s.fly_vz = (p.x - s.fly_sx) / age, (p.y - s.fly_sy) / age, (p.z - s.fly_sz) / age
+        s.fly_sx, s.fly_sy, s.fly_sz, s.fly_st = p.x, p.y, p.z, s.fly_t
+        s.fast_for = math.abs(s.fly_vz) > M.FLY_SPEED and s.fast_for + age or 0
+    end
+    if not s.flying then
+        if s.fast_for >= M.FLY_FOR and not ground_under(s, ground, false) then
+            s.flying, s.landed_for = true, 0
+            s.fly_px, s.fly_py, s.fly_pz = p.x, p.y, p.z
+            s.put_said = string.format("he flies: %.0f m/s up or down, no ground under her: she flies beside him", s.fly_vz * 0.01)
+        end
+        return false
+    end
+    local all = math.sqrt(s.fly_vx ^ 2 + s.fly_vy ^ 2 + s.fly_vz ^ 2)
+    local down = ground_under(s, ground, true) and math.abs(s.fly_vz) < M.FLY_LANDED or all < M.FLY_STILL
+    s.landed_for = down and s.landed_for + dt or 0
+    if s.landed_for < M.FLY_LANDED_FOR then return false end
+    s.flying, s.airborne, s.fast_for, s.has_sample = false, false, 0, false
+    return true
+end
+
+--- A frame of her flight beside him: she goes exactly as he goes, whatever way that is, and comes in to her place at
+--- his side, at his height. Her speed is his whole one, up and down with it: with airborne, her engine's word for a star.
+local function fly_beside(s, p, dt, ds)
+    local ox, oy, oz = s.x - s.fly_px, s.y - s.fly_py, s.z - s.fly_pz
+    local d, place = hypot(ox, oy), hypot(M.APPEAR_AHEAD, M.APPEAR_SIDE) * ds
+    local k = math.exp(-dt / M.FLY_TAU)
+    if d > place then
+        local to = (place + (d - place) * k) / d
+        ox, oy = ox * to, oy * to
+    end
+    s.x, s.y, s.z = p.x + ox, p.y + oy, p.z + oz * k
+    s.fly_px, s.fly_py, s.fly_pz = p.x, p.y, p.z
+    s.ground = p.z
+    s.vx, s.vy, s.v, s.acc = s.fly_vx, s.fly_vy, 0, 0
+    s.speed = math.sqrt(s.fly_vx ^ 2 + s.fly_vy ^ 2 + s.fly_vz ^ 2) * 0.01
+    s.airborne, s.collide_blocked = true, false
+end
+
 --- One frame of her follow brain (follow.hpp's step, in UE centimetres). s: her state (any table: the fields she needs
 --- are added); p: the player {x, y, z (feet), yaw (where he looks), falling, half_height (optional: the pawn's capsule
---- half-height, for scale), from_camera (his position is the camera's: no actor), vx, vy (the glue's measure of his
+--- half-height as it is now), standing (optional: that of him standing, for scale - M.standing), from_camera (his position is the camera's: no actor), vx, vy (the glue's measure of his
 --- velocity - raw facts for its log; the brain samples his pace from his position itself, over SAMPLE_EVERY, never
 --- frame to frame, as follow.hpp does)}; dt seconds; now: a clock (seconds); ground: a line trace down (optional:
 --- without it she stands on the player's ground); sweep(x1, y1, x2, y2) -> blocked, time (optional: without it -
@@ -802,8 +1365,16 @@ end
 function M.follow(s, p, dt, now, ground, sweep, nav)
     ready(s)
     -- scale-aware distances (F): a smaller/taller capsule than the reference keeps her proportionally nearer/further
-    local ds = (p.half_height and p.half_height > 0) and (p.half_height / M.REF_HALF_HEIGHT) or 1.0
+    local ds = M.his_scale(p)
+    -- and her own size, when he is far from a human's (M.size_for)
+    local half = p.standing or p.half_height
+    M.size_step(s, half and half > 0 and M.size_for(half, p.tall) or nil, math.max(0, math.min(dt, 0.1)), s.vanish_left > 0)
     local keep, follow_start, roam_radius = M.KEEP * ds, M.FOLLOW_START * ds, M.ROAM_RADIUS * ds
+    -- what she may go above him scales with his size as her distances do (never below a standard character's): she is
+    -- as big as he is, and behind a big player's 7.8 m/s walk (Astroneer, ds about 2.25) a standard + 100 cm/s closed
+    -- 15 m at 0.6 m/s - a minute's trail, not a run up
+    local big = math.max(1, ds)
+    local far_behind, far_walking = M.FAR_BEHIND * ds, M.TELEPORT * big * M.FAR_WALKING
     if not s.placed then
         -- the first time: put near him at once, on his right, in her puff in
         s.side = 1
@@ -817,11 +1388,24 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
         s.done_left = s.done_left - dt
         if s.done_left <= 0 then s.puffs_done = s.puffs_done + 1 end
     end
+    local landed = watch_flight(s, p, dt, now, ground)
     if s.vanish_left > 0 then
         -- vanishing in her puff: she stands in it, then is put near him
         s.vx, s.vy, s.speed = 0, 0, 0
         s.vanish_left = s.vanish_left - dt
-        if s.vanish_left <= 0 then put(s, p, now, ground, sweep, ds) end
+        if s.vanish_left <= 0 then
+            put(s, p, now, ground, sweep, ds)
+            s.fly_px, s.fly_py, s.fly_pz = p.x, p.y, p.z
+        end
+        return s
+    end
+    if s.flying then
+        fly_beside(s, p, dt, ds)
+        return s
+    end
+    if landed then
+        s.put_said = "he landed: put near him"
+        begin_teleport(s, false)
         return s
     end
 
@@ -856,11 +1440,22 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     local v = hypot(s.pvx, s.pvy)
     local walking = p.from_camera and M.CAMERA_WALKING or M.WALKING
     s.walking = v > walking and s.walking + dt or 0
+    s.stood = v <= walking and (s.stood or 0) + dt or 0
 
-    -- too far, a floor apart: near him again, in a puff
+    -- too far, a floor apart: near him again, in a puff (each rule that puts her says so in the log: put_said)
     local tx, ty = p.x - s.x, p.y - s.y
     local flat = hypot(tx, ty)
-    if flat > M.TELEPORT or math.abs((s.ground or p.z) - s.z) > M.FLOOR_APART then
+    local apart, too_far = math.abs((s.ground or p.z) - s.z), M.TELEPORT * big
+    -- (he may be setting off on a flight: FLY_FOR tells, and until then she is not put after him)
+    local setting_off_to_fly = s.fast_for > 0 and not ground_under(s, ground, false)
+    if (flat > too_far or apart > M.FLOOR_APART) and not setting_off_to_fly then
+        if flat > too_far then
+            s.put_said = string.format("too far: %.1f m from him (over %.0f m), his pace %.2f m/s, hers %.2f m/s, %s: put near him",
+                flat * 0.01, too_far * 0.01, v * 0.01, (s.v or 0) * 0.01, s.mode or "-")
+        else
+            s.put_said = string.format("a floor apart: the ground under her %.1f m off her feet (over %.0f m): put near him",
+                apart * 0.01, M.FLOOR_APART * 0.01)
+        end
         begin_teleport(s, false)
         return s
     end
@@ -886,13 +1481,21 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             -- he stopped: she walks up to about where she would walk beside him and stops there, wherever around him
             -- that is - no place that turns with his look
             local at = s.trip_dist + 50 * ds
+            s.behind_for = 0
             if flat <= at then
                 begin_idle(s, false)
             else
                 gx, gy = p.x - ux * at, p.y - uy * at
                 local left = flat - at
+                if left > far_behind and s.stood >= M.FAR_STOPPED then
+                    -- far behind when he stopped: near him in a puff, not a long walk up
+                    s.put_said = string.format("far behind (a: he stood %.1f s): %.1f m from her place, his pace %.2f m/s, hers %.2f m/s: put near him",
+                        s.stood, left * 0.01, v * 0.01, (s.v or 0) * 0.01)
+                    begin_teleport(s, false)
+                    return s
+                end
                 local sp = math.min(M.WALK_UP_TOP, M.WALK_UP + math.max(0, left - 100) * M.WALK_UP_PER_M, M.MAX_SPEED)
-                sp = math.min(sp, arrive_speed(s, left) + 30)
+                sp = math.min(sp, arrive_speed(s, left, big) + 30)
                 wx, wy = ux * sp, uy * sp
             end
         else
@@ -903,9 +1506,26 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             local rx, ry = -dy, dx -- his right (UE)
             if (-tx * rx - ty * ry) * s.side < -50 * ds then s.side = -s.side end
             gx, gy = beside_spot(s)
+            -- far from her place beside him for FAR_SECONDS and not closing in by FAR_CLOSING: near him in a puff
+            local gap = hypot(gx - s.x, gy - s.y)
+            if gap > far_walking then
+                if (s.behind_for or 0) == 0 then s.behind_gap, s.closing = gap, 0 end
+                s.behind_for = s.behind_for + dt
+                s.closing = s.closing + ((s.behind_gap - gap) / dt - s.closing) * math.min(1, dt)
+                s.behind_gap = gap
+                if s.behind_for >= M.FAR_SECONDS and s.closing < M.FAR_CLOSING then
+                    s.put_said = string.format("far behind (b: %.1f s while he walks): %.1f m from her place, his pace %.2f m/s, closing %.2f m/s: put near him",
+                        s.behind_for, gap * 0.01, hypot(s.rvx, s.rvy) * 0.01, s.closing * 0.01)
+                    s.behind_for = 0
+                    begin_teleport(s, false)
+                    return s
+                end
+            else
+                s.behind_for = 0
+            end
             local rv = hypot(s.rvx, s.rvy)
             local along, across = (gx - s.x) * dx + (gy - s.y) * dy, (gx - s.x) * rx + (gy - s.y) * ry
-            local most = math.min(M.CATCH_UP_TOP, M.CATCH_UP_BASE + M.CATCH_UP_PER_PACE * rv + M.CATCH_UP_PER_M * math.max(0, along - 300))
+            local most = math.min(M.CATCH_UP_TOP * big, M.CATCH_UP_BASE + M.CATCH_UP_PER_PACE * rv + M.CATCH_UP_PER_M * math.max(0, along - 300))
             local fwd = math.max(0, rv + clamp(along * M.CATCH_UP, -0.4 * rv, most))
             local lim = math.max(80, 0.5 * rv)
             local sideways = clamp(across * 0.8, -lim, lim)
@@ -913,7 +1533,9 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             -- the top-speed rule: never faster than MAX_SPEED - unless he is: then a little faster than him (at most
             -- 1.25 x MAX_SPEED), so he does not leave her behind for good (a vehicle: she is put near him in her puff
             -- once he is TELEPORT away)
-            local top, w = math.max(M.MAX_SPEED, math.min(rv + 100, M.MAX_SPEED * 1.25)), hypot(wx, wy)
+            -- (beside a bigger player: + 100 and 1.25 x MAX_SPEED times his size)
+            local top, w = math.max(M.MAX_SPEED, math.min(rv + 100 * big, M.MAX_SPEED * 1.25 * big)), hypot(wx, wy)
+            top = math.min(top, math.max(M.MAX_SPEED * 1.25, M.RUN_TOP * (s.scale or 1)))
             if w > top then wx, wy = wx * top / w, wy * top / w end
         end
     elseif s.mode == "roam" then
@@ -925,7 +1547,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             begin_idle(s, true)
             gx, gy = s.x, s.y
         else
-            local sp = math.min(s.roam_speed, arrive_speed(s, d) + 20)
+            local sp = math.min(s.roam_speed, arrive_speed(s, d, big) + 20)
             wx, wy = dx / d * sp, dy / d * sp
         end
     else
@@ -960,6 +1582,8 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             end
         end
         if s.mode == "follow" and s.stuck_time > M.STUCK_SECONDS then
+            s.put_said = string.format("stuck: %.1f s no nearer her place, %.1f m from it, a wall in her way: put near him",
+                s.stuck_time, to_goal * 0.01)
             begin_teleport(s, true)
             return s
         end
@@ -993,7 +1617,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     end
 
     -- her gait carries her toward the velocity she wants
-    M.gait(s, wx, wy, dt)
+    M.gait(s, wx, wy, dt, big)
     local mx, my = math.cos(s.heading) * s.v * dt, math.sin(s.heading) * s.v * dt
     local md = hypot(mx, my)
     if md > reach then mx, my = mx * reach / md, my * reach / md end
@@ -1072,6 +1696,7 @@ local pipe, next_open = nil, 0
 local pc, next_find = nil, 0
 local cache = { at = -1, paused_at = -1, project_misses = 0, project_next = -1 }
 local her = { placed = false, x = 0, y = 0, z = 0, yaw = 0, v = 0, vx = 0, vy = 0, speed = 0 }
+local his_height = {} -- M.standing's memory: how tall this pawn stands
 local puffs_seen = {} -- M.puff_lines' memory: her puff counts already sent as cue lines
 local last_frame, own_frame, frame_counter = -1, 0, nil
 local stats = { frames = 0, sent = 0, cost = 0, logged_at = 0, errors = 0 }
@@ -1081,6 +1706,14 @@ local trace_broken = false
 local sun = { comp = nil, find_at = -1e9, sent_at = -1e9, said = nil, visible = 1 }
 local his_motion = {} -- M.real_velocity's state for the followed actor (a Pawn or a view target)
 local cam_motion = {} -- ... and for the camera-only fallback (no actor at all: GTA DE's Gameface, see player_actor)
+M.frame = nil -- her frame (see "her frame: his own up"): nil, the world's axes
+local frame_count = 0 -- how many frames of her own she has had (her first one included), for the log
+-- M.reframe gave her a new frame: the next placement goes out after an F line (the add-on's astra_provider_rebase), so her
+-- engine moves her whole state along instead of reading a jump - her hair and particles left at the old numbers
+local rebase_pending = false
+local looks_at_him = false -- M.head_of's answer a frame ago: his head, not the camera
+local looks_said = {} -- each answer once in the log
+local rebase_from = nil -- the frame the engine last heard her in, while rebase_pending: its F line turns from there
 
 local function log(fmtstr, ...)
     print(string.format("[AstraUE] " .. fmtstr .. "\n", ...))
@@ -1156,6 +1789,14 @@ end
 --- blueprint-callable on every AActor, but defensively - a view target standing in for a missing Pawn may be
 --- a class that does not answer one of them the way a Character does. nil: the actor stopped answering even
 --- its location (gone mid-frame); the caller falls through to the camera-only placement.
+--- The actor's up (GetActorUpVector, blueprint-callable on every AActor), or nil when it does not answer one: then
+--- her frame stays as it is (the world's axes in a game that never gave one).
+local function actor_up(actor)
+    local ok, u = pcall(function() return actor:GetActorUpVector() end)
+    if not (ok and u ~= nil and type(u.X) == "number" and type(u.Y) == "number" and type(u.Z) == "number") then return nil end
+    return u
+end
+
 local function actor_state(actor)
     local ok, at = pcall(function() return actor:K2_GetActorLocation() end)
     if not (ok and at) then return nil end
@@ -1200,6 +1841,45 @@ local function refresh_cache(now, pcm, pawn)
     end
     cache.half_height = 0
     pcall(function() cache.half_height = pawn.CapsuleComponent:GetScaledCapsuleHalfHeight() end)
+    local scale, crouched = nil, false
+    pcall(function() scale = pawn.CapsuleComponent:K2_GetComponentScale().Z end)
+    pcall(function() crouched = pawn.bIsCrouched == true end)
+    cache.standing = M.standing(his_height, pawn, cache.half_height, scale, crouched)
+    -- (his mesh is read again for another pawn or another standing height, never at a crouch)
+    if cache.half_height > 0 and (cache.standing ~= cache.said_half or pawn ~= cache.tall_of) then
+        cache.said_half, cache.tall_of = cache.standing, pawn
+        -- his mesh's height (M.size_for): its LOCAL bounds, upright whatever the world's up (his actor's world bounds
+        -- read 94698 cm on Astroneer's planet - a tilted box round components far from him), times its scale
+        cache.tall = nil
+        local how = "no mesh"
+        if cache.mesh_classes == nil then
+            cache.mesh_classes = {}
+            for _, path in ipairs({ "/Script/Engine.SkeletalMeshComponent", "/Script/Engine.StaticMeshComponent" }) do
+                local okF, cls = pcall(function() return StaticFindObject(path) end)
+                if okF and live(cls) then cache.mesh_classes[#cache.mesh_classes + 1] = cls end
+            end
+        end
+        pcall(function()
+            local mesh, found = M.player_mesh(pawn, cache.mesh_classes)
+            how = found
+            if mesh == nil then return end
+            local t, from = M.mesh_tall(mesh)
+            how = found .. ", " .. from
+            local sz, by = M.mesh_scale(mesh)
+            how = string.format("%s, scale %.2f by %s", how, sz, by)
+            local bones, top, n = M.skeleton_tall(mesh)
+            if bones then how = string.format("%s; his skeleton %.0f cm to %s, of %d bones", how, bones * sz, top, n)
+            else how = string.format("%s; his skeleton: %s", how, tostring(top)) end
+            if t then how = string.format("%s; his box %.0f cm", how, t * sz) end
+            cache.tall = M.his_height(t and t * sz, bones and bones * sz)
+        end)
+        log("the player's capsule: half height %.0f cm%s, his mesh %s tall (%s): her size x%.2f", cache.standing,
+            crouched and " standing (he crouches)" or "", cache.tall and string.format("%.0f cm", cache.tall) or "unknown", how,
+            M.size_for(cache.standing, cache.tall))
+    elseif not (cache.half_height > 0) and pawn ~= cache.said_none then
+        cache.said_none = pawn
+        log("the player has no capsule to read: her size stays")
+    end
 end
 
 --- Is the game paused (its pause menu)? Read ten times a second: she hides as the menu opens. GameplayStatics'
@@ -1223,11 +1903,15 @@ local tracer, tracer_pawn = nil, nil
 local function trace_down(pawn)
     if tracer_pawn == pawn and tracer ~= nil then return tracer end
     tracer_pawn = pawn
+    -- (x, y, top, bottom: her frame's - M.frame, read at each call - the ray along its ez, the height it hits in it)
     tracer = function(x, y, top, bottom)
         if trace_broken then return nil end
+        local F = M.frame
         local hit = {}
+        local ax, ay, az = M.to_world(F, x, y, top)
+        local bx, by, bz = M.to_world(F, x, y, bottom)
         local ok, did = pcall(function()
-            return kismet:LineTraceSingle(pawn, { X = x, Y = y, Z = top }, { X = x, Y = y, Z = bottom }, M.TRACE_CHANNEL, false, { pawn }, 0, hit,
+            return kismet:LineTraceSingle(pawn, { X = ax, Y = ay, Z = az }, { X = bx, Y = by, Z = bz }, M.TRACE_CHANNEL, false, { pawn }, 0, hit,
                 true, NO_COLOR, NO_COLOR, 0.0)
         end)
         if not ok then
@@ -1238,7 +1922,10 @@ local function trace_down(pawn)
         if did ~= true then return nil end
         local point = hit.ImpactPoint or hit.Location
         local z = point ~= nil and point.Z or nil
-        return type(z) == "number" and z or nil
+        if F == nil or type(z) ~= "number" then return type(z) == "number" and z or nil end
+        if type(point.X) ~= "number" or type(point.Y) ~= "number" then return nil end
+        local _, _, lz = M.to_local(F, point.X, point.Y, z)
+        return lz
     end
     return tracer
 end
@@ -1279,6 +1966,7 @@ end
 local sweeper, sweeper_pawn, sweeper_half, sweep_broken = nil, nil, nil, false
 local function capsule_sweep(pawn, half_height)
     if sweep_broken then return nil end
+    if M.frame ~= nil then return nil end -- her own frame: the world-upright capsule would lie across a tilted ground
     local dscale = (half_height and half_height > 0) and (half_height / M.REF_HALF_HEIGHT) or 1.0
     local sweep_half = math.max(M.SWEEP_RADIUS, (M.SWEEP_BODY_HEIGHT * dscale - M.STEP_UP) / 2)
     local center = M.STEP_UP + sweep_half
@@ -1307,6 +1995,12 @@ end
 --- session (nav_broken, permanent) and `nil` is given to M.follow from then on - unchanged from today.
 local navsys, nav_broken, nav_at, nav_points = nil, false, nil, nil
 local function nav_update(pawn, fx, fy, fz, tx, ty, tz, now)
+    if not M.NAV_QUERY then return nil end
+    if M.frame ~= nil then return nil end -- her own frame: the navmesh answers in the world's
+    if not M.nav_near(fx, fy, fz, tx, ty, tz) then
+        nav_points = nil -- far from him (a new level: still where the last one left her): no query, no old path
+        return nil
+    end
     if nav_broken or not M.nav_due(nav_at, now) then return nav_points end
     nav_at = now
     if navsys == nil then
@@ -1401,7 +2095,8 @@ local function sun_line(now, pawn)
         -- does it reach her? a trace from her chest toward it (the player ignored); a blocker within SUN_REACH: shade
         local fx, fy, fz = M.rotator_axes(rot.Pitch, rot.Yaw, rot.Roll)
         if not trace_broken then
-            local from = { X = her.x, Y = her.y, Z = her.z + M.SUN_CHEST }
+            local cx, cy, cz = M.to_world(M.frame, her.x, her.y, her.z + M.SUN_CHEST)
+            local from = { X = cx, Y = cy, Z = cz }
             local to = { X = from.X - fx * M.SUN_REACH, Y = from.Y - fy * M.SUN_REACH, Z = from.Z - fz * M.SUN_REACH }
             local hit = {}
             local tok, blocked = pcall(function()
@@ -1409,7 +2104,7 @@ local function sun_line(now, pawn)
             end)
             if tok then sun.visible = blocked == true and 0 or 1 end
         end
-        return M.light_line(rot, color, temperature, comp.Intensity, sun.visible)
+        return M.light_line(rot, color, temperature, comp.Intensity, sun.visible, M.frame)
     end)
     if not ok then
         if not sun.warned then
@@ -1551,10 +2246,44 @@ local function tick()
     if actor ~= nil then
         local at, prot, vel, falling = actor_state(actor)
         if at ~= nil then
+            -- her frame follows his up (M.next_frame: the world's axes in every game whose up is +Z); a new one
+            -- re-expresses her where she is (M.reframe), his pace starts over in it
+            local hu = actor_up(actor)
+            local hfx, hfy, hfz = M.rotator_axes(prot.Pitch or 0, prot.Yaw or 0, prot.Roll or 0)
+            local half = cache.half_height or 0
+            local F = M.next_frame(M.frame, at.X - (hu and hu.X or 0) * half, at.Y - (hu and hu.Y or 0) * half,
+                at.Z - (hu and hu.Z or 1) * half, hu and hu.X, hu and hu.Y, hu and hu.Z)
+            if F ~= M.frame then
+                M.reframe(her, M.frame, F)
+                if not rebase_pending then rebase_from = M.frame end
+                rebase_pending = true
+                if M.frame == nil then
+                    log("his up is %.1f degrees off the world's (a planet?): she follows his own up from here",
+                        M.angle_deg(F.ez[1], F.ez[2], F.ez[3], 0, 0, 1))
+                end
+                M.frame, frame_count, nav_points = F, frame_count + 1, nil
+                his_motion, cam_motion = { actor = actor }, {}
+            end
             if his_motion.actor ~= actor then his_motion = { actor = actor } end -- another actor: no speed from the switch
-            local vx, vy = M.real_velocity(his_motion, at.X, at.Y, vel.X, vel.Y, her_now)
-            p = { x = at.X, y = at.Y, z = at.Z - (cache.half_height or 0), yaw = prot.Yaw, vx = vx, vy = vy, falling = falling,
-                half_height = cache.half_height }
+            local lx, ly, lz = M.to_local(F, at.X, at.Y, at.Z)
+            local lvx, lvy = M.dir_to_local(F, vel.X or 0, vel.Y or 0, vel.Z or 0)
+            local yaw = prot.Yaw
+            if F ~= nil then
+                local dx, dy = M.dir_to_local(F, hfx, hfy, hfz)
+                yaw = math.deg(math.atan(dy, dx))
+            end
+            local vx, vy = M.real_velocity(his_motion, lx, ly, lvx, lvy, her_now)
+            -- his feet under his middle along HIS up (M.head_of has why); in the world's axes straight down, as ever
+            local px, py, pz, up = lx, ly, lz - half, nil
+            if F ~= nil and hu ~= nil then
+                local n = math.sqrt(hu.X * hu.X + hu.Y * hu.Y + hu.Z * hu.Z)
+                if n > 1e-6 then
+                    local ux, uy, uz = M.dir_to_local(F, hu.X / n, hu.Y / n, hu.Z / n)
+                    px, py, pz, up = lx - ux * half, ly - uy * half, lz - uz * half, { ux, uy, uz }
+                end
+            end
+            p = { x = px, y = py, z = pz, up = up, yaw = yaw, vx = vx, vy = vy, falling = falling,
+                half_height = cache.half_height, standing = cache.standing, tall = cache.tall }
             source, tracer_actor = (actor == pawn and "pawn" or "view target"), actor
         else
             actor = nil -- stopped answering mid-frame (gone): fall through to the camera-only placement
@@ -1567,37 +2296,65 @@ local function tick()
         -- alone cannot tell an orbit round a still player from a player stepping sideways while the view turns (review
         -- r3 of 0.2.5: a two-ray pivot estimate failed both slow pans and strafing) - so this pace only counts as a walk
         -- past the higher CAMERA_WALKING (from_camera). A pawnless game wants a provider of its own (astra-gta-trilogy).
-        local vx, vy = M.real_velocity(cam_motion, loc.X, loc.Y, nil, nil, her_now)
-        p = { x = loc.X, y = loc.Y, z = loc.Z, yaw = rot.Yaw, vx = vx, vy = vy, falling = false, from_camera = true }
+        -- (in her frame, when she has one: the camera stands for him in it; it never sets the frame)
+        local cx, cy, cz = M.to_local(M.frame, loc.X, loc.Y, loc.Z)
+        local cyaw = rot.Yaw
+        if M.frame ~= nil then
+            local fx, fy, fz = M.rotator_axes(rot.Pitch, rot.Yaw, rot.Roll)
+            local dx, dy = M.dir_to_local(M.frame, fx, fy, fz)
+            cyaw = math.deg(math.atan(dy, dx))
+        end
+        local vx, vy = M.real_velocity(cam_motion, cx, cy, nil, nil, her_now)
+        p = { x = cx, y = cy, z = cz, yaw = cyaw, vx = vx, vy = vy, falling = false, from_camera = true }
         source, tracer_actor = "camera", pcm
     end
     -- her route to him (M.follow steers only by the path's bends, the corners round what stands between them - her
     -- place beside him is her own)
     local nav = nav_update(tracer_actor, her.x, her.y, her.z, p.x, p.y, p.z, now)
-    M.follow(her, p, dt, her_now, trace_down(tracer_actor), capsule_sweep(tracer_actor, p.half_height), nav)
+    M.follow(her, p, dt, her_now, trace_down(tracer_actor), capsule_sweep(tracer_actor, p.standing or p.half_height), nav)
+    if her.put_said then
+        log("%s", her.put_said)
+        her.put_said = nil
+    end
     -- her teleport in a puff of smoke: her animation set throws it on these cues (astra-companion's teleport_* rows)
     local cues = M.puff_lines(her, puffs_seen)
     if cues ~= "" then
         for token in cues:gmatch("T (%S+)") do log("her teleport: %s at %.0f %.0f %.0f", token, her.x, her.y, her.z) end
     end
+    -- his head in the same frame as her placement (after the F line, which makes the add-on forget the old frame's)
+    local ex, ey, ez = M.to_local(M.frame, loc.X, loc.Y, loc.Z)
+    local hx, hy, hz = M.head_of(p, ex, ey, ez, looks_at_him)
+    looks_at_him = hx ~= nil
+    if not looks_said[looks_at_him] then
+        looks_said[looks_at_him] = true
+        log("%s", looks_at_him and string.format("she looks at his head, %.0f cm over his feet", hz - p.z) or "she looks into the camera")
+    end
     -- her placement first, then her cues (her puff in is thrown where this frame puts her), the camera last (the
     -- engine draws when the camera comes)
-    if send("V 1\n" .. sun_line(now, tracer_actor) .. M.avatar_line(her) .. cues .. M.camera_line(frame, loc, rot, send_fov, send_horizontal, cache.aspect,
-        cache.near)) then
+    if send("V 1\n" .. sun_line(now, tracer_actor) .. (rebase_pending and M.rebase_line(rebase_from, M.frame) or "") .. M.look_line(hx, hy, hz) ..
+        M.avatar_line(her) .. cues ..
+        M.camera_line(frame, loc, rot, send_fov, send_horizontal, cache.aspect, cache.near, M.frame)) then
         stats.sent = stats.sent + 1
+        rebase_pending = false
     end
     stats.frames = stats.frames + 1
     stats.cost = stats.cost + (os.clock() - t0)
     if now - stats.logged_at >= 10 then
         stats.logged_at = now
         local t = her.trace or {}
-        log("frame %d  camera %.0f %.0f %.0f  pitch %.1f yaw %.1f roll %.1f  fov %.1f%s, drawn %s  %s %.0f %.0f %.0f%s %.0f cm/s  her %.0f %.0f %.0f %s %.0f cm/s, %d teleports  ground %s (%d traces, %d missed, %d objects)  collide %s (%d blocked, %d stuck)  %.3f ms/frame",
+        -- (the player and she are given in her frame; with one of her own, the log says so and the camera stays the world's)
+        if M.frame ~= nil then
+            log("her frame: his up %.3f %.3f %.3f at %.0f %.0f %.0f (%d frames so far)", M.frame.ez[1], M.frame.ez[2], M.frame.ez[3],
+                M.frame.ox, M.frame.oy, M.frame.oz, frame_count)
+        end
+        log("frame %d  camera %.0f %.0f %.0f  pitch %.1f yaw %.1f roll %.1f  fov %.1f%s, drawn %s  %s %.0f %.0f %.0f%s %.0f cm/s  her %.0f %.0f %.0f %s %.0f cm/s, %d teleports  ground %s (%d traces, %d missed, %d objects, %d from higher)  collide %s (%d blocked, %d stuck)  %.3f ms/frame  her size x%.2f, his capsule %.0f of %.0f cm",
             frame, loc.X, loc.Y, loc.Z, rot.Pitch, rot.Yaw, rot.Roll, fov, cache.horizontal and "h" or "v",
             tan_v ~= nil and string.format("%.1fv", send_fov) or "not measured", source, p.x, p.y, p.z,
             p.falling and " (falling)" or "", math.sqrt(p.vx * p.vx + p.vy * p.vy), her.x, her.y, her.z, her.mode or "-", her.speed * 100,
             her.teleports or 0, t.z ~= nil and string.format("%.0f", t.z) or "the player's", t.traces or 0,
-            t.misses or 0, t.objects or 0, sweep_broken and "off (threw)" or (capsule_sweep(tracer_actor, p.half_height) and "on" or "off"),
-            her.blocked_frames or 0, her.stuck_teleports or 0, stats.frames > 0 and stats.cost * 1000 / stats.frames or 0)
+            t.misses or 0, t.objects or 0, t.risen or 0, sweep_broken and "off (threw)" or (capsule_sweep(tracer_actor, p.standing or p.half_height) and "on" or "off"),
+            her.blocked_frames or 0, her.stuck_teleports or 0, stats.frames > 0 and stats.cost * 1000 / stats.frames or 0,
+            her.scale or 1, cache.half_height or 0, cache.standing or 0)
         stats.frames, stats.cost = 0, 0
     end
 end
@@ -1618,3 +2375,5 @@ else
     LoopInGameThreadWithDelay(4, safe_tick) -- deduplicated by the frame counter
     log("started: EngineTick hook unavailable, polling every 4 ms on the game thread (ProcessEvent)")
 end
+
+return M -- (UE4SS ignores it; tests/astraue_tests.lua reads her frame, M.frame, through it)
