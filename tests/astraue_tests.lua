@@ -977,7 +977,7 @@ function make_world(opts)
         -- w.pawn_up (settable): his up, else the world's +Z (a planet's player is tilted: the planet test below)
         GetActorUpVector = function() return w.pawn_up or { X = 0, Y = 0, Z = 1 } end,
         GetVelocity = function() return w.pawn_vel or { X = 0, Y = 0, Z = 0 } end,
-        CapsuleComponent = object({ GetScaledCapsuleHalfHeight = function() return 88 end }),
+        CapsuleComponent = object({ GetScaledCapsuleHalfHeight = function() return w.pawn_half or 88 end }),
         CharacterMovement = object({ IsFalling = function() return false end }),
     })
     local pcm = object({
@@ -1322,6 +1322,48 @@ do
     local sun = false
     for _, s in ipairs(logs) do if s:find("the game's sun: DirectionalLightComponent /Game/Maps/Test.Test:PersistentLevel.Sun.Light", 1, true) then sun = true end end
     check(sun, "Unreal 4: the atmosphere's sun (bUsedAsAtmosphereSunLight) is the sun, though bAtmosphereSunLight does not exist")
+end
+
+-------------------------------------------------------------------------------- the player crouches, a whole run
+do
+    local written = {}
+    local fake_pipe = { write = function(self, s) written[#written + 1] = s return self end, setvbuf = function() end, close = function() end }
+    local real_open, real_clock, real_print = io.open, os.clock, print
+    io.open = function(name, mode)
+        if name == M.PIPE then return fake_pipe end
+        return real_open(name, mode)
+    end
+    local clock = 900.0
+    os.clock = function() return clock end
+    local logs = {}
+    print = function(s) logs[#logs + 1] = s end
+    local world = make_world()
+    local loop
+    LoopInGameThreadAfterFrames = function(_, fn) loop = fn end
+    dofile(path)
+    for i = 1, 1500 do -- 25 s: standing, crouched from the 5th second to the 15th (the capsule 40, its middle 48 lower), standing
+        local low = i > 300 and i <= 900
+        world.pawn_half, world.pawn_loc = low and 40 or 88, { X = 1000, Y = 2000, Z = low and 140 or 188 }
+        world.frame = 20000 + i
+        clock = clock + 1 / 60
+        loop()
+    end
+    io.open, os.clock, print = real_open, real_clock, real_print
+    local lines, same = 0, true
+    for _, w in ipairs(written) do
+        for a in w:gmatch("A [^\n]+") do
+            lines = lines + 1
+            same = same and a:match("(%S+)$") == "1"
+        end
+    end
+    local read, low = 0, false
+    for _, l in ipairs(logs) do
+        if l:find("the player's capsule", 1, true) then read = read + 1 end
+        if l:find("her size x1.00, his capsule 40 of 88 cm", 1, true) then low = true end
+    end
+    check(lines > 1000 and same, "the player crouches and stands up: every line of hers keeps her size")
+    check(read == 1, "... his mesh is read once, not at each crouch")
+    check(low, "... and the log gives her size and his capsule as they are")
 end
 
 -------------------------------------------------------------------------------- no add-on: it still reads and logs the camera
@@ -2611,8 +2653,47 @@ do
     local s, p = {}, { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, half_height = M.REF_HALF_HEIGHT * 2 }
     M.follow(s, p, 0, 100, nil, nil, nil)
     check(near(s.scale, 2), "following a big player sets her size")
-    M.follow(s, { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, half_height = M.REF_HALF_HEIGHT }, 1 / 60, 100.02, nil, nil, nil)
-    check(s.scale == 1, "... and a human one gives her own size back")
+    -- another player of another height: held for SIZE_HOLD, then smoothly, never at a step
+    local now, step, before = 100, 0, s.scale
+    local function on(seconds, him)
+        for _ = 1, math.floor(seconds * 60 + 0.5) do
+            now, before = now + 1 / 60, s.scale
+            M.follow(s, him, 1 / 60, now, nil, nil, nil)
+            step = math.max(step, math.abs(s.scale - before))
+        end
+    end
+    local human = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, half_height = M.REF_HALF_HEIGHT }
+    on(0.9, human)
+    check(s.scale == 2, "a human one after him: her size holds first")
+    on(3, human)
+    check(s.scale == 1 and step < 0.06, "... then she is her own size again, smoothly")
+    M.follow(s, p, 1 / 60, now, nil, nil, nil)
+    on(0.3, human)
+    check(s.scale == 1, "one odd frame never resizes her")
+    -- the player crouches: the capsule he has now is lower, how tall he stands is not
+    local function crouch(stand, low, tall)
+        local w, h, pawn = {}, {}, {}
+        local lo, hi = 1e9, 0
+        local t = 0
+        for i = 1, 900 do -- 5 s standing, 5 s crouched, 5 s standing
+            local half = (i > 300 and i <= 600) and low or stand
+            t = t + 1 / 60
+            M.follow(h, { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, half_height = half, tall = tall,
+                standing = M.standing(w, pawn, half, 1, half == low) }, 1 / 60, t, nil, nil, nil)
+            lo, hi = math.min(lo, h.scale), math.max(hi, h.scale)
+        end
+        return lo, hi
+    end
+    local lo, hi = crouch(88, 40, 180)
+    check(lo == 1 and hi == 1, "he crouches, 88 to 40 cm and back: her size stays 1")
+    lo, hi = crouch(150, 75, 398)
+    check(lo == hi and near(lo, 398 / (2 * M.REF_HALF_HEIGHT)), "a big one crouches, 150 to 75 cm and back: hers stays")
+    local w, a, b = {}, {}, {}
+    check(M.standing(w, a, 88, 1) == 88 and M.standing(w, a, 40, 1) == 88 and M.standing(w, a, 0, nil) == 88, "standing: the tallest of this pawn, a vehicle keeps it")
+    check(M.standing(w, a, 44, 0.5) == 44, "... scaled down to a half he is half as tall")
+    check(M.standing(w, b, 150, 1) == 150 and M.standing(w, a, 88, 1) == 88, "another pawn starts over, taller or lower")
+    check(M.standing(w, b, 40, 1, true) == 88 and M.standing(w, b, 150, 1, false) == 150, "first seen crouched: the last one's height until he stands")
+    check(M.standing({}, a, 40, 1, true) == M.REF_HALF_HEIGHT and M.standing({}, a, 0) == nil, "... with no one before him a standard character's; never a capsule: none")
 end
 
 -------------------------------------------------------------------------------- his head: where she looks, where he is
