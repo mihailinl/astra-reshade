@@ -95,6 +95,12 @@ struct Recorder : lines::Sink
 		for (int i = 0; t && i < 4; ++i)
 			turn[i] = t[i];
 	}
+	void look(const double *p) override
+	{
+		calls.push_back(p ? "look" : "look-none");
+		for (int i = 0; p && i < 3; ++i)
+			pos[i] = p[i];
+	}
 	void param(const char *n, float v) override
 	{
 		calls.push_back("param");
@@ -182,6 +188,9 @@ static void test_lines()
 	CHECK(parse(r, "F 0 0.0261769 0 0.9996573") && r.calls.back() == "rebase_turn" && near(r.turn[1], 0.0261769) && near(r.turn[3], 0.9996573));
 	CHECK(parse(r, "F 0 0 0 1.004") && near(r.turn[3], 1)); // a hair off unit: normalised
 	CHECK(!parse(r, "F 0 0 0 0") && !parse(r, "F 0 0 0 2") && !parse(r, "F 0 0 nan 1")); // no turn at all, or far off one
+	CHECK(parse(r, "G 1.5 2 -3") && r.calls.back() == "look" && near(r.pos[0], 1.5) && near(r.pos[2], -3));
+	CHECK(parse(r, "G") && r.calls.back() == "look-none");
+	CHECK(!parse(r, "G 1 2") && !parse(r, "G 1 2 3 4") && !parse(r, "G 1 nan 3"));
 	CHECK(parse(r, "K seated 1") && r.calls.back() == "param" && r.a == "seated" && near(r.value, 1));
 	CHECK(parse(r, "K vspeed -2.5") && near(r.value, -2.5));
 	CHECK(parse(r, "K vspeed null") && r.value != r.value); // NaN: hand it back to the set's default
@@ -433,6 +442,16 @@ static void test_provider()
 		float both[4];
 		provider::quat_mul(about_x, about_y, both);
 		CHECK(epoch == 4 && near(since[0], both[0]) && near(since[1], both[1]) && near(since[2], both[2]) && near(since[3], both[3]));
+		// the player's head goes with the placements until changed; a new frame forgets it (its numbers are the old one's)
+		double head[3] = {};
+		CHECK(!fs.look_now(head));
+		fs.set_look(good);
+		CHECK(fs.look_now(head) && head[0] == 1 && head[2] == 3);
+		fs.rebase(about_y);
+		CHECK(!fs.look_now(head));
+		fs.set_look(good);
+		fs.set_look(nullptr);
+		CHECK(!fs.look_now(head));
 		// q and -q are one turn: kept with w >= 0
 		const float minus[4] = {0, -h, 0, -c};
 		float back[4];

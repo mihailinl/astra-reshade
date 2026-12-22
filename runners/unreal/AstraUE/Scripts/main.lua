@@ -329,13 +329,44 @@ end
 M.SIZE_BAND = { 0.7, 1.4 }
 M.SIZE_LIMITS = { 0.3, 3.0 }
 M.SIZE_MESH_MAX = 1.6
-function M.size_for(half_height, tall)
-    if type(half_height) ~= "number" or not (half_height > 0) then return 1 end
-    local r = half_height / M.REF_HALF_HEIGHT
-    if r >= M.SIZE_BAND[1] and r <= M.SIZE_BAND[2] then return 1 end
-    local his = 2 * half_height
+--- How tall he is in cm by that rule (a capsule within SIZE_BAND: the capsule's height), and whether it is a human's.
+function M.player_tall(half_height, tall)
+    if type(half_height) ~= "number" or not (half_height > 0) then return nil, true end
+    local r, his = half_height / M.REF_HALF_HEIGHT, 2 * half_height
+    if r >= M.SIZE_BAND[1] and r <= M.SIZE_BAND[2] then return his, true end
     if type(tall) == "number" and tall > his and tall <= his * M.SIZE_MESH_MAX then his = tall end
+    return his, false
+end
+function M.size_for(half_height, tall)
+    local his, human = M.player_tall(half_height, tall)
+    if human then return 1 end
     return math.max(M.SIZE_LIMITS[1], math.min(M.SIZE_LIMITS[2], his / (2 * M.REF_HALF_HEIGHT)))
+end
+
+--- His head, for her to look at and for her engine to know where he is (the add-on's astra_provider_look): EYES of his
+--- height over his feet, in her frame - or nil, the camera: no actor or no capsule to read it from, or the camera is
+--- his own eyes (first person: within EYES_NEAR of his head; once it counts as his eyes, until past EYES_FAR, so a camera
+--- resting at the edge does not flick her gaze). Without it her engine guesses his place along the camera's view at a
+--- distance learnt from the camera's turns, wrong whenever a third-person camera zooms (Astroneer: 20 m off, taken as 12).
+--- (cx, cy, cz): the camera in her frame; was: whether she looked at his head a frame ago.
+M.EYES = 0.93
+M.EYES_NEAR = 60 -- cm, times his height against a standard character's
+M.EYES_FAR = 90
+function M.head_of(p, cx, cy, cz, was)
+    if p.from_camera then return nil end
+    local his = M.player_tall(p.half_height, p.tall)
+    if his == nil then return nil end
+    local z = p.z + his * M.EYES
+    local dx, dy, dz = cx - p.x, cy - p.y, cz - z
+    local near = (was and M.EYES_NEAR or M.EYES_FAR) * his / (2 * M.REF_HALF_HEIGHT)
+    if dx * dx + dy * dy + dz * dz < near * near then return nil end
+    return p.x, p.y, z
+end
+
+--- Its line: G <head gl m>, or G alone (none).
+function M.look_line(x, y, z)
+    if x == nil then return "G\n" end
+    return string.format("G %.4f %.4f %.4f\n", M.to_gl(x, y, z))
 end
 
 --- His mesh's height in cm (unscaled; the caller multiplies by its component scale) and where it was read, else nil
@@ -1878,6 +1909,8 @@ local frame_count = 0 -- how many frames of her own she has had (her first one i
 -- M.reframe gave her a new frame: the next placement goes out after an F line (the add-on's astra_provider_rebase), so her
 -- engine moves her whole state along instead of reading a jump - her hair and particles left at the old numbers
 local rebase_pending = false
+local looks_at_him = false -- M.head_of's answer a frame ago: his head, not the camera
+local looks_said = {} -- each answer once in the log
 local rebase_from = nil -- the frame the engine last heard her in, while rebase_pending: its F line turns from there
 
 local function log(fmtstr, ...)
@@ -2473,9 +2506,18 @@ local function tick()
     if cues ~= "" then
         for token in cues:gmatch("T (teleport%S+)") do log("her teleport: %s at %.0f %.0f %.0f", token, her.x, her.y, her.z) end
     end
+    -- his head in the same frame as her placement (after the F line, which makes the add-on forget the old frame's)
+    local ex, ey, ez = M.to_local(M.frame, loc.X, loc.Y, loc.Z)
+    local hx, hy, hz = M.head_of(p, ex, ey, ez, looks_at_him)
+    looks_at_him = hx ~= nil
+    if not looks_said[looks_at_him] then
+        looks_said[looks_at_him] = true
+        log("%s", looks_at_him and string.format("she looks at his head, %.0f cm over his feet", hz - p.z) or "she looks into the camera")
+    end
     -- her placement first, then her cues (her puff in is thrown where this frame puts her), the camera last (the
     -- engine draws when the camera comes)
-    if send("V 1\n" .. sun_line(now, tracer_actor) .. (rebase_pending and M.rebase_line(rebase_from, M.frame) or "") .. M.avatar_line(her) .. cues ..
+    if send("V 1\n" .. sun_line(now, tracer_actor) .. (rebase_pending and M.rebase_line(rebase_from, M.frame) or "") .. M.look_line(hx, hy, hz) ..
+        M.avatar_line(her) .. cues ..
         M.camera_line(frame, loc, rot, send_fov, send_horizontal, cache.aspect, cache.near, M.frame)) then
         stats.sent = stats.sent + 1
         rebase_pending = false

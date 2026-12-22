@@ -150,6 +150,20 @@ namespace lines
 			sink.rebase(turn);
 			return true;
 		}
+		case 'G':
+		{
+			// G <x> <y> <z> | G: the player's head, where she looks (the camera is not his eyes); alone, none
+			if (f.n == 1)
+			{
+				sink.look(nullptr);
+				return true;
+			}
+			double v[3];
+			if (f.n != 4 || !nums(f, 1, 3, v))
+				return false;
+			sink.look(v);
+			return true;
+		}
 		case 'K':
 		{
 			// K <name> <value|null>

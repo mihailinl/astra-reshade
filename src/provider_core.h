@@ -42,6 +42,8 @@ namespace provider
 		int64_t at_ms = 0;
 		uint64_t frame_epoch = 0; // how many times the provider's coordinates changed before this placement (astra_provider_rebase)
 		float turn[4] = {0, 0, 0, 1}; // all those changes' turns in one (frame_turn): the link sends the one since its last
+		bool has_look = false;
+		double look[3] = {};     // the player's head (astra_provider_look), in this placement's own frame
 	};
 
 	struct Light
@@ -507,13 +509,15 @@ namespace provider
 			return m_present;
 		}
 
-		/// astra_provider_rebase: one more frame (turn nullptr: the same axes); its epoch and the frames' turn in one
+		/// astra_provider_rebase: one more frame (turn nullptr: the same axes); its epoch and the frames' turn in one. The
+		/// head given before is in the old frame: forgotten.
 		void rebase(const float *turn)
 		{
 			std::lock_guard<std::mutex> lock(m_lock);
 			if (turn != nullptr)
 				quat_mul(turn, m_turn, m_turn); // this frame's turn after all the ones before
 			++frame_epoch;
+			m_has_look = false;
 		}
 		/// The frame a placement is in: its epoch and the frames' turn, read together.
 		void frame_now(uint64_t &epoch, float turn[4])
@@ -522,6 +526,23 @@ namespace provider
 			epoch = frame_epoch.load();
 			for (int i = 0; i < 4; ++i)
 				turn[i] = m_turn[i];
+		}
+
+		/// astra_provider_look: the player's head for the placements from now on; nullptr: none.
+		void set_look(const double *pos)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			m_has_look = pos != nullptr;
+			for (int i = 0; pos != nullptr && i < 3; ++i)
+				m_look[i] = pos[i];
+		}
+		/// What a placement carries of it: false, none.
+		bool look_now(double out[3])
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			for (int i = 0; m_has_look && i < 3; ++i)
+				out[i] = m_look[i];
+			return m_has_look;
 		}
 
 	private:
@@ -534,6 +555,8 @@ namespace provider
 		float m_time = std::numeric_limits<float>::quiet_NaN();
 		PresentCallback m_present;
 		float m_turn[4] = {0, 0, 0, 1};
+		bool m_has_look = false;
+		double m_look[3] = {};
 	};
 
 	/// No NaN, no infinity (x - x is 0 only for a finite x).

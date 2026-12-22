@@ -180,6 +180,14 @@ astra_provider_head(head);             // her head (the bone `head`) as her pict
                                        // pets her is held. 1 = written, 0 = not known (no picture of her, a 2D character)
 ```
 
+Version 12 (11 is in `include/astra_provider.h`):
+
+```c
+astra_provider_look(head);             // the PLAYER's head, when the camera is not his eyes (third person): she looks at it,
+                                       // and her engine knows where he is. NULL: none, she looks into the camera. Kept until
+                                       // changed; astra_provider_rebase forgets it. On the pipe: G <x> <y> <z>, or G alone
+```
+
 A game whose integration needs more of the compositor (the game's UI laid back over her, another mod's world in front
 of her) ships its own `AstraGame.fxh` beside `AstraPassthrough.fx`, in place of the foundation's empty one: the hooks
 are listed at the top of the effect.

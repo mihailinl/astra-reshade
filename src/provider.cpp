@@ -110,6 +110,7 @@ extern "C" void astra_provider_avatar(const double pos[3], const float fwd[3], c
 	a.scale = scale > 0.0f ? scale : 1.0f;
 	a.at_ms = provider::now_ms();
 	s.frame_now(a.frame_epoch, a.turn);
+	a.has_look = s.look_now(a.look);
 	s.avatar.write(a);
 }
 
@@ -127,6 +128,18 @@ extern "C" void astra_provider_rebase(const float turn[4])
 		}
 	}
 	s.rebase(turn);
+}
+
+extern "C" void astra_provider_look(const double pos[3])
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	if (pos != nullptr && !provider::finite3(pos))
+	{
+		++s.refused;
+		return;
+	}
+	s.set_look(pos);
 }
 
 extern "C" void astra_provider_visible(int visible)

@@ -45,7 +45,7 @@ namespace enginelink
 		std::string g_token;
 		int g_generation = -1;
 		bool g_answered = false; // the engine's hello came for this connection
-		bool g_capsLight = false, g_capsCues = false, g_capsTime = false, g_capsGround = false, g_capsTouch = false, g_capsRebase = false;
+		bool g_capsLight = false, g_capsCues = false, g_capsTime = false, g_capsGround = false, g_capsTouch = false, g_capsRebase = false, g_capsStance = false;
 		// the revision of the bone list (her feet) the last hello reply streams: 0 - none, or no reply on this connection yet
 		std::atomic<int> g_bonesRev{0};
 		// the world's time scale this connection's engine was told (NaN: its own rate - what a new connection starts at)
@@ -210,6 +210,7 @@ namespace enginelink
 			g_capsGround = list.find("\"ground\"") != std::string::npos;
 			g_capsTouch = list.find("\"touch\"") != std::string::npos;
 			g_capsRebase = list.find("\"rebase\"") != std::string::npos;
+			g_capsStance = list.find("\"stance\"") != std::string::npos;
 			provider::state().touch_taken = g_capsTouch;
 			const hello_rules::Reply reply = hello_rules::read_reply(m);
 			g_bonesRev = reply.bones_rev;
@@ -395,7 +396,7 @@ namespace enginelink
 			// a new connection: say who we are and how large her picture is; her pose follows with the next frame
 			g_generation = g_ws.generation();
 			g_answered = false;
-			g_capsLight = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = g_capsRebase = false;
+			g_capsLight = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = g_capsRebase = g_capsStance = false;
 			g_epochKnown = false;
 			provider::state().touch_taken = false;
 			g_bonesRev = 0;
@@ -479,8 +480,12 @@ namespace enginelink
 			else
 				std::snprintf(rebased, sizeof(rebased), ",\"rebase\":true,\"turn\":[%.7f,%.7f,%.7f,%.7f]", turn[0], turn[1], turn[2], turn[3]);
 		}
-		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
-			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, carried, rebased, ground.c_str(), scale, av.speed,
+		// the player's head, to an engine that looks at it (its caps list `stance`), in the same origin as her feet
+		char look[112] = "";
+		if (av.has_look && g_capsStance)
+			std::snprintf(look, sizeof(look), ",\"look\":[%.4f,%.4f,%.4f]", av.look[0] - g_origin[0], av.look[1] - g_origin[1], av.look[2] - g_origin[2]);
+		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s%s%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
+			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, carried, look, rebased, ground.c_str(), scale, av.speed,
 			av.airborne ? "true" : "false", extra);
 
 

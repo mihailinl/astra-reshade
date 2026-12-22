@@ -2533,6 +2533,26 @@ do
     check(s.scale == 1, "... and a human one gives her own size back")
 end
 
+-------------------------------------------------------------------------------- his head: where she looks, where he is
+do
+    local ref = 2 * M.REF_HALF_HEIGHT
+    local him = { x = 100, y = 50, z = 10, half_height = M.REF_HALF_HEIGHT }
+    local x, y, z = M.head_of(him, -300, 50, 200, false)
+    check(x == 100 and y == 50 and near(z, 10 + ref * M.EYES), "third person: his head over his feet")
+    check(M.head_of(him, 100, 50, 10 + ref * M.EYES + 5, true) == nil, "first person: the camera is his eyes, no head is given")
+    local head = 10 + ref * M.EYES
+    check(M.head_of(him, 100 - 75, 50, head, true) ~= nil and M.head_of(him, 100 - 75, 50, head, false) == nil,
+        "a camera between EYES_NEAR and EYES_FAR keeps the answer it had")
+    check(M.head_of(him, 100 - 95, 50, head, false) ~= nil and M.head_of(him, 100 - 55, 50, head, true) == nil, "... past either it changes")
+    check(M.head_of({ x = 0, y = 0, z = 0, from_camera = true, half_height = 88 }, 500, 0, 0, false) == nil, "no actor: the camera")
+    check(M.head_of({ x = 0, y = 0, z = 0, half_height = 0 }, 500, 0, 0, false) == nil and M.head_of({ x = 0, y = 0, z = 0 }, 500, 0, 0, false) == nil,
+        "no capsule: the camera")
+    local _, _, tall = M.head_of({ x = 0, y = 0, z = 0, half_height = 150, tall = 397.5 }, -900, 0, 400, false)
+    check(near(tall, 397.5 * M.EYES), "Astroneer's astronaut: the head of his whole height, not of his capsule")
+    check(M.size_for(150, 397.5) == 397.5 / ref, "... the height her size is taken from")
+    check(M.look_line(100, 50, 175) == "G 1.0000 1.7500 0.5000\n" and M.look_line(nil) == "G\n", "its line, in glTF metres; none: G alone")
+end
+
 -------------------------------------------------------------------------------- her frame: his own up (a planet)
 do
     local function unit(x, y, z) local n = math.sqrt(x * x + y * y + z * z) return x / n, y / n, z / n end
@@ -2696,6 +2716,27 @@ do
     local cf = {}
     for v in c:gmatch("%S+") do cf[#cf + 1] = tonumber(v) or v end
     local cwx, cwy, cwz = Mw.to_world(Mw.frame, cf[3] * 100, cf[5] * 100, cf[4] * 100)
+    -- his head goes out in the same frame, after a frame's F line and before her placement, in every write
+    local function heads()
+        local worst, order, count = 0, true, 0
+        for _, w in ipairs(written) do
+            local g, a = w:find("\nG [^\n]+\n"), w:find("\nA ")
+            if a then
+                count = count + 1
+                if not g or g > a or (w:find("\nF") and w:find("\nF") > g) then order = false end
+            end
+        end
+        local g = {}
+        for v in (written[#written]:match("\nG ([^\n]+)") or ""):gmatch("%S+") do g[#g + 1] = tonumber(v) end
+        if #g ~= 3 then return false, order, count end
+        local gx, gy, gz = Mw.to_world(Mw.frame, g[1] * 100, g[3] * 100, g[2] * 100)
+        local up, over = world.pawn_up, 176 * Mw.EYES - 88
+        worst = math.max(math.abs(gx - world.pawn_loc.X - up.X * over), math.abs(gy - world.pawn_loc.Y), math.abs(gz - world.pawn_loc.Z - up.Z * over))
+        -- (her frame may lag his up by UP_REANCHOR: his head by as much round his middle, never a frame's step)
+        return worst < 1 + over * math.sin(math.rad(Mw.UP_REANCHOR)), order, count
+    end
+    local right, order, count = heads()
+    check(right and order and count > 100, "his head: over his feet along his own up, given with every placement")
     check(near(cwx, world.cam_loc.X, 0.5) and near(cwy, world.cam_loc.Y, 0.5) and near(cwz, world.cam_loc.Z, 0.5),
         "the camera line is the camera, in her frame")
 
@@ -2713,6 +2754,8 @@ do
     r = math.sqrt((hx - C[1]) ^ 2 + (hy - C[2]) ^ 2 + (hz - C[3]) ^ 2)
     feet = { world.pawn_loc.X - u.X * 88, world.pawn_loc.Y, world.pawn_loc.Z - u.Z * 88 }
     apart = math.sqrt((hx - feet[1]) ^ 2 + (hy - feet[2]) ^ 2 + (hz - feet[3]) ^ 2)
+    right, order = heads()
+    check(right and order, "after new frames his head is in the frame of the placement it goes with")
     check(math.abs(r - R) < 5, string.format("after his walk she is still on the surface (%.1f cm off)", r - R))
     check(apart < 600, string.format("after his walk she is still beside him (%.0f cm)", apart))
     io.open, os.clock, print = real_open, real_clock, real_print

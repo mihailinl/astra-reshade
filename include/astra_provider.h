@@ -27,6 +27,7 @@
  *   N <point>                                                                             astra_provider_anchor
  *   B <0|1>                                                                               astra_provider_carried
  *   F [<qx> <qy> <qz> <qw>]                                                              astra_provider_rebase
+ *   G <x> <y> <z> | G                                                                     astra_provider_look
  *   K <name> <value|null>                                                                 astra_provider_param
  *   W <scale|null>                                                                        astra_provider_time
  *   H <px> <py> <pz> <r> | H                                                              astra_provider_touch
@@ -56,8 +57,10 @@ extern "C" {
  * 7: + link_context, link_event, link_quiet, link_state.
  * 8: + link_tools, link_take_call, link_result, link_world.
  * 9: + touch.
- * 10: + head. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
-#define ASTRA_PROVIDER_VERSION 11
+ * 10: + head.
+ * 11: + rebase.
+ * 12: + look. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
+#define ASTRA_PROVIDER_VERSION 12
 
 #ifdef ASTRA_PROVIDER_EXPORTS
 #define ASTRA_PROVIDER_API __declspec(dllexport)
@@ -107,6 +110,13 @@ ASTRA_PROVIDER_API void astra_provider_carried(int carried);
  * same direction given in the new one - her engine turns what it keeps about her by it (a streak of her light far from
  * her body moved by the turn's lever at every new frame, Astroneer). Version 11. */
 ASTRA_PROVIDER_API void astra_provider_rebase(const float turn[4]);
+
+/* The player's head (absolute world, glTF metres), for a game whose camera is not the player's own eyes: she looks at it, and
+ * her engine takes the player's place, pace and distance from it. Without it both come from the camera - right in first
+ * person, and in third person only a guess. pos NULL: none (she looks into the camera again). Goes with each
+ * astra_provider_avatar from the next one on, until changed; astra_provider_rebase forgets it (it is in the old frame), so
+ * after a rebase give it again before the placement. Refused: not finite. Version 12. */
+ASTRA_PROVIDER_API void astra_provider_look(const double pos[3]);
 
 /* One more animator parameter for her animation set, beside speed and airborne: a RAW fact (a number; a bool
  * as 1/0), never a decision - what it means is her set's call. name: [A-Za-z_][A-Za-z0-9_]*, <= 32 characters.
