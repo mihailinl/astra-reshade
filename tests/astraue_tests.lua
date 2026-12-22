@@ -2750,6 +2750,14 @@ do
     check(s2.x == 10 and s2.y == 20 and s2.z == 30 and near(s2.yaw, 45), "the world's axes to the world's: nothing changes")
 end
 
+-------------------------------------------------------------------------------- his head along his own up
+do
+    local up = { math.sin(math.rad(3)), 0, math.cos(math.rad(3)) }
+    local x, y, z = M.head_of({ x = 0, y = 0, z = 0, up = up, half_height = 150, tall = 397.5 }, -900, 0, 400, false)
+    local over = 397.5 * M.EYES
+    check(near(x, up[1] * over) and y == 0 and near(z, up[3] * over), "his up leans in her frame: his head leans with it")
+end
+
 -------------------------------------------------------------------------------- a planet, a whole run through UE4SS's stub
 do
     local written = {}
@@ -2831,8 +2839,8 @@ do
         local gx, gy, gz = Mw.to_world(Mw.frame, g[1] * 100, g[3] * 100, g[2] * 100)
         local up, over = world.pawn_up, 176 * Mw.EYES - 88
         worst = math.max(math.abs(gx - world.pawn_loc.X - up.X * over), math.abs(gy - world.pawn_loc.Y), math.abs(gz - world.pawn_loc.Z - up.Z * over))
-        -- (her frame may lag his up by UP_REANCHOR: his head by as much round his middle, never a frame's step)
-        return worst < 1 + over * math.sin(math.rad(Mw.UP_REANCHOR)), order, count
+        -- (her frame may lag his up by UP_REANCHOR; his head never does, or it would step sideways at every new frame)
+        return worst < 0.1, order, count
     end
     local right, order, count = heads()
     check(right and order and count > 100, "his head: over his feet along his own up, given with every placement")
@@ -2841,10 +2849,13 @@ do
 
     -- he walks round the planet 8 degrees (about 7 m): her frame is set again at his feet, she keeps to the surface
     local F0 = Mw.frame
+    local steady = true
     for i = 1, 80 do
         stand(100 + i * 0.1)
         run(3)
+        steady = steady and heads()
     end
+    check(steady, "his head is over his feet along his own up at every step of it, between new frames too")
     run(240)
     local u = world.pawn_up
     check(Mw.frame ~= F0 and Mw.angle_deg(Mw.frame.ez[1], Mw.frame.ez[2], Mw.frame.ez[3], u.X, u.Y, u.Z) <= Mw.UP_REANCHOR,
