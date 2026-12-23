@@ -3046,6 +3046,44 @@ do
     io.open = real_open
     check(#none == 0, "away: an engine that takes no rests is asked for none")
     M.engine_rests = function() return true end
+    -- in a cramped place, knee-high things all round, a search takes hundreds of traces: a few a frame, and it ends
+    do
+        local n, most, total, long, stands = 0, 0, 0, 0, true
+        local function low(x1, y1, x2, y2, _, h)
+            n = n + 1
+            return h ~= nil and h <= 45 and math.abs(x2 - x1) + math.abs(y2 - y1) < 90, 0.3
+        end
+        local her, p, now = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0
+        her.rng = 7919
+        local run, strolls = 0, 0
+        for _ = 1, 900 * 60 do
+            now, n = now + 1 / 60, 0
+            local mode, looking = her.mode, her.search ~= nil
+            M.follow(her, p, 1 / 60, now, function() n = n + 1 return 0 end, low)
+            stands = stands and (her.search == nil or her.speed == 0)
+            if looking then
+                run = run + n
+                if her.search == nil then total, long, run = total + 1, math.max(long, run), 0 end
+            end
+            if mode ~= "roam" and her.mode == "roam" then strolls = strolls + 1 end
+            most = math.max(most, n)
+        end
+        check(total >= 3 and long > 200 and most <= M.SEARCH_TRACES + 6 and strolls >= 20 and stands,
+            string.format("away: a cramped place is searched a few traces a frame, she standing (%d searches, the longest %d traces, at most %d a frame, %d strolls)", total, long, most, strolls))
+    end
+    -- he is back in the middle of it: she stops looking, and strolls
+    do
+        local her, p, now, stopped = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0, false
+        her.rng = 7919
+        for _ = 1, 900 * 60 do
+            now = now + 1 / 60
+            local looking = her.search ~= nil
+            if looking then p.yaw = p.yaw + 30 end
+            M.follow(her, p, 1 / 60, now, function() return 0 end, function(_, _, _, _, _, h) return h ~= nil, 0.3 end)
+            if looking then stopped = her.search == nil and her.mode ~= "rest" and her.rest_to == nil break end
+        end
+        check(stopped, "away: he looks about while she looks for a place - she leaves it")
+    end
     local function at_wall(d) return d.token == "rest_wall" or d.token == "rest_lean" end
     local _, _, said = away(nil, M.AFK_AFTER - 1, 7)
     check(#said == 0, "away: nothing before he has been away a while")

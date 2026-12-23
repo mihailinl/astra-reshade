@@ -277,6 +277,7 @@ M.REST_UP_FROM = { rest_lie = 3.7, rest_camera = 0.6 } -- ...from these in anoth
 M.WALL_LOOK = 900.0             -- a wall this near her is one to rest at
 M.WALL_CHANCE = 0.65            -- by a wall rather than out on the floor, this often, when there is room for both
 M.REST_FAR = 1000.0             -- the farthest from him she sits down
+M.SEARCH_TRACES = 16            -- a place for it is looked for with so many traces a frame: in a cramped spot it takes hundreds
 M.FLOOR_LOOKS = 16              -- so many spots near him are looked at for one with room to sit
 M.WALL_BACK = 36.0              -- where she stands from it: her set's wall poses have her back this far behind her feet
 M.SIT_FLOOR = { { 0, -30 }, { 0, 30 }, { 40, -30 }, { 40, 0 }, { 40, 30 }, { 75, 0 } } -- the floor under a seated body
@@ -745,7 +746,7 @@ local REFRAME_DIRS = { { "vx", "vy" }, { "pvx", "pvy" }, { "rvx", "rvy" }, { "sl
 --- keeps an x and y of is taken at her height. The ground trace's memory is re-expressed too (its last hit is still
 --- good for GROUND_KEEP).
 function M.reframe(s, A, B)
-    s.trail, s.trail_to, s.rest_to = nil, nil, nil -- places of the old frame
+    s.trail, s.trail_to, s.rest_to, s.search = nil, nil, nil, nil -- places of the old frame
     local hz = s.z or 0
     local function point(x, y, z)
         return M.to_local(B, M.to_world(A, x, y, z))
@@ -1624,27 +1625,61 @@ function M.engine_rests()
     return f ~= nil or (why ~= nil and why ~= 2)
 end
 
---- A stroll is due and he is away: now and then something else. True when she took it up (her mode is set).
+--- `find(sweep, ground)`, a search that traces the level, SEARCH_TRACES of them a frame: start it (a coroutine that hands
+--- each trace out, so that the game is called from here and never from inside it)...
+local function search_start(s, sweep, ground, find)
+    local function ask(which) return function(...) return coroutine.yield(which, ...) end end
+    s.search = { x = s.x, y = s.y, co = coroutine.create(find), args = { sweep and ask("sweep"), ground and ask("ground"), n = 2 } }
+end
+
+--- ...and one frame of it: is it done, and what it found. Nothing once she is not where it began, or the level can no
+--- longer be traced.
+local function search_step(s, sweep, ground)
+    local q, traces = s.search, { sweep = sweep, ground = ground }
+    s.search = nil
+    if hypot(s.x - q.x, s.y - q.y) >= 1 then return true end
+    for _ = 1, M.SEARCH_TRACES do
+        local r = table.pack(coroutine.resume(q.co, table.unpack(q.args, 1, q.args.n)))
+        if not r[1] then error(r[2], 0) end
+        if coroutine.status(q.co) == "dead" then return true, r[2] end
+        local trace = traces[r[2]]
+        if trace == nil then return true end
+        q.args = table.pack(trace(table.unpack(r, 3, r.n)))
+    end
+    s.search = q
+    return false
+end
+
+--- A stroll is due and he is away: now and then something else. True when she took it up (her mode is set), nil while
+--- she looks for a place for it (she stands on: ask again the next frame).
 local function pick_rest(s, p, sweep, ground, keep, roam_radius, ds)
+    if (s.away_for or 0) < M.AFK_AFTER then s.search = nil end
+    if s.search ~= nil then
+        local done, to = search_step(s, sweep, ground)
+        if not done then return nil end
+        if to == nil then return false end
+        go_rest(s, to)
+        return true
+    end
     if not M.REST or (s.away_for or 0) < M.AFK_AFTER or not M.engine_rests() then return false end
     local r = rand01(s)
     if r < M.REST_CHANCE then
         if (s.rest_again or 0) > 0 then return false end
-        local function wall()
-            local to = M.find_wall(s, p, sweep, ground, keep, M.REST_FAR * ds)
-            if to ~= nil then to.token = (to.tall and rand01(s) < 0.4) and "rest_lean" or "rest_wall" end
-            return to
-        end
-        local lies = rand01(s) < M.LIE_CHANCE
-        local function floor()
-            return lies and M.find_floor(s, p, sweep, ground, keep, roam_radius, true)
-                or M.find_floor(s, p, sweep, ground, keep, roam_radius)
-        end
-        local to
-        if rand01(s) < M.WALL_CHANCE then to = wall() or floor() else to = floor() or wall() end
-        if to == nil then return false end
-        go_rest(s, to)
-        return true
+        search_start(s, sweep, ground, function(sweep, ground)
+            local function wall()
+                local to = M.find_wall(s, p, sweep, ground, keep, M.REST_FAR * ds)
+                if to ~= nil then to.token = (to.tall and rand01(s) < 0.4) and "rest_lean" or "rest_wall" end
+                return to
+            end
+            local lies = rand01(s) < M.LIE_CHANCE
+            local function floor()
+                return lies and M.find_floor(s, p, sweep, ground, keep, roam_radius, true)
+                    or M.find_floor(s, p, sweep, ground, keep, roam_radius)
+            end
+            if rand01(s) < M.WALL_CHANCE then return wall() or floor() end
+            return floor() or wall()
+        end)
+        return nil
     elseif r < M.REST_CHANCE + M.OWN_CHANCE and s.away_for >= M.OWN_AFTER and (s.own_again or 0) <= 0 then
         if rand01(s) < M.CAMERA_CHANCE and s.visit_since == nil then s.visit_since = s.away_for end
         if s.visit_since ~= nil and s.away_for - s.visit_since <= M.VISIT_WAITS then
@@ -2043,8 +2078,8 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             if v > walking then s.idle_left = math.max(s.idle_left, 1.5) end
             s.idle_left = s.idle_left - dt
             if s.idle_left <= 0 then
-                if pick_rest(s, p, sweep, z_of, keep, roam_radius, ds) then
-                    gx, gy = s.x, s.y -- (a wall to walk to: from the next frame)
+                if pick_rest(s, p, sweep, z_of, keep, roam_radius, ds) ~= false then
+                    gx, gy = s.x, s.y -- (a wall to walk to: from the next frame; or she is still looking for one)
                 elseif pick_roam(s, p, keep, roam_radius, ds) then s.mode = "roam" else s.idle_left = range(s, 1, 2.5) end
             end
         end
