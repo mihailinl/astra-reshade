@@ -103,7 +103,7 @@ extern "C" void astra_provider_avatar(const double pos[3], const float fwd[3], c
 		if (vel != nullptr)
 			a.vel[i] = vel[i];
 	}
-	a.has_up = up != nullptr;
+	a.has_up = provider::tilted(up); // an upright up is no up (provider::tilted: sent, it turns off her stepped turns)
 	a.has_vel = vel != nullptr;
 	a.speed = speed < 0.0f ? 0.0f : speed;
 	a.airborne = airborne != 0;
