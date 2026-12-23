@@ -83,6 +83,7 @@ struct Player
 	double back = -2.90, side = 1.64; // in a first-person view
 	// the brain's numbers (an ini may change them)
 	double keep = KEEP, follow_start = FOLLOW_START, roam_radius = ROAM_RADIUS, max_speed = MAX_SPEED;
+	double over = 1.25; // he outruns her top speed: she may go this much past it, to stay with him (1: never past it)
 	// the game's word that her goal (nominal_spot) is blocked - a fence, a wall, a parked car - and where the nearest
 	// free one is: she heads there instead
 	bool has_free_spot = false;
@@ -718,7 +719,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			wx = dx * fwd + rx * sideways, wy = dy * fwd + ry * sideways;
 			// never faster than her top speed - unless he is: then a little faster than him, so he does not leave her
 			// behind for good (a horse, a car: she is put beside him in her puff once he is TELEPORT away)
-			const double top = std::max(p.max_speed, std::min(rv + 1.0, p.max_speed * 1.25)), w = std::hypot(wx, wy);
+			const double top = std::max(p.max_speed, std::min(rv + 1.0, p.max_speed * p.over)), w = std::hypot(wx, wy);
 			if (w > top)
 				wx *= top / w, wy *= top / w;
 		}

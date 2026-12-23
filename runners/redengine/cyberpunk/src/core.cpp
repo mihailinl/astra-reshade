@@ -125,7 +125,8 @@ struct Settings
 	// the follow brain's numbers (common/follow.hpp: the Unity foundation's [Follow]): her personal space, how far V
 	// may walk off before she comes along, how far she strolls while he stands (Night City's streets: 4, not 5), her
 	// top speed
-	float keep = 1.6f, follow_start = 3.5f, roam_radius = 4.0f, max_speed = 7.0f;
+	float keep = 1.6f, follow_start = 3.5f, roam_radius = 4.0f;
+	float max_speed = 5.2f; // the pace her fast run is made for: past it her legs only spin faster, so she falls behind a sprinting V
 	// the camera handed over at the game's Present instead of at the tick: the camera of the tick this many ticks before
 	// the newest (-1: off, the tick hands it over and the add-on picks one by its age). 0, measured 2026-12-06: ticks and
 	// Presents alternate 1:1 and the Present comes 1-12 ms after its tick, whose camera IS the presented frame's - with it
@@ -188,7 +189,7 @@ void read_settings()
 	g_set.keep = ini_float(L"her", L"KeepDistance", 1.6f, p);
 	g_set.follow_start = ini_float(L"her", L"FollowStart", 3.5f, p);
 	g_set.roam_radius = ini_float(L"her", L"RoamRadius", 4.0f, p);
-	g_set.max_speed = ini_float(L"her", L"MaxSpeed", 7.0f, p);
+	g_set.max_speed = ini_float(L"her", L"MaxSpeed", 5.2f, p);
 	g_set.present = static_cast<int>(ini_float(L"camera", L"Present", 0, p));
 	g_set.present_timing = static_cast<int>(ini_float(L"debug", L"PresentTiming", 0, p));
 	g_set.sun = static_cast<int>(ini_float(L"sun", L"Sun", 1, p));
@@ -3839,7 +3840,7 @@ void tick()
 	p.x = ppos.X, p.y = ppos.Y, p.z = ppos.Z;
 	p.yaw = std::atan2(pfwd.y, pfwd.x) * 180.0 / astra::follow::PI;
 	p.camera_dist = std::hypot(cam.position.X - ppos.X, cam.position.Y - ppos.Y);
-	p.keep = g_set.keep, p.follow_start = g_set.follow_start, p.roam_radius = g_set.roam_radius, p.max_speed = g_set.max_speed;
+	p.keep = g_set.keep, p.follow_start = g_set.follow_start, p.roam_radius = g_set.roam_radius, p.max_speed = g_set.max_speed, p.over = 1.0;
 	g_motion.sample(p.x, p.y, clock);
 	if (g_set.block_probe && g_her.placed)
 	{

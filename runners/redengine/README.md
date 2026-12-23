@@ -41,7 +41,7 @@ Both read their ini every 2 s, so the knobs below can be tried in a running game
 - `[camera] Near`, `Far` (0: infinite), `FovScale`; W3 also `FovMode` (0: the probe, 1: `GetFov` as horizontal,
   2: `GetFov` as vertical)
 - `[her] Follow` (0: she stays where she is), `Scale`, `Ground`, `FreeSpot`, the follow brain's `KeepDistance` (1.6),
-  `FollowStart` (3.5), `RoamRadius` (Cyberpunk 4, W3 5; 0: no strolls), `MaxSpeed` (7), `FootGround` (0: no rays under her feet); Cyberpunk also `Ride`, `WorldTime` (0: her body never slows
+  `FollowStart` (3.5), `RoamRadius` (Cyberpunk 4, W3 5; 0: no strolls), `MaxSpeed` (Cyberpunk 5.2, W3 7), `FootGround` (0: no rays under her feet); Cyberpunk also `Ride`, `WorldTime` (0: her body never slows
   with the world), `PhotoMode`; W3 also `Back`, `Side` (where she appears), `HideOnHorse`
 - Cyberpunk `[camera] Present` (0, the default): the camera is handed over at the add-on's Present, from the newest game
   tick (-1: at the tick, the add-on picks by age). Ticks and presents run 1:1 here; picked by age the camera flipped
