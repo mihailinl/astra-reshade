@@ -33,7 +33,7 @@ ReShade (the add-on build) and `astra.addon64` are installed as for any game (th
 | her ground | a raycast under her - and one under each of her feet (`trace_foot`: her feet as her picture last showed them, `astra_provider_feet`, from half a metre above each, ~30 times a second while she stands), sent back as `astra_provider_ground` (provider API 6): her legs put her feet on stairs, a kerb, a slope (`[her] FootGround=0`: she stands on one floor) | a ray down through the `Terrain` and `Static` groups (`StaticTrace`); the navmesh (`NavigationComputeZ`) only where the ray finds nothing: it floats 0.07-0.5 m over the drawn ground, and her shadow came off her feet. Under her feet the same ray, cast by the script every 3rd tick under the feet the provider wrote (`[64..85]`, a tick or a few late: an answer is taken for a foot still within 0.25 m of the point asked about) and handed on the same way (`[her] FootGround=0`: one floor). What both games share - which foot gets a ray, ground that cannot be under her foot, the pace, the debug step - is `common/feet_ground.hpp` |
 | her spot | beside V (the follow brain above; she appears in front of him at a side, 30° off his look at 3.3 m); moved off parked cars (rays down through the `Vehicle` collision group) and walls (the human navmesh, `FindPointInSphereOnlyHumanNavmesh` - only where V himself stands on it) to the nearest free spot around him (the follow brain's `free_spot_around`); put inside a car, she steps out, or is put at her spot when the way out crosses another car or a wall | beside Geralt; she appears beside him (`[her] Back=0.2`, `Side=1.1`: the camera hangs ~2.5 m behind him); moved off fences and walls by `NavigationCircleTest` / `NavigationFindSafeSpot` |
 | her way | the follow brain's `find_way`: straight if clear, else via a point of V's trail or a corner; none for 2 s: she is put at her spot. Clear = rays at her knees and chest through `Static` and `Vehicle` | the same, clear = `NavigationLineTest` |
-| the sun | `common/sun.hpp`: an arc from the game's clock (`[sun]` Latitude, Declination, Yaw, Noon; `Hour` pins the hour), a ray from her chest toward it (`Static` + `Terrain`) for her shade, the sky's clearness for the strength. Clearness: only the rain (`GetRainIntensity`): 2.5's `worldWeatherScriptInterface` has no weather state | the same; clearness from the weather's name (the HUD's "Clear" is `WT_Mid_Clouds`, 0.9: the game's own shadows are sharp in it); the ray is `StaticTrace` |
+| the sun | `common/sun.hpp`: an arc from the game's clock (`[sun]` Latitude, Declination, Yaw, Noon, Cyberpunk's Tilt; `Hour` pins the hour), a ray from her chest toward it (`Static` + `Terrain`) for her shade, the sky's clearness for the strength. Clearness: only the rain (`GetRainIntensity`): 2.5's `worldWeatherScriptInterface` has no weather state | the same; clearness from the weather's name (the HUD's "Clear" is `WT_Mid_Clouds`, 0.9: the game's own shadows are sharp in it); the ray is `StaticTrace` |
 | settings | `red4ext\plugins\AstraRED4\AstraRED4.ini` | `AstraW3.ini` beside `AstraW3.addon64`: `bin\x64_dx12\` by hand, `<profile>\reshade\` through Astra's launcher |
 
 Both read their ini every 2 s, so the knobs below can be tried in a running game:
@@ -159,11 +159,10 @@ stack and buffer.
 - The Witcher 3, Astra Link: `goal_reached` is checked by its tests only (`AstraGoalWatch` in the script: an objective
   of the quest he tracks gone from active to done; the one tracked before is watched 300 ticks longer, as the game may
   highlight the next one first).
-- Cyberpunk 2077: the sun's arc is `Latitude 42`, `Declination 24`, fitted to the game's own sun disc seen live
-  2026-12-06 (azimuth / elevation): 8:32 at 92.5° / 43.9°, 12:25 at -164.2° / 68.4°, 17:02 at -77.7° / 24.7°. It misses
-  each by under 3° (the old 34/15 missed 17:02 by 8°). No astronomical path fits all three exactly, whatever its yaw and
-  noon: the game's morning and evening sun stand further north than its noon allows, so ~3° is the floor of this
-  model. Clouds and fog are unseen
+- Cyberpunk 2077: the sun's arc is the game's own (its environment says latitude 35, summer, no turn: declination
+  23.44), and the higher the sun, the further the game turns it to the south about the east-west axis: `Tilt` 10.4
+  degrees times (the sine of its height) to the power 3.7, 9.7 degrees at noon. Against the disc itself, 20 sightings
+  from 8:32 to 17:02 (2026-12-06 and 2026-12-24): 0.31 degrees at worst. Clouds and fog are unseen
   (only the rain); a car broadside between them often has no way around from the corners: she waits 2 s and is put
   at her spot; the road is navmesh like the pavement, so she may stand in traffic; she draws over the photo mode's
   panel (the add-on draws at Present, after the game's UI).

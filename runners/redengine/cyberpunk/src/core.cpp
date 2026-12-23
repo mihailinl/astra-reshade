@@ -136,10 +136,10 @@ struct Settings
 	int present_timing = 0; // debug: log how ticks and Presents interleave (every 10 s)
 	// the sun from the game's clock (common/sun.hpp), on the game's own path: Night City's environment
 	// (cp2077_master_env_ep1_v006.env, GlobalLightingTrajectoryOverride) says latitude 35, summer, no turn, and a summer's
-	// declination is 23.44. 42/24, fitted to the disc before, was 3 degrees off in the morning: with the sun 18 degrees up the
-	// edge of a 15 m high bridge's shade was 6 m from where the game drew it
+	// declination is 23.44. The low sun is there to 0.1 degrees; a high one the game turns to the south, 9.7 degrees at noon
+	// (68.75 up, not 78.4). Tilt 10.4 meets the disc in 20 sightings from 8:30 to 17:00 (2.51, 2026-12-24) within 0.31
 	int sun = 1;            // 0: no sun is sent (her light from the picture, no shadow)
-	astra::sun::Path sun_path{ 35, 23.44, 0, 12 };
+	astra::sun::Path sun_path{ 35, 23.44, 0, 12, 10.4 };
 	int moon_shadow = 0;    // Night City's nights are lit by the city, not the moon: no moon shadow
 	float sun_hour = -1;    // debug: >= 0 is the clock the sun is computed for, whatever the game's says
 	int sun_lit = 0;        // debug: 1 counts her in the sun's light wherever she stands (the sun view is sent: its
@@ -197,6 +197,7 @@ void read_settings()
 	g_set.sun_path.decl = ini_float(L"sun", L"Declination", 23.44f, p);
 	g_set.sun_path.yaw = ini_float(L"sun", L"Yaw", 0, p);
 	g_set.sun_path.noon = ini_float(L"sun", L"Noon", 12, p);
+	g_set.sun_path.tilt = ini_float(L"sun", L"Tilt", 10.4f, p);
 	g_set.moon_shadow = static_cast<int>(ini_float(L"sun", L"MoonShadow", 0, p));
 	g_set.sun_hour = ini_float(L"sun", L"Hour", -1, p);
 	g_set.sun_lit = static_cast<int>(ini_float(L"sun", L"Lit", 0, p));

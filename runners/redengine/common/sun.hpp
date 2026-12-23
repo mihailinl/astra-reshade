@@ -20,6 +20,10 @@ constexpr double PI = 3.14159265358979323846;
 struct Path
 {
 	double lat = 45, decl = 15, yaw = 0, noon = 12;
+	/// Cyberpunk keeps its high sun off the zenith: the higher the astronomical sun, the further it is turned to the
+	/// south about the east-west axis - by `tilt` degrees times (the sine of its height) to the power `tilt_pow`.
+	/// 0: a plain astronomical path.
+	double tilt = 0, tilt_pow = 3.7;
 };
 
 /// Toward the sun at `hour` (0..24, the game's clock), unit, Z up.
@@ -29,8 +33,10 @@ inline void toward(const Path &p, double hour, double out[3])
 	const double h = (hour - p.noon) * 15.0 * r;
 	const double cl = std::cos(p.lat * r), sl = std::sin(p.lat * r), cd = std::cos(p.decl * r), sd = std::sin(p.decl * r);
 	const double e = -cd * std::sin(h);                    // east: before noon the sun is in the east
-	const double n = sd * cl - cd * std::cos(h) * sl;      // north: at noon it is south of a northern latitude
-	const double u = sd * sl + cd * std::cos(h) * cl;      // up
+	const double n0 = sd * cl - cd * std::cos(h) * sl;     // north: at noon it is south of a northern latitude
+	const double u0 = sd * sl + cd * std::cos(h) * cl;     // up
+	const double t = p.tilt != 0 && u0 > 0 ? p.tilt * r * std::pow(u0, p.tilt_pow) : 0.0;
+	const double n = n0 * std::cos(t) - u0 * std::sin(t), u = n0 * std::sin(t) + u0 * std::cos(t);
 	const double cy = std::cos(p.yaw * r), sy = std::sin(p.yaw * r);
 	out[0] = e * cy - n * sy, out[1] = e * sy + n * cy, out[2] = u;
 }
