@@ -29,6 +29,15 @@ and walking is fine, promote `v0.2.10` instead.
 
 ## Known open
 
+- `layer.cpp`, `bloom_in`: every change of the bloom's divisor or format compiles her effect once more, with no limit. In a
+  game that alternates two kinds she would vanish again and again. It needs a hold, or a permutation per pair.
+- `layer.cpp`, the bloom's preset values: a new effect runtime keeps the old ones when its preset has none.
+- `AstraPassthrough.fx`, her fog (the clearest quarter of the blocks) applies in every game. In a dark scene she may lose
+  fog that is really there. It needs a look in The Witcher 3 and Cyberpunk 2077.
+- `pretone.cpp`, the D3D11 state kept around her pass: `GetConstantBuffers` loses the offsets of D3D11.1
+  (`*SetConstantBuffers1`), so a game that binds parts of one buffer gets its whole buffer back.
+- `AstraUE`: her first speed after she appears can be beyond 10000 m/s. Her engine refuses it and logs `"vel" is beyond`;
+  the first one should not be sent.
 - D3D11 deferred contexts are not drawn into: she stays at Present for those frames, which means over the UI.
 - A menu with no 3D scene (Poppy's main menu) binds no depth, so she stays at Present there. Nothing of her shows.
 - Her picture is sampled down without filtering when the game renders far below the screen. Possible shimmer.

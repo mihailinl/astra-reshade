@@ -2469,8 +2469,7 @@ static void test_upscaler_motion()
 }
 
 /// layer.cpp commits the frame's values with every run (removing the commit drew her with stale values and stayed
-/// green): on_begin_effects packs and commits them; commit uploads the values only when they draw differently, and at
-/// Present on D3D12 from the staging ring - never through ReShade's update_texture_region, which waits for the GPU.
+/// green): on_begin_effects packs and commits them; commit uploads the values only when they draw differently.
 static void test_layer_commits_values()
 {
 	std::ifstream f(std::string(ASTRA_SRC) + "/layer.cpp");
@@ -2487,12 +2486,39 @@ static void test_layer_commits_values()
 	CHECK(pack != std::string::npos && commit != std::string::npos && pack < commit);
 	const std::string c = body("bool commit(effect_runtime *runtime, command_list *cmd, const Fetched &next, const float *values)");
 	const size_t changed = c.find("const bool values_changed = !g_metaKnown || !frame_meta::same_drawing(values, g_metaHeld);");
-	const size_t meta = c.find("planes[n++] = {&g_frameMeta"), staged = c.find("const bool staged = g_hdrPass || dev->get_api() == device_api::d3d12;");
+	const size_t meta = c.find("planes[n++] = {&g_frameMeta");
 	const size_t through = c.find("upload_through(dev, cmd, planes, n)"), held = c.find("std::memcpy(g_metaHeld, values, sizeof(g_metaHeld));");
 	CHECK(changed != std::string::npos && meta != std::string::npos && changed < meta);
-	CHECK(staged != std::string::npos && through != std::string::npos && meta < through && through < held);
+	CHECK(through != std::string::npos && meta < through && through < held);
 	CHECK(body("bool make_frame_meta(").find("g_metaKnown = false;") != std::string::npos);
 	CHECK(body("void destroy_layers(").find("g_metaKnown = false;") != std::string::npos);
+}
+
+/// Where her planes go: never through the staging ring on D3D10/D3D11, where a buffer copy reaches no texture (she was
+/// drawn there from empty textures), and always through it on D3D12, where ReShade's own upload waits for the GPU.
+static void test_upload_path()
+{
+	using pretone_rules::Api;
+	using pretone_rules::Upload;
+	const struct { Api api; Upload before, present; } table[] = {
+		{Api::d3d10, Upload::drawing_list, Upload::immediate},
+		{Api::d3d11, Upload::drawing_list, Upload::immediate},
+		{Api::d3d12, Upload::staging, Upload::staging},
+		{Api::other, Upload::staging, Upload::immediate},
+	};
+	for (const auto &t : table)
+	{
+		CHECK(pretone_rules::upload_path(t.api, true) == t.before);
+		CHECK(pretone_rules::upload_path(t.api, false) == t.present);
+	}
+}
+
+/// D3D12: a texture last seen in a compute shader's read state (0x40) is not in the state this pixel draw reads it in.
+static void test_pixel_read()
+{
+	using pretone_rules::pixel_read;
+	CHECK(pixel_read(0x80) && pixel_read(0xc0) && pixel_read(0xac3));
+	CHECK(!pixel_read(0) && !pixel_read(0x40) && !pixel_read(0x40 | 0x800));
 }
 
 /// Two full-screen draws read the scene colour, the later one with a bloom: the first is taken until that is seen, then
@@ -3115,6 +3141,8 @@ int main(int argc, char **argv)
 	test_link_waits_for_a_provider_camera_before_opening_the_socket();
 	test_link_backs_off();
 	test_layer_commits_values();
+	test_upload_path();
+	test_pixel_read();
 	test_bloom_pick();
 	test_one_version();
 	test_tone();

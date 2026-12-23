@@ -8,6 +8,8 @@
 //              frames running; after 3 changes in a session, dynamic resolution gives up and stays at Present
 //   Retired    a copy of the scene colour no longer used is destroyed frames later, never while the GPU may read it
 //   Staging    the upload buffers her picture goes through on a recording thread: reused only as late
+//   upload_path  how her planes get into her textures, by API and by where she is drawn
+//   pixel_read   D3D12: whether a resource state seen is one a pixel shader reads in
 //   CopyRing   D3D12: which descriptor copies a draw reads - only the ones made since its command list's previous draw
 #include <algorithm>
 #include <atomic>
@@ -29,6 +31,31 @@ namespace pretone_rules
 			e.push_back(c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c);
 		return e == "unreal";
 	}
+
+	/// How her planes get into her textures.
+	enum class Upload : uint8_t
+	{
+		staging,      // a buffer copied into each texture, in the command list the effects are drawn in
+		drawing_list, // ReShade's update_texture_region, on that same list
+		immediate,    // ReShade's update_texture_region, on the immediate list
+	};
+	enum class Api : uint8_t { d3d10, d3d11, d3d12, other };
+
+	/// D3D10 and D3D11 cannot copy a buffer into a texture (ReShade's copy_buffer_to_texture does nothing there): a plane
+	/// sent through the staging ring never arrives, and she is drawn from empty textures. D3D12 never takes ReShade's
+	/// upload: it waits for the GPU at every call. `before`: she is drawn into the game's HDR colour, not at Present.
+	inline Upload upload_path(Api api, bool before)
+	{
+		if (api == Api::d3d10 || api == Api::d3d11)
+			return before ? Upload::drawing_list : Upload::immediate;
+		return before || api == Api::d3d12 ? Upload::staging : Upload::immediate;
+	}
+
+	/// D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, also ReShade's resource_usage::shader_resource_pixel.
+	constexpr uint32_t kPixelRead = 0x80;
+	/// Is `state` one a pixel shader reads the texture in? The draw her pass goes before reads its scene colour and its bloom
+	/// in one, so a state without this bit (left by a compute shader's read) is not the state the texture is in now.
+	inline bool pixel_read(uint32_t state) { return (state & kPixelRead) != 0; }
 
 	enum class Where : uint8_t
 	{
