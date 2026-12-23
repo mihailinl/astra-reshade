@@ -511,13 +511,15 @@ namespace pretone
 			}
 		}
 
+		static_assert(pretone_rules::kPixelRead == uint32_t(resource_usage::shader_resource_pixel));
+
 		/// The last shader-resource state `id` was put in (on_barrier tracks HDR textures of the presented aspect down to a
-		/// quarter of its width); false: none seen.
+		/// quarter of its width); false: none seen, or not one a pixel shader reads in, as read_state(id, true) has it.
 		bool known_read_state(uint64_t id, uint32_t &state)
 		{
 			std::lock_guard<std::mutex> lock(g_stateLock);
 			const auto it = g_readState.find(id);
-			if (it == g_readState.end() || (it->second & uint32_t(resource_usage::shader_resource)) == 0)
+			if (it == g_readState.end() || !pretone_rules::pixel_read(it->second))
 				return false;
 			state = it->second;
 			return true;

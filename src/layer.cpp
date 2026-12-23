@@ -575,13 +575,13 @@ namespace layer
 			if (values_changed)
 				planes[n++] = {&g_frameMeta, reinterpret_cast<const uint8_t *>(values), frame_meta::kTexels, 1, 16};
 			device *dev = runtime->get_device();
-			const bool staged = g_hdrPass || dev->get_api() == device_api::d3d12;
-			// D3D11/D3D10 cannot copy a buffer into a texture (ReShade's copy_buffer_to_texture is assert(false) there), so
-			// the staging ring never reaches her textures: her planes go through update_texture_region (UpdateSubresource)
-			// of the very context the effects are drawn in - before the tonemapper the game's, on its own thread; at
-			// Present the immediate one. Astroneer (UE 4.27, D3D11): 0 pictures uploaded in a whole session before this.
-			const bool no_buffer_copy = dev->get_api() == device_api::d3d11 || dev->get_api() == device_api::d3d10;
-			if (n > 0 && staged && !no_buffer_copy)
+			// D3D11 before the tonemapper: update_texture_region (UpdateSubresource) of the very context the effects are drawn
+			// in, the game's, on its own thread. Astroneer (UE 4.27) through the staging ring: 0 pictures in a whole session.
+			const device_api a = dev->get_api();
+			const pretone_rules::Upload path = pretone_rules::upload_path(a == device_api::d3d10 ? pretone_rules::Api::d3d10
+				: a == device_api::d3d11 ? pretone_rules::Api::d3d11 : a == device_api::d3d12 ? pretone_rules::Api::d3d12
+				: pretone_rules::Api::other, g_hdrPass);
+			if (n > 0 && path == pretone_rules::Upload::staging)
 			{
 				if (!upload_through(dev, cmd, planes, n))
 					return false;
@@ -589,7 +589,7 @@ namespace layer
 			}
 			else if (n > 0)
 			{
-				command_list *through = no_buffer_copy && g_hdrPass ? cmd : nullptr;
+				command_list *through = path == pretone_rules::Upload::drawing_list ? cmd : nullptr;
 				for (int i = 0; i < n; ++i)
 					upload_plane(runtime, *planes[i].layer, planes[i].data, planes[i].w, planes[i].h, planes[i].texel_bytes, through);
 				g_upImmediate += unsigned(n);
@@ -1157,6 +1157,13 @@ namespace layer
 		{
 			say_bloom_once(g_bloomSaid, "layer: the game's bloom (format %u, %ux%u) is no texture her effect can write back: it is not dimmed "
 				"under her", uint32_t(d.texture.format), d.texture.width, d.texture.height);
+			return false;
+		}
+		// D3D12: the barriers here are for the whole texture, and one with mips may have each in a state of its own
+		if (dev->get_api() == device_api::d3d12 && d.texture.levels != 1)
+		{
+			say_bloom_once(g_bloomSaid, "layer: the game's bloom (format %u, %ux%u) has %u mip levels: it is not dimmed under her",
+				uint32_t(d.texture.format), d.texture.width, d.texture.height, uint32_t(d.texture.levels));
 			return false;
 		}
 		// the effect's own bloom texture is made for one divisor and one format: read what it was compiled with once (a
