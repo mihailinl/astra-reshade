@@ -1088,19 +1088,25 @@ double sky_clear()
 }
 
 // Is (x, y, z) in the light from `toward` (Z up)? A ray 300 m toward it (a low sun is hidden by what is far) through
-// the Static and Terrain groups (a building, an overpass, a hill). -1: no raycast to ask.
-double in_light(IScriptable *sq, double x, double y, double z, const double toward[3])
+// the Static and Terrain groups (a building, an overpass, a hill) and, with `cars`, the Vehicle group. -1: no raycast to ask.
+double in_light(IScriptable *sq, double x, double y, double z, const double toward[3], bool cars)
 {
 	if (!sq || !g_b.raycast)
 		return -1;
 	Vector4 a{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z), 1.0f };
 	Vector4 b{ static_cast<float>(x + toward[0] * 300), static_cast<float>(y + toward[1] * 300), static_cast<float>(z + toward[2] * 300),
 		1.0f };
-	static const char *const kGroups[] = { "Static", "Terrain" };
-	for (const char *gname : kGroups)
+	static const struct
 	{
-		CName group(gname);
-		bool static_only = true, dynamic_only = false, hit = false;
+		const char *name;
+		bool car;
+	} kGroups[] = { { "Static", false }, { "Terrain", false }, { "Vehicle", true } };
+	for (const auto &g : kGroups)
+	{
+		if (g.car && !cars)
+			continue;
+		CName group(g.name);
+		bool static_only = !g.car, dynamic_only = false, hit = false;
 		alignas(16) uint8_t res[0x80]{};
 		if (invoke(sq, g_b.raycast, &hit, { &a, &b, &group, res, &static_only, &dynamic_only }) && hit)
 			return 0;
@@ -1109,8 +1115,8 @@ double in_light(IScriptable *sq, double x, double y, double z, const double towa
 }
 
 // The game's sun (or moon) for her light and her shadow: from the game's clock and its sky, and whether it reaches her
-// (rays up her body, one every 40 ms: `sun::Reach`)
-void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z)
+// (rays up her body, one every 40 ms: `sun::Reach`). `cars` shade her too, but for the one she sits in
+void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z, bool cars)
 {
 	if (!g_set.sun || !g_addon.light)
 		return;
@@ -1146,7 +1152,7 @@ void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z)
 		{
 			double from[3];
 			reach.next_from(l.toward, from);
-			const double lit = in_light(sq, x + from[0] * g_set.scale, y + from[1] * g_set.scale, z + from[2] * g_set.scale, l.toward);
+			const double lit = in_light(sq, x + from[0] * g_set.scale, y + from[1] * g_set.scale, z + from[2] * g_set.scale, l.toward, cars);
 			if (lit < 0)
 				break;
 			reach.say(lit > 0.5);
@@ -3818,7 +3824,7 @@ void tick()
 		if (dt > 0)
 			astra::follow::count_puffs(g_her, dt);
 		raise_her_puffs();
-		send_sun(sq, times, seat.x, seat.y, seat.z - 0.6);
+		send_sun(sq, times, seat.x, seat.y, seat.z - 0.6, false);
 		g_her.yaw = std::atan2(vfwd.y, vfwd.x) * 180.0 / astra::follow::PI;
 		double hips[3];
 		float hf[3], hu[3], zero[3] = { 0, 0, 0 };
@@ -4036,7 +4042,7 @@ void tick()
 	raise_her_puffs();
 
 	send_feet_ground(sq, now_ms);
-	send_sun(sq, times, g_her.x, g_her.y, g_her.z);
+	send_sun(sq, times, g_her.x, g_her.y, g_her.z, true);
 
 	const double hy = g_her.yaw * astra::follow::PI / 180.0;
 	double feet[3];
