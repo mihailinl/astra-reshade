@@ -59,14 +59,14 @@ en = """
 - Satisfactory no longer hangs when a world loads with Astra.
 - She steps when she turns instead of spinning on the spot, stands on slopes, and gets back beside you sooner.
 - Beside a very big or very small character she takes a matching size.
-- A softer, steadier shadow, and light that matches what is around her. In Astroneer and Satisfactory, bright things behind her no longer glow through her.
+- A softer, steadier shadow and more even light on her. In Astroneer and Satisfactory, bright things behind her no longer glow through her. In the dark she can still look too bright.
 - Security: when the game starts, the mod checks more strictly which files it loads."""
 ru = """
 - Astra теперь видна в играх на Unreal Engine с DirectX 11 (проверено в Astroneer). Раньше игра шла, а её не было видно.
 - Satisfactory больше не зависает, когда мир загружается вместе с Astra.
 - Поворачиваясь, она переступает, а не крутится на месте, стоит на склонах и быстрее возвращается к тебе.
 - Рядом с очень большим или очень маленьким персонажем она подбирает подходящий рост.
-- Тень мягче и спокойнее, свет на ней такой же, как вокруг. В Astroneer и Satisfactory яркие предметы за ней больше не просвечивают сквозь неё.
+- Тень мягче и спокойнее, свет на ней ровнее. В Astroneer и Satisfactory яркие предметы за ней больше не просвечивают сквозь неё. В темноте она пока может выглядеть слишком светлой.
 - Безопасность: при запуске игры мод строже проверяет, какие файлы загружает."""
 
 # What this integration asks of Astra: the [[config_writes]] row below hands it the avatar bridge's
