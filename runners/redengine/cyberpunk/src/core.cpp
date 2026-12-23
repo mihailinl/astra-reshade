@@ -4021,12 +4021,13 @@ void tick()
 
 	const double hy = g_her.yaw * astra::follow::PI / 180.0;
 	double feet[3];
-	float hf[3], up[3], vel[3];
+	float hf[3], vel[3];
 	to_gl({ g_her.x, g_her.y, g_her.z }, feet);
 	to_gl({ std::cos(hy), std::sin(hy), 0 }, hf);
-	to_gl({ 0, 0, 1 }, up);
 	to_gl({ g_her.vx, g_her.vy, 0 }, vel);
-	g_addon.avatar(feet, hf, up, vel, static_cast<float>(g_her.speed), 0, g_set.scale);
+	// no `up`: she stands upright here, and an engine without astra-companion #165 takes any `up`, a vertical one
+	// too, for a vehicle's tilt - it then turns her exactly as asked, with no steps
+	g_addon.avatar(feet, hf, nullptr, vel, static_cast<float>(g_her.speed), 0, g_set.scale);
 
 	double eye[3];
 	float cf[3], cu[3];
