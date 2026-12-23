@@ -416,6 +416,12 @@ static void test_provider()
 	CHECK(st.present_callback().fn == nullptr && st.present_callback().context == nullptr);
 	const double good[3] = {1, 2, 3}, bad[3] = {1, NAN, 3};
 	CHECK(provider::finite3(good) && !provider::finite3(bad));
+	// an upright up is no "up" for the engine (it reads any up as a tilt and turns off her stepped turns)
+	const float upright[3] = {0, 1, 0}, long_upright[3] = {0, 3, 0}, half_degree[3] = {0.0087f, 1, 0}, leaning[3] = {0.2f, 1, 0},
+				zero[3] = {0, 0, 0}, nan_up[3] = {0, NAN, 0};
+	CHECK(!provider::tilted(upright) && !provider::tilted(long_upright) && !provider::tilted(half_degree));
+	CHECK(provider::tilted(leaning));
+	CHECK(!provider::tilted(zero) && !provider::tilted(nan_up) && !provider::tilted(nullptr));
 
 	// the frames' turn: kept as one from the first frame, the link sends the one since the frame it last sent in
 	{
@@ -1041,7 +1047,7 @@ namespace
 
 	passfind::Tex tex(uint64_t id, uint32_t w, uint32_t h, uint32_t dxgi, bool written = false)
 	{
-		return passfind::Tex{id, w, h, passfind::kind_of(dxgi), written};
+		return passfind::Tex{id, w, h, passfind::kind_of(dxgi), written, dxgi};
 	}
 
 	/// A draw as recorded: its targets, its viewport, its vertices and what it reads.
@@ -1206,6 +1212,40 @@ static void test_passfind()
 		CHECK(passfind::compute_scene(cs, 4, kOutW, kOutH).id == scene.id);
 		CHECK(passfind::compute_scene(tsr, 6, kOutW, kOutH).id == 0 && passfind::compute_scene(light, 3, kOutW, kOutH).id == 0);
 		CHECK(passfind::compute_scene(two, 4, kOutW, kOutH).id == 0);
+	}
+	// its bloom: the half-size HDR picture beside the scene colour (Scarlet Skips' tonemapper reads); not the exposure,
+	// not the 1x1, not the scene colour itself
+	{
+		const passfind::Tex reads[] = {white, exposure, bloom, scene};
+		const passfind::Bloom b = passfind::bloom_read(scene, reads, 4);
+		CHECK(b.tex.id == bloom.id && b.div == 2 && b.tex.format == kR11G11B10F);
+		// Astroneer (Unreal 4.27, D3D11): its tonemapper reads a full-size RGBA16F (a translucency layer: alpha) and two
+		// full-size 8-bit pictures beside the half-size R11G11B10 bloom
+		const passfind::Tex as = tex(40, 2560, 1440, kR11G11B10F), as_bloom = tex(41, 1280, 720, kR11G11B10F);
+		const passfind::Tex as_reads[] = {as, as_bloom, tex(42, 1, 1, kRGBA8), tex(43, 2560, 1440, 90), tex(44, 2560, 1440, 90),
+			tex(45, 1, 1, 90), tex(46, 2560, 1440, kRGBA16F)};
+		const passfind::Bloom ab = passfind::bloom_read(as, as_reads, 7);
+		CHECK(ab.tex.id == as_bloom.id && ab.div == 2);
+		// full size: only with no alpha (a convolution bloom), and only when there is no smaller one
+		const passfind::Tex full_alpha[] = {tex(47, 2560, 1440, kRGBA16F)}, full_r11[] = {tex(48, 2560, 1440, kR11G11B10F)};
+		CHECK(passfind::bloom_read(as, full_alpha, 1).tex.id == 0);
+		CHECK(passfind::bloom_read(as, full_r11, 1).tex.id == 48 && passfind::bloom_read(as, full_r11, 1).div == 1);
+		const passfind::Tex full_then_half[] = {tex(48, 2560, 1440, kR11G11B10F), as_bloom};
+		CHECK(passfind::bloom_read(as, full_then_half, 2).tex.id == as_bloom.id);
+		// a quarter-size one, an odd size rounded up per halving (1366x768 / 4 = 342x192), and the larger of two
+		const passfind::Tex odd = tex(20, 1366, 768, kRGBA16F), quarter = tex(21, 342, 192, kRGBA16F), eighth = tex(22, 171, 96, kRGBA16F);
+		const passfind::Tex both[] = {eighth, odd, quarter};
+		const passfind::Bloom q = passfind::bloom_read(odd, both, 3);
+		CHECK(q.tex.id == quarter.id && q.div == 4);
+		// none: a picture of another shape, one written (not read), an LDR one, or no scene colour
+		const passfind::Tex none[] = {tex(23, 640, 540, kR11G11B10F), tex(24, 960, 540, kR11G11B10F, true), tex(25, 960, 540, kRGBA8),
+			tex(26, 1920, 1080, kRGBA16F, true), tex(27, 240, 135, kR11G11B10F)};
+		CHECK(passfind::bloom_read(scene, none, 4).tex.id == 0);
+		CHECK(passfind::bloom_read(scene, none, 5).tex.id == 27 && passfind::bloom_read(scene, none, 5).div == 8);
+		CHECK(passfind::bloom_read(passfind::Tex{}, reads, 4).tex.id == 0);
+		// a smaller texture that is no clean fraction of it (1920 / 7) is not bloom
+		const passfind::Tex seventh[] = {tex(28, 274, 154, kR11G11B10F)};
+		CHECK(passfind::bloom_read(scene, seventh, 1).tex.id == 0);
 	}
 }
 
@@ -2455,6 +2495,57 @@ static void test_layer_commits_values()
 	CHECK(body("void destroy_layers(").find("g_metaKnown = false;") != std::string::npos);
 }
 
+/// Two full-screen draws read the scene colour, the later one with a bloom: the first is taken until that is seen, then
+/// the later one; when it stops coming the first is taken again, and the next look is further off.
+static void test_bloom_pick()
+{
+	pretone_rules::BloomPick p;
+	CHECK(p.take(false) && p.take(true)); // nothing seen yet: the first draw, whatever it reads
+	CHECK(p.look(0) && !p.look(1) && !p.look(31) && p.look(32));
+	CHECK(!p.end(false) && !p.end(false) && !p.end(false) && !p.end(false) && p.take(false)); // no tonemapper at all: not its business
+	CHECK(p.later() && !p.later());
+	CHECK(!p.take(false) && p.take(true) && !p.look(32));
+	for (int i = 0; i < 100; ++i)
+		CHECK(!p.end(true));
+	CHECK(!p.end(false) && !p.end(false) && !p.end(true) && !p.take(false)); // two frames without one, then it is back
+	CHECK(!p.end(false) && !p.end(false) && p.end(false));
+	CHECK(p.take(false) && !p.look(32) && p.look(64));
+	for (int i = 0; i < 20; ++i)
+	{
+		p.later();
+		while (!p.end(false)) {}
+	}
+	CHECK(p.look(uint64_t(32) << 6) && !p.look(32 * 32)); // the wait doubles, up to a point
+
+	// Satisfactory's frame as the add-on traced it, 1920x1080 upscaled to a 2560x1440 present
+	const auto tex = [](uint64_t id, uint32_t format, uint32_t w, uint32_t h) {
+		passfind::Tex t;
+		t.id = id;
+		t.format = format;
+		t.w = w;
+		t.h = h;
+		t.kind = passfind::kind_of(format);
+		return t;
+	};
+	const auto draw = [&](passfind::Tex target) {
+		passfind::Tracker t;
+		t.target = target;
+		t.vp_w = target.w;
+		t.vp_h = target.h;
+		return t;
+	};
+	const passfind::Tracker copy = draw(tex(1, 90, 1920, 1080)), tonemap = draw(tex(2, 24, 2560, 1440));
+	const passfind::Tex copy_reads[] = {tex(3, 10, 1920, 1080)};
+	const passfind::Tex tonemap_reads[] = {tex(4, 70, 2048, 1024), tex(5, 26, 1280, 720), tex(6, 10, 2560, 1440)};
+	CHECK(passfind::tonemapper_shape(copy, 3, 1, 2560, 1440) && passfind::tonemapper_shape(tonemap, 3, 1, 2560, 1440));
+	const passfind::Tex first = passfind::scene_read(copy, copy_reads, 1), last = passfind::scene_read(tonemap, tonemap_reads, 3);
+	CHECK(first.id == 3 && passfind::bloom_read(first, copy_reads, 1).tex.id == 0);
+	CHECK(last.id == 6 && passfind::bloom_read(last, tonemap_reads, 3).tex.id == 5);
+	const uint64_t taken = uint64_t(first.w) << 32 | first.h;
+	CHECK(pretone_rules::BloomPick::upscaled_or_same(taken, last.w, last.h) && pretone_rules::BloomPick::upscaled_or_same(taken, 1920, 1080));
+	CHECK(!pretone_rules::BloomPick::upscaled_or_same(taken, 960, 540) && !pretone_rules::BloomPick::upscaled_or_same(0, 2560, 1440));
+}
+
 /// One version: what the add-on tells the engine is the runner's (astra-gi.toml), so a release cannot carry two.
 static void test_one_version()
 {
@@ -2611,7 +2702,7 @@ static void test_frame_meta()
 		{"SunParams", frame_meta::kSunParams}, {"DepthScale", frame_meta::kDepthScale}, {"Jitter", frame_meta::kJitter},
 		{"JitterPrev", frame_meta::kJitterPrev}, {"Input", frame_meta::kInput}, {"PrevClip0", frame_meta::kPrevClip0},
 		{"PrevClip1", frame_meta::kPrevClip1}, {"PrevClip2", frame_meta::kPrevClip2}, {"PrevClip3", frame_meta::kPrevClip3},
-		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}, {"Touch", frame_meta::kTouch}};
+		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}, {"Touch", frame_meta::kTouch}, {"Bloom", frame_meta::kBloom}};
 	for (const auto &x : texels)
 	{
 		std::smatch m;
@@ -2635,7 +2726,7 @@ static void test_frame_meta()
 		{"AstraPrevClip0", "PrevClip0", ""}, {"AstraPrevClip1", "PrevClip1", ""}, {"AstraPrevClip2", "PrevClip2", ""},
 		{"AstraPrevClip3", "PrevClip3", ""}, {"AstraMvecScale", "Motion", "xy"}, {"AstraMotionKnown", "Motion", "z"},
 		{"AstraCameraMotion", "Motion", "w"}, {"AstraHerMoved", "HerMoved", "xyz"}, {"AstraHerMovedKnown", "HerMoved", "w"},
-		{"AstraTouch", "Touch", ""}};
+		{"AstraTouch", "Touch", ""}, {"AstraBloom", "Bloom", "x"}, {"AstraBloomDiv", "Bloom", "y"}, {"AstraBloomSize", "Bloom", "zw"}};
 	for (const auto &r : reads)
 	{
 		const std::string want = std::string(R"(#define )") + r.macro + R"(\s+\(?ASTRA_FRAME\(AstraFrame)" + r.texel + R"(\))" +
@@ -2654,6 +2745,15 @@ static void test_frame_meta()
 	CHECK(at(frame_meta::kPlanes, 0) == 11 && at(frame_meta::kPlanes, 1) == 12 && at(frame_meta::kPlanes, 2) == 13 && at(frame_meta::kPlanes, 3) == 1);
 	CHECK(at(frame_meta::kHost, 0) == 21 && at(frame_meta::kHost, 1) == 22 && at(frame_meta::kHost, 2) == 1 && at(frame_meta::kHost, 3) == 0);
 	CHECK(at(frame_meta::kSunCenter, 3) == 0.25f && at(frame_meta::kSunParams, 2) == 33 && at(frame_meta::kSunParams, 3) == 1);
+	// the bloom: on only before the tonemapper, with its divisor and size
+	CHECK(at(frame_meta::kBloom, 0) == 0.0f);
+	marks.bloom = true, marks.bloom_div = 2, marks.bloom_w = 960, marks.bloom_h = 540;
+	frame_meta::pack(marks, t);
+	CHECK(at(frame_meta::kBloom, 0) == 1.0f && at(frame_meta::kBloom, 1) == 2.0f && at(frame_meta::kBloom, 2) == 960.0f && at(frame_meta::kBloom, 3) == 540.0f);
+	marks.hdr = false; // at presentation the bloom is in the picture already: nothing to dim
+	frame_meta::pack(marks, t);
+	CHECK(at(frame_meta::kBloom, 0) == 0.0f && at(frame_meta::kBloom, 2) == 0.0f);
+	marks.hdr = true, marks.bloom = false;
 
 	// the add-on uploads the values only when they draw differently: the run alone is no change; anything else is
 	float a1[frame_meta::kTexels * 4], a2[frame_meta::kTexels * 4];
@@ -3015,6 +3115,7 @@ int main(int argc, char **argv)
 	test_link_waits_for_a_provider_camera_before_opening_the_socket();
 	test_link_backs_off();
 	test_layer_commits_values();
+	test_bloom_pick();
 	test_one_version();
 	test_tone();
 	test_tone_in_effect();

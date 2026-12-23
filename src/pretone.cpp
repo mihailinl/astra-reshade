@@ -161,8 +161,13 @@ namespace pretone
 		std::atomic<ULONGLONG> g_loggedNotMainAt{0};
 		ULONGLONG g_nextStats = 0;
 		bool g_loggedFound = false, g_loggedAmbiguous = false, g_loggedCompute = false, g_loggedHdr = false, g_loggedNone = false, g_loggedApi = false,
-			 g_loggedFail = false, g_loggedHold = false, g_loggedGiveUp = false, g_loggedDeferred = false, g_loggedResChanges = false;
+			 g_loggedFail = false, g_loggedHold = false, g_loggedGiveUp = false, g_loggedDeferred = false, g_loggedResChanges = false,
+			 g_loggedReads = false, g_loggedNoBloom = false;
+		pretone_rules::BloomPick g_bloomPick;        // which full-screen draw is taken, when several read the scene colour
+		std::atomic<uint64_t> g_noBloomScene{0};     // width << 32 | height of what this frame's draw taken without a bloom reads (0: none)
+		std::atomic<uint64_t> g_periodNoBloom{0}, g_periodBloomUnseen{0}; // frames whose tonemapper read none / one in no state seen
 		char g_status[260] = "drawn at presentation (over the game's UI): no frame yet";
+		unsigned long long g_bloomLogged = 0; // layer::bloom_writes() at the last 30-s line (the present thread's)
 
 		// ASTRA_PRETONE_TRACE=<frame>: that frame's command stream as the finder sees it, into the log (a game whose
 		// tonemapper is not found: what its post-processing looks like)
@@ -212,6 +217,7 @@ namespace pretone
 			t.w = d.texture.width;
 			t.h = d.texture.height;
 			t.kind = passfind::kind_of(uint32_t(d.texture.format));
+			t.format = uint32_t(d.texture.format);
 			return t;
 		}
 
@@ -477,8 +483,11 @@ namespace pretone
 		// but a texture the tonemapper reads is in one of these): her pass puts the scene colour back in it
 		std::mutex g_stateLock;
 		std::unordered_map<uint64_t, uint32_t> g_readState;
+		// the bloom her pass met in no state seen, once: the next states the game puts it in are logged (what on_barrier misses)
+		std::atomic<uint64_t> g_unseenBloom{0};
+		std::atomic<int> g_unseenLines{0};
 
-		void on_barrier(command_list *cmd, uint32_t count, const resource *resources, const resource_usage *, const resource_usage *new_states)
+		void on_barrier(command_list *cmd, uint32_t count, const resource *resources, const resource_usage *old_states, const resource_usage *new_states)
 		{
 			if (!on())
 				return;
@@ -486,6 +495,8 @@ namespace pretone
 											  resource_usage::copy_dest | resource_usage::vertex_buffer;
 			for (uint32_t i = 0; i < count; ++i)
 			{
+				if (resources[i].handle != 0 && resources[i].handle == g_unseenBloom.load(std::memory_order_relaxed) && g_unseenLines.fetch_add(1) < 12)
+					logf("pretone: the game puts that bloom from state 0x%x into 0x%x", uint32_t(old_states[i]), uint32_t(new_states[i]));
 				if (resources[i].handle == 0 || (new_states[i] & resource_usage::shader_resource) == 0 || (new_states[i] & writes) != 0)
 					continue;
 				const passfind::Tex t = describe(cmd->get_device(), resources[i]);
@@ -498,6 +509,18 @@ namespace pretone
 					g_readState.clear(); // resources come and go: never grows without bound
 				g_readState[t.id] = uint32_t(new_states[i]);
 			}
+		}
+
+		/// The last shader-resource state `id` was put in (on_barrier tracks HDR textures of the presented aspect down to a
+		/// quarter of its width); false: none seen.
+		bool known_read_state(uint64_t id, uint32_t &state)
+		{
+			std::lock_guard<std::mutex> lock(g_stateLock);
+			const auto it = g_readState.find(id);
+			if (it == g_readState.end() || (it->second & uint32_t(resource_usage::shader_resource)) == 0)
+				return false;
+			state = it->second;
+			return true;
 		}
 
 		/// The state to take the scene colour out of: the last shader-resource one seen - with the pixel stage for a
@@ -1045,7 +1068,7 @@ namespace pretone
 		/// draw found in the command stream) or before its upscaler (at_upscaler: `depth`, the depth the game hands it, and
 		/// `mv`, its motion vectors, hers written into them) - the same copy, effects, copy back.
 		void draw_before(command_list *cmd, ListState &s, const passfind::Tex &scene, uint32_t scene_state, uint32_t image_w, uint32_t image_h,
-			const Tagged *depth = nullptr, const Tagged *mv = nullptr)
+			const Tagged *depth = nullptr, const Tagged *mv = nullptr, const passfind::Bloom *bloom = nullptr)
 		{
 			const bool upscaler = !at_tonemapper();
 			++g_found;
@@ -1165,6 +1188,29 @@ namespace pretone
 				layer::copy_input_depth(runtime, cmd, depth->native, depth->state, depth->w, depth->h);
 			if (upscaler && mv != nullptr)
 				layer::copy_input_mv(runtime, cmd, mv->native, mv->state, mv->w, mv->h);
+			// before the tonemapper: the game's bloom, which it adds over her, copied for the effect to dim under her (and
+			// copied back below once it ran)
+			// (Direct3D 12: from the state seen, else from the one the scene colour is taken out of in the same case: this very
+			// draw reads it, so it is in a shader-resource state. Left out, a game that alternates two bloom textures has it
+			// dimmed in every other frame: it flickers through her)
+			uint32_t bloom_state = 0;
+			if (!upscaler && bloom != nullptr && (bloom->tex.id == 0 || bloom->div == 0))
+				++g_periodNoBloom;
+			if (!upscaler && bloom != nullptr && bloom->tex.id != 0 && bloom->div != 0)
+			{
+				if (api == device_api::d3d12 && !known_read_state(bloom->tex.id, bloom_state))
+				{
+					bloom_state = uint32_t(read_state(bloom->tex.id, true));
+					++g_periodBloomUnseen;
+					uint64_t none = 0;
+					if (g_unseenBloom.compare_exchange_strong(none, bloom->tex.id))
+						logf("pretone: the game's bloom (%ux%u, format %u) was put in no shader-resource state seen: it is taken out of 0x%x",
+							bloom->tex.w, bloom->tex.h, bloom->tex.format, bloom_state);
+				}
+				const uint32_t bw = std::min((vp_w + bloom->div - 1) / bloom->div, bloom->tex.w);
+				const uint32_t bh = std::min((vp_h + bloom->div - 1) / bloom->div, bloom->tex.h);
+				layer::bloom_in(runtime, cmd, bloom->tex.id, bloom_state, bw, bh, bloom->div);
+			}
 			layer::set_hdr_pass(true, frame, vp_w, vp_h, upscaler);
 			runtime->render_effects(cmd, g_copyRtv, g_copyRtv);
 			// her technique drew - not: the effects compile for this target or reload. ReShade has marked this frame's
@@ -1174,6 +1220,9 @@ namespace pretone
 			// her motion into the game's motion vectors, before its upscaler reads them
 			if (upscaler && ran)
 				layer::write_input_mv(runtime, cmd, vp_w, vp_h);
+			// the bloom it dimmed, back into the game's before its tonemapper reads it
+			if (!upscaler && ran)
+				layer::bloom_out(runtime, cmd, vp_w, vp_h);
 			layer::set_hdr_pass(false, frame);
 			if (api == device_api::d3d12)
 			{
@@ -1259,7 +1308,11 @@ namespace pretone
 							   passfind::trace_candidate_size(s->find.target.w, s->find.target.h, g_outW, g_outH);
 			if (!shape && !trace)
 				return false;
-			if (shape && !trace && g_foundAt.load() == g_presents.load())
+			const uint64_t present = g_presents.load();
+			const bool taken = g_foundAt.load() == present;
+			// after one taken without a bloom, now and then: is there a later one WITH a bloom?
+			const bool looking = taken && g_noBloomScene.load() != 0 && g_bloomPick.look(present);
+			if (shape && !trace && taken && !looking)
 				return false; // the tonemapper was this frame's already (the UI's quads come after it)
 			passfind::Tex reads[24];
 			const size_t n = d3d11 ? d3d11_reads(cmd, false, reads, 24) : draw_reads(cmd, s->gfx, window, reads, 24);
@@ -1300,14 +1353,41 @@ namespace pretone
 					return false;
 				}
 			}
+			const passfind::Bloom bloom = passfind::bloom_read(scene, reads, n);
+			if (looking)
+			{
+				if (bloom.tex.id != 0 && pretone_rules::BloomPick::upscaled_or_same(g_noBloomScene.load(), scene.w, scene.h) && g_bloomPick.later())
+				{
+					logf("pretone: a later full-screen draw into format %u %ux%u reads a %ux%u scene colour and a %ux%u bloom: that one is the tonemapper",
+						 format_of(dev, s->find.target.id), s->find.vp_w, s->find.vp_h, scene.w, scene.h, bloom.tex.w, bloom.tex.h);
+				}
+				return false;
+			}
+			if (!g_bloomPick.take(bloom.tex.id != 0))
+				return false; // it reads the scene colour, but the tonemapper that adds the bloom comes later in the frame
 			if (g_foundAt.exchange(g_presents.load()) == g_presents.load())
 				return false;
+			g_noBloomScene = bloom.tex.id == 0 ? uint64_t(scene.w) << 32 | scene.h : 0;
 			if (ambiguous && !g_loggedAmbiguous)
 			{
 				g_loggedAmbiguous = true;
 				logf("pretone: the tonemapper reads more than one HDR picture of its size: the first one bound is taken");
 			}
-			draw_before(cmd, *s, scene, uint32_t(read_state(scene.id, true)), s->find.vp_w, s->find.vp_h);
+			// its bloom (added over the scene colour in this very draw): what else it reads, logged once - a game whose
+			// bloom is not found shows here what its tonemapper takes
+			// (once more in a frame without one: a game may alternate what it reads)
+			if (!g_loggedReads || (bloom.tex.id == 0 && !g_loggedNoBloom))
+			{
+				g_loggedReads = true;
+				g_loggedNoBloom = g_loggedNoBloom || bloom.tex.id == 0;
+				char line[1200];
+				int at = std::snprintf(line, sizeof line, "pretone: the tonemapper reads");
+				for (size_t i = 0; i < n && at > 0 && size_t(at) < sizeof line - 64; ++i)
+					at += std::snprintf(line + at, sizeof line - size_t(at), " [%ux%u format %u%s%s%s]", reads[i].w, reads[i].h, reads[i].format,
+						reads[i].id == scene.id ? " scene" : "", reads[i].id == bloom.tex.id ? " bloom" : "", reads[i].written ? " written" : "");
+				logf("%s%s", line, bloom.tex.id != 0 ? "" : "; no bloom among them: it is not dimmed under her");
+			}
+			draw_before(cmd, *s, scene, uint32_t(read_state(scene.id, true)), s->find.vp_w, s->find.vp_h, nullptr, nullptr, &bloom);
 			return false; // the game's draw always runs
 		}
 
@@ -1526,10 +1606,15 @@ namespace pretone
 			g_nextStats = now + 30000;
 			const uint64_t b = g_periodBefore.exchange(0), p = g_periodPresent.exchange(0), l = g_periodLost.exchange(0), c = g_contended.exchange(0);
 			if (b + p + l > 0)
+			{
+				const unsigned long long bloom = layer::bloom_writes(), bloom_period = bloom - g_bloomLogged;
+				g_bloomLogged = bloom;
+				const uint64_t no_bloom = g_periodNoBloom.exchange(0), unseen = g_periodBloomUnseen.exchange(0);
 				logf("pretone: last 30 s: %llu frames drawn before the %s, %llu at presentation, %llu without effects (compiling); %llu "
-					 "passes met Present in progress",
+					 "passes met Present in progress; the game's bloom dimmed under her in %llu (none read in %llu, in no state seen in %llu)",
 					(unsigned long long)b, at_tonemapper() ? "tonemapper" : "upscaler", (unsigned long long)p, (unsigned long long)l,
-					(unsigned long long)c);
+					(unsigned long long)c, bloom_period, (unsigned long long)no_bloom, (unsigned long long)unseen);
+			}
 			if (g_found == 0 && !g_loggedNone && g_on.load() && at_tonemapper())
 			{
 				g_loggedNone = true;
@@ -1548,6 +1633,9 @@ namespace pretone
 				!at_tonemapper() ? "her pass before the upscaler is not drawn yet"
 				: g_found > 0	 ? "a tonemapper is found, her pass is not drawn there yet"
 								 : "no tonemapper pass found yet");
+		if (g_bloomPick.end(g_foundAt.load() == frame))
+			logf("pretone: no full-screen draw reads the scene colour and a bloom any more: the first that reads the scene colour is taken again");
+		g_noBloomScene = 0;
 		g_presents = frame + 1;
 	}
 

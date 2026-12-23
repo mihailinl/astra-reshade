@@ -40,6 +40,9 @@
 #define AstraLightTex ASTRA_SIZED(AstraLight_)
 #define AstraLightBlurTex ASTRA_SIZED(AstraLightBlur_)
 #define AstraLightMeanTex ASTRA_SIZED(AstraLightMean_)
+#define AstraLightWTex ASTRA_SIZED(AstraLightW_)
+#define AstraHerDepthTex ASTRA_SIZED(AstraHerDepth_)
+#define AstraHerDepthPrevTex ASTRA_SIZED(AstraHerDepthPrev_)
 #define AstraDepthPrevTex ASTRA_SIZED(AstraDepthPrev_)
 #define AstraHerAtTex ASTRA_SIZED(AstraHerAt_)
 #define AstraMaskNowTex ASTRA_SIZED(AstraMaskNow_)
@@ -71,7 +74,17 @@ sampler sFogPrev { Texture = FogPrevTex; MinFilter = POINT; MagFilter = POINT; }
 // then 1/32 (the light around her where nothing is near her) and its mean (its grade)
 texture AstraLightTex { Width = BUFFER_WIDTH / 4; Height = BUFFER_HEIGHT / 4; Format = RGBA16F; };
 sampler sAstraLight { Texture = AstraLightTex; AddressU = CLAMP; AddressV = CLAMP; };
-texture AstraLightBlurTex { Width = BUFFER_WIDTH / 32; Height = BUFFER_HEIGHT / 32; Format = RGBA16F; };
+// the same picture weighed by how near each pixel's surface is to her (rgb * w, w; PS_Light): its mips average the
+// weighed light, so light_near reads it smooth at any scale (light_near)
+texture AstraLightWTex { Width = BUFFER_WIDTH / 4; Height = BUFFER_HEIGHT / 4; Format = RGBA16F; MipLevels = 6; };
+sampler sAstraLightW { Texture = AstraLightWTex; AddressU = CLAMP; AddressV = CLAMP; };
+// her mean depth (metres) over her pixels, the frame before (PS_HerDepth; 0: none of her) - what PS_Light weighs by -
+// eased over frames (AstraHerDepthPrevTex: the frame before's)
+texture AstraHerDepthTex { Width = 1; Height = 1; Format = R32F; };
+sampler sAstraHerDepth { Texture = AstraHerDepthTex; MinFilter = POINT; MagFilter = POINT; };
+texture AstraHerDepthPrevTex { Width = 1; Height = 1; Format = R32F; };
+sampler sAstraHerDepthPrev { Texture = AstraHerDepthPrevTex; MinFilter = POINT; MagFilter = POINT; };
+texture AstraLightBlurTex { Width = BUFFER_WIDTH / 32; Height = BUFFER_HEIGHT / 32; Format = RGBA16F; MipLevels = 4; }; // (light_near's fallback reads a mip)
 sampler sAstraLightBlur { Texture = AstraLightBlurTex; AddressU = CLAMP; AddressV = CLAMP; };
 texture AstraLightMeanTex { Width = 1; Height = 1; Format = RGBA16F; };
 sampler sAstraLightMean { Texture = AstraLightMeanTex; MinFilter = POINT; MagFilter = POINT; };
@@ -129,6 +142,7 @@ static const int AstraFramePrevClip3 = 21;
 static const int AstraFrameMotion = 22;
 static const int AstraFrameHerMoved = 23;
 static const int AstraFrameTouch = 24;
+static const int AstraFrameBloom = 25;
 #define ASTRA_FRAME(i) tex2Dfetch(sAstraFrame, int2(i, 0))
 // drawn into the game's upscaler's input (before its antialiasing): each pixel is ONE sample of the frame, at its centre
 // moved by the upscaler's jitter, and the upscaler averages the samples over frames
@@ -150,6 +164,11 @@ static const int AstraFrameTouch = 24;
 // what touches her (the player's hand on her head): its point in the game camera's space, metres (xyz), and how far
 // around it she is tested with no depth bias (w; 0: nothing touches her)
 #define AstraTouch ASTRA_FRAME(AstraFrameTouch)
+// the game's bloom is bound for this pass (ASTRABLOOM) and goes back dimmed under her; scene pixels per bloom texel;
+// its image (texels)
+#define AstraBloom (ASTRA_FRAME(AstraFrameBloom).x > 0.5)
+#define AstraBloomDiv ASTRA_FRAME(AstraFrameBloom).y
+#define AstraBloomSize ASTRA_FRAME(AstraFrameBloom).zw
 // she is drawn this frame
 #define AstraActive (ASTRA_FRAME(AstraFramePlanes).w > 0.5)
 // drawn into the game's HDR scene colour, before its tonemapper (else onto the presented picture)
@@ -831,22 +850,24 @@ float3 light_tint(float3 L, float lum, float3 M)
 /// shape (Cyberpunk, 2026-12-06). 5 x 7 taps over 1.2 m across and from 0.4 m above to 1.9 m below the point at her
 /// depth (her feet's ground is below every point of her), each weighed by how near its surface is to her (half per
 /// metre); where none is (she stands against the sky), the coarse light of the whole picture there.
+/// The light is read from the picture WEIGHED by each pixel's nearness to her depth (AstraLightW: rgb * w and w, so its
+/// mips average the weighed light, not the colour and the depth apart) at the mip whose texel is about a tap apart -
+/// smooth wherever her pixel lies. Taps read at one pixel's worth, ~90 px apart, flipped as a row crossed a thin edge
+/// (a platform's dark edge, a branch against the sky) and drew evenly spaced bands across her; a mip of the colour and
+/// of the depth apart drew squares, a mean depth over ground and sky being neither. Where no surface is near her
+/// depth (against the sky) the light is the picture's coarse one over a few hundred pixels.
 float3 light_near(float2 uv, float z)
 {
 	const float per_m = 1.0 / max(z * 2.0 * AstraWarpTan.x, 1e-3); // uv of the picture's height per metre at her depth
 	const float sx = min(0.3 * per_m, 0.05) * BUFFER_HEIGHT * BUFFER_RCP_WIDTH, sy = min(0.383 * per_m, 0.08);
-	float3 sum = 0.0;
-	float wsum = 0.0;
+	const float spacing = max(sx * BUFFER_WIDTH, sy * BUFFER_HEIGHT) / 4.0; // in the light picture's texels
+	const float lod = clamp(log2(max(spacing, 1.0)), 0.0, 5.0);
+	float4 s = 0.0;
 	[unroll] for (int y = -1; y <= 5; ++y)
 		[unroll] for (int x = -2; x <= 2; ++x)
-		{
-			const float4 t = tex2Dlod(sAstraLight, float4(uv + float2(x * sx, y * sy), 0, 0));
-			const float w = exp2(-abs(t.a - z));
-			sum += t.rgb * w;
-			wsum += w;
-		}
+			s += tex2Dlod(sAstraLightW, float4(uv + float2(x * sx, y * sy), 0, lod));
 	const float k = 0.05; // the coarse light's weight: a single tap 4 m off her depth already outweighs it
-	return (sum + tex2Dlod(sAstraLightBlur, float4(uv, 0, 0)).rgb * k) / (wsum + k);
+	return (s.rgb + tex2Dlod(sAstraLightBlur, float4(uv, 0, 3)).rgb * k) / (s.a + k);
 }
 
 /// Her own shading stays; the game's local light darkens and tints her a little, its grade colours her, its fog too.
@@ -946,27 +967,44 @@ void PS_FogCells(float4 pos : SV_Position, float2 uv : TEXCOORD, out float outSi
 	outColour = float4(avg * w, w);
 }
 
-/// The frame's fog: density = the mean of the smallest bounds over blocks of cells (the clearest dark detail in each
-/// part of the picture), colour = the weighted mean of the haziest; eased from last frame's.
+/// The frame's fog: density = the mean of the clearest quarter of the blocks' smallest bounds, colour = the weighted mean
+/// of the haziest; eased from last frame's. Every cell's bound is at least the fog's density (the dark channel prior), so
+/// the tightest bounds are the nearest to it; a quarter of the blocks, not one, so that a single black thing is no
+/// "no fog". The mean of ALL the blocks' bounds took in every block without dark detail, and in a bright pastel frame
+/// that is most of them: ASTRONEER's ground read as thick fog, and she turned sky-blue and see-through 30 m off while
+/// the ground beside her stayed clear.
 float4 PS_FogParams(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
-	float sum = 0.0, n = 0.0;
 	// 8 x 6 blocks of 8 x 6 cells; the sizes come from the texture, so no compiler unrolls these (see AstraLoops)
 	const int2 cells = tex2Dsize(sFogSigma), block = cells / int2(FOG_W / 8, FOG_H / 6);
-	for (int by = 0; by < cells.y; by += block.y)
-		for (int bx = 0; bx < cells.x; bx += block.x)
+	float bound[48];
+	int n = 0;
+	for (int by = 0; by < 6; ++by)
+		for (int bx = 0; bx < 8; ++bx)
 		{
 			float m = 1e4;
 			for (int y = 0; y < block.y; ++y)
 				for (int x = 0; x < block.x; ++x)
-					m = min(m, tex2Dfetch(sFogSigma, int2(bx + x, by + y)).r);
-			if (m < 1e3)
-			{
-				sum += m;
-				n += 1.0;
-			}
+					m = min(m, tex2Dfetch(sFogSigma, int2(bx * block.x + x, by * block.y + y)).r);
+			bound[by * 8 + bx] = m;
+			n += m < 1e3 ? 1 : 0;
 		}
-	const float sigma = n > 0.0 ? sum / n : 0.0;
+	const int take = max(n / 4, 1);
+	float sum = 0.0;
+	for (int k = 0; k < take; ++k)
+	{
+		float least = 1e4;
+		int at = 0;
+		for (int i = 0; i < 48; ++i)
+			if (bound[i] < least)
+			{
+				least = bound[i];
+				at = i;
+			}
+		sum += least;
+		bound[at] = 1e5;
+	}
+	const float sigma = n > 0 ? sum / float(take) : 0.0;
 	// the haziest colours' weighted mean (a loop, not mipmaps: see the top)
 	float4 c = 0.0;
 	for (int cy = 0; cy < cells.y; ++cy)
@@ -983,9 +1021,16 @@ float4 PS_FogKeep(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	return tex2Dfetch(sFogParams, int2(0, 0));
 }
 
-float4 PS_Light(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+void PS_Light(float4 pos : SV_Position, float2 uv : TEXCOORD, out float4 light : SV_Target0, out float4 weighed : SV_Target1)
 {
-	return float4(host_display(tex2D(ReShade::BackBuffer, uv).rgb), min(game_depth(uv), 60000.0)); // (half float's range)
+	const float3 c = host_display(tex2D(ReShade::BackBuffer, uv).rgb);
+	const float d = min(game_depth(uv), 60000.0); // (half float's range)
+	light = float4(c, d);
+	// weighed by how near this surface is to her (half per metre; her mean depth the frame before - she moves little
+	// in a frame, and across her body far less than the metres the weight falls over)
+	const float her = tex2Dfetch(sAstraHerDepth, int2(0, 0)).x;
+	const float w = her > 0.0 ? exp2(-abs(d - her)) : 0.0;
+	weighed = float4(c * w, w);
 }
 
 /// The light around her: 8 x 8 cells of the quarter picture per texel (16 bilinear taps of 2 x 2).
@@ -1047,6 +1092,37 @@ float bias_share(float2 uv, float z)
 
 /// Where she is under this pixel (her picture's uv, her depth, her coverage) and, this frame: how much of her shows in
 /// front of the game's surfaces (kNotHer where she isn't) and how much her shadow darkens the game's surface here.
+/// Her mean depth over a 64 x 36 grid of her pixels (AstraHerAt: z, where her alpha is over half): what the next
+/// frame's light is weighed by (PS_Light). 0: she is on none of them yet; none of them this frame keeps the last.
+/// Pixels of hers nearer than HER_DEPTH_NEAR are left out, and the mean is eased over a few frames: her teleport's star
+/// flying past the lens pulled the mean to about a metre for a frame or two. The light was then weighed to the game's
+/// surfaces at a metre - the player's own back, or nothing - and came from a few coarse texels that changed every
+/// frame: flickering white squares on her (Astroneer). She herself moves little in a frame.
+#define HER_DEPTH_NEAR 1.0
+#define HER_DEPTH_EASE 0.2
+float4 PS_HerDepth(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+	float sum = 0.0, n = 0.0;
+	for (int y = 0; y < 36; ++y)
+		for (int x = 0; x < 64; ++x)
+		{
+			const float4 at = tex2Dlod(sAstraHerAt, float4((float2(x, y) + 0.5) / float2(64.0, 36.0), 0, 0));
+			if (at.w > 0.5 && at.z > HER_DEPTH_NEAR && at.z < 1e8)
+			{
+				sum += at.z;
+				n += 1.0;
+			}
+		}
+	const float prev = tex2Dfetch(sAstraHerDepthPrev, int2(0, 0)).x;
+	const float now = n > 0.0 ? sum / n : prev;
+	return float4(prev > 0.0 && now > 0.0 ? lerp(prev, now, HER_DEPTH_EASE) : now, 0.0, 0.0, 1.0);
+}
+
+float4 PS_HerDepthKeep(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+	return tex2Dfetch(sAstraHerDepth, int2(0, 0));
+}
+
 void PS_HerAt(float4 pos : SV_Position, float2 uv : TEXCOORD, out float4 outAt : SV_Target0, out float2 outMask : SV_Target1)
 {
 	outAt = float4(0.0, 0.0, 1e9, 0.0);
@@ -1600,6 +1676,51 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	return float4(saturate(c), host4.a);
 }
 
+// ---- the game's bloom under her ------------------------------------------------------------------------------------
+// The game adds its bloom over the scene colour IN its tonemapper, after her pass: a bright thing behind her glowed
+// through her (Astroneer's blue rings, Cyberpunk's neon). The add-on binds a copy of the bloom's image (ASTRABLOOM,
+// AstraBloom), this pass dims each texel by how much of what lies behind it she covers - her alpha times the share of
+// her that shows, as PS_Astra composites her - and the add-on copies the result back into the game's bloom before its
+// tonemapper reads it. Her own light does not bloom (she is not in the game's bloom chain).
+// ASTRA_BLOOM_DIV (scene pixels per bloom texel) and ASTRA_BLOOM_FORMAT (the game's bloom format: the copy back needs
+// it exact) are set by the add-on for the bloom it found; a new pair compiles the effect once more.
+#ifndef ASTRA_BLOOM_DIV
+	#define ASTRA_BLOOM_DIV 2
+#endif
+#ifndef ASTRA_BLOOM_FORMAT
+	#define ASTRA_BLOOM_FORMAT R11G11B10F
+#endif
+texture AstraGameBloomTex : ASTRABLOOM;
+sampler sAstraGameBloom { Texture = AstraGameBloomTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
+#define AstraBloomOutTex ASTRA_SIZED(AstraBloomOut_) // the add-on copies it into the game's bloom by this name
+texture AstraBloomOutTex
+{
+	Width = (BUFFER_WIDTH + ASTRA_BLOOM_DIV - 1) / ASTRA_BLOOM_DIV;
+	Height = (BUFFER_HEIGHT + ASTRA_BLOOM_DIV - 1) / ASTRA_BLOOM_DIV;
+	Format = ASTRA_BLOOM_FORMAT;
+};
+
+static const float2 kBloomTaps[4] = {float2(0.25, 0.25), float2(0.75, 0.25), float2(0.25, 0.75), float2(0.75, 0.75)};
+
+float4 PS_Bloom(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+	const int2 c = int2(pos.xy);
+	const float4 bloom = tex2Dfetch(sAstraGameBloom, c);
+	if (!AstraActive || !AstraBloom || any(float2(c) >= AstraBloomSize))
+		return bloom;
+	// four pixels of this texel's footprint on the scene colour's image (her pass's target), at their centres
+	float cover = 0.0;
+	[unroll] for (int i = 0; i < 4; ++i)
+	{
+		const float2 px = float2(c) * AstraBloomDiv + floor(kBloomTaps[i] * AstraBloomDiv) + 0.5;
+		const float2 suv = px / float2(BUFFER_WIDTH, BUFFER_HEIGHT);
+		const float4 at = tex2Dlod(sAstraHerAt, float4(suv, 0, 0));
+		if (at.w > 0.0)
+			cover += her_colour(at.xy).a * saturate(tex2Dlod(sAstraMask, float4(suv, 0, 0)).x);
+	}
+	return float4(bloom.rgb * saturate(1.0 - 0.25 * cover), bloom.a);
+}
+
 technique AstraPassthrough < enabled = true; ui_tooltip = "Astra, drawn by her engine from the game's camera (on while her engine is linked)."; >
 {
 	// the game's tone curve measured (her pass into its upscaler's input; elsewhere these write nothing used): first, as
@@ -1658,7 +1779,8 @@ technique AstraPassthrough < enabled = true; ui_tooltip = "Astra, drawn by her e
 	{
 		VertexShader = PostProcessVS;
 		PixelShader = PS_Light;
-		RenderTarget = AstraLightTex;
+		RenderTarget0 = AstraLightTex;
+		RenderTarget1 = AstraLightWTex;
 	}
 	pass LightBlur
 	{
@@ -1678,6 +1800,18 @@ technique AstraPassthrough < enabled = true; ui_tooltip = "Astra, drawn by her e
 		PixelShader = PS_HerAt;
 		RenderTarget0 = AstraHerAtTex;
 		RenderTarget1 = AstraMaskNowTex;
+	}
+	pass HerDepth // her mean depth, for the next frame's light (PS_Light)
+	{
+		VertexShader = PostProcessVS;
+		PixelShader = PS_HerDepth;
+		RenderTarget = AstraHerDepthTex;
+	}
+	pass HerDepthKeep
+	{
+		VertexShader = PostProcessVS;
+		PixelShader = PS_HerDepthKeep;
+		RenderTarget = AstraHerDepthPrevTex;
 	}
 	pass MaskSteady
 	{
@@ -1701,6 +1835,12 @@ technique AstraPassthrough < enabled = true; ui_tooltip = "Astra, drawn by her e
 	{
 		VertexShader = PostProcessVS;
 		PixelShader = PS_Astra;
+	}
+	pass Bloom // the game's bloom dimmed under her (before its tonemapper: the add-on copies it back)
+	{
+		VertexShader = PostProcessVS;
+		PixelShader = PS_Bloom;
+		RenderTarget = AstraBloomOutTex;
 	}
 	pass ToneSamples // this frame's scene colour, she in it (the next pass pairs it with what is shown)
 	{
