@@ -24,6 +24,7 @@
 //     the picture) shares this texture by name: x its coverage (> 0.5: drawn), y its depth in metres along the game
 //     camera's view axis, RGBA16F at the back buffer's size. Where it is drawn nearer than her, she is hidden. The
 //     integration sets AstraOccluderActive while that compositor has written it this frame.
+//   ASTRA_NIGHT_KEEP <0.2-1>: how much of her brightness a very dark scene leaves her (NightKeep's default; 1 without it).
 #include "AstraGame.fxh"
 
 // Every texture here sized by the target (BUFFER_*) or carrying a value from one frame to the next has a name of its
@@ -221,6 +222,15 @@ uniform float MaxBias < ui_type = "drag"; ui_min = 0.1; ui_max = 10.0; ui_step =
 // daylight the two are the same: the light around her never brightens her past her engine's picture (LightGainMax).
 uniform float LightMatch < ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01; ui_label = "Match the game's lighting";
 	ui_tooltip = "Darken/tint her by the game's light around her. She is already lit (MToon) by her engine, so only partly."; > = 0.45;
+// A darker night than LightMatch's: its floor leaves her at least ~74 % of her brightness in any dark. In Astroneer's
+// night, outside the torch's beam, her white was 154 of 255 where the player's own white suit was 65 (2026-12-23). Below
+// the light where that floor begins she darkens further, down to this much of what she had. 1: never - the default, so a
+// game whose night was already set by eye keeps it; the Unreal runner's AstraGame.fxh sets its own (ASTRA_NIGHT_KEEP).
+#ifndef ASTRA_NIGHT_KEEP
+	#define ASTRA_NIGHT_KEEP 1.0
+#endif
+uniform float NightKeep < ui_type = "drag"; ui_min = 0.2; ui_max = 1.0; ui_step = 0.01; ui_label = "Dark night: how much of her brightness she keeps";
+	ui_tooltip = "In a very dark scene she is darkened further, to this much of what \"Match the game's lighting\" leaves her. 1: no further."; > = ASTRA_NIGHT_KEEP;
 uniform float LightReference < ui_type = "drag"; ui_min = 0.1; ui_max = 1.0; ui_step = 0.01; ui_label = "Neutral brightness"; > = 0.42;
 uniform float LightGainMax < ui_type = "drag"; ui_min = 1.0; ui_max = 1.3; ui_step = 0.01; ui_label = "Match the game's lighting: largest brightening";
 	ui_tooltip = "The most the light around her may brighten her. A bright surface around her (sunlit grass, sand, snow) reads as bright\n"
@@ -870,6 +880,15 @@ float3 light_near(float2 uv, float z)
 	return (s.rgb + tex2Dlod(sAstraLightBlur, float4(uv, 0, 3)).rgb * k) / (s.a + k);
 }
 
+/// How much of her brightness a very dark scene leaves her (NightKeep). Both must be dark: the light about her (`lum`,
+/// from where LightMatch's floor begins, 0.42 x 0.42, down to 0.08) and the picture as a whole (`mean`: Astroneer's
+/// night 0.13, its day and Satisfactory's 0.25 and up) - a black floor in a bright room is no night.
+float night_keep(float lum, float mean)
+{
+	const float dark = (1.0 - smoothstep(0.08, 0.176, lum)) * (1.0 - smoothstep(0.16, 0.24, mean));
+	return lerp(1.0, NightKeep, dark);
+}
+
 /// Her own shading stays; the game's local light darkens and tints her a little, its grade colours her, its fog too.
 float3 relight(float3 c, float2 uv, float z)
 {
@@ -877,7 +896,7 @@ float3 relight(float3 c, float2 uv, float z)
 	const float lum = luma(L);
 	const float gain = clamp(lum / LightReference, 0.42, max(LightGainMax, 1.0)); // the darkening is never capped
 	const float3 M = tex2Dfetch(sAstraLightMean, int2(0, 0)).rgb;
-	c = lerp(c, c * gain * light_tint(L, lum, M), LightMatch);
+	c = lerp(c, c * gain * light_tint(L, lum, M), LightMatch) * night_keep(lum, luma(M));
 	const float3 grade = clamp(lerp(1.0, M / max(luma(M), 1e-3), 0.6), 0.6, 1.6);
 	// before a tonemapper the game's own grade colours her - unless its measured curve, inverted, undid it (tone_measured)
 	c = lerp(c, c * grade, AstraHdr && !tone_measured() ? 0.0 : GradeMatch);

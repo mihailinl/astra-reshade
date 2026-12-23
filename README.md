@@ -190,7 +190,7 @@ astra_provider_look(head);             // the PLAYER's head, when the camera is 
 
 A game whose integration needs more of the compositor (the game's UI laid back over her, another mod's world in front
 of her) ships its own `AstraGame.fxh` beside `AstraPassthrough.fx`, in place of the foundation's empty one: the hooks
-are listed at the top of the effect.
+are listed at the top of the effect. The Unreal runner's is `runners/unreal/AstraGame.fxh`: she is darker at night there.
 
 ## Install
 
