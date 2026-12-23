@@ -7,7 +7,7 @@
 #
 # - she vanishes in a glitch where she stood (`teleport_out`) and arrives in one (`teleport_in`);
 # - a change of character glitches her away and the new one in the same way (`change_cover`);
-# - and, resting, she glitches now and then — for a moment every several seconds.
+# - and, resting, she glitches now and then — for a moment, every minute or two.
 #
 # The glitch is the engine's `kind = "glitch"` (astra-companion config-manifest §2.6e), made of her
 # own picture only: it lags (`lag` — the add-on turns the old picture with the game's camera), a
@@ -37,7 +37,7 @@
 name    = "Cyberpunk 2077: glitches"
 kind    = "vrm"
 uid     = "astra.cyberpunk2077/glitch"
-version = "0.9.0"
+version = "0.9.1"
 owner   = "integration:astra.cyberpunk2077"
 games   = ["astra.cyberpunk2077"]
 
@@ -91,7 +91,8 @@ blocks = 9.0
 dissolve = [0.0, 1.0]
 dissolve_time = 0.12
 
-# Now and then: a glitch of 0.35–0.9 s every 5–12 s, for as long as she rests.
+# Now and then: a glitch of 0.35–0.45 s every 60–120 s, for as long as she rests (petted, she is in another state). Every 5–12 s it read as her picture
+# breaking: her frame rate was blamed for it.
 [effects.glitch_flicker]
 kind = "glitch"
 fade_in = 0.0
@@ -103,8 +104,8 @@ lag = [0.05, 0.15]
 echo = 0.55
 mosh = 0.18
 blocks = 10.0
-burst = [0.35, 0.9]
-every = [5.0, 12.0]
+burst = [0.35, 0.45]
+every = [60.0, 120.0]
 
 # ── What her interaction graph plays here ─────────────────────────────────────
 # The pack below has the states and the edges into them (`none` → `teleport_out` on
