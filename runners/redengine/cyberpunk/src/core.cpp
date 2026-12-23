@@ -133,10 +133,12 @@ struct Settings
 	// (one tick-gap old) took the previous tick's camera or this one's by chance: 9 px rms, jumps of 30-80 px
 	int present = 0;
 	int present_timing = 0; // debug: log how ticks and Presents interleave (every 10 s)
-	// the sun from the game's clock (common/sun.hpp): its path fitted to the game's own sun disc, seen live 2026-12-06 at
-	// 8:32, 12:25 and 17:02: within 3 degrees all day (34/15 was 8 off at 17:00); no astronomical path fits all three exactly
+	// the sun from the game's clock (common/sun.hpp), on the game's own path: Night City's environment
+	// (cp2077_master_env_ep1_v006.env, GlobalLightingTrajectoryOverride) says latitude 35, summer, no turn, and a summer's
+	// declination is 23.44. 42/24, fitted to the disc before, was 3 degrees off in the morning: with the sun 18 degrees up the
+	// edge of a 15 m high bridge's shade was 6 m from where the game drew it
 	int sun = 1;            // 0: no sun is sent (her light from the picture, no shadow)
-	astra::sun::Path sun_path{ 42, 24, 0, 12 };
+	astra::sun::Path sun_path{ 35, 23.44, 0, 12 };
 	int moon_shadow = 0;    // Night City's nights are lit by the city, not the moon: no moon shadow
 	float sun_hour = -1;    // debug: >= 0 is the clock the sun is computed for, whatever the game's says
 	int sun_lit = 0;        // debug: 1 counts her in the sun's light wherever she stands (the sun view is sent: its
@@ -190,8 +192,8 @@ void read_settings()
 	g_set.present = static_cast<int>(ini_float(L"camera", L"Present", 0, p));
 	g_set.present_timing = static_cast<int>(ini_float(L"debug", L"PresentTiming", 0, p));
 	g_set.sun = static_cast<int>(ini_float(L"sun", L"Sun", 1, p));
-	g_set.sun_path.lat = ini_float(L"sun", L"Latitude", 42, p);
-	g_set.sun_path.decl = ini_float(L"sun", L"Declination", 24, p);
+	g_set.sun_path.lat = ini_float(L"sun", L"Latitude", 35, p);
+	g_set.sun_path.decl = ini_float(L"sun", L"Declination", 23.44f, p);
 	g_set.sun_path.yaw = ini_float(L"sun", L"Yaw", 0, p);
 	g_set.sun_path.noon = ini_float(L"sun", L"Noon", 12, p);
 	g_set.moon_shadow = static_cast<int>(ini_float(L"sun", L"MoonShadow", 0, p));
@@ -1083,14 +1085,14 @@ double sky_clear()
 	return clear;
 }
 
-// Is (x, y, z) - her chest - in the light from `toward` (Z up)? A ray 150 m toward it through the Static and Terrain
-// groups (a building, an overpass, a hill). -1: no raycast to ask.
+// Is (x, y, z) in the light from `toward` (Z up)? A ray 300 m toward it (a low sun is hidden by what is far) through
+// the Static and Terrain groups (a building, an overpass, a hill). -1: no raycast to ask.
 double in_light(IScriptable *sq, double x, double y, double z, const double toward[3])
 {
 	if (!sq || !g_b.raycast)
 		return -1;
 	Vector4 a{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z), 1.0f };
-	Vector4 b{ static_cast<float>(x + toward[0] * 150), static_cast<float>(y + toward[1] * 150), static_cast<float>(z + toward[2] * 150),
+	Vector4 b{ static_cast<float>(x + toward[0] * 300), static_cast<float>(y + toward[1] * 300), static_cast<float>(z + toward[2] * 300),
 		1.0f };
 	static const char *const kGroups[] = { "Static", "Terrain" };
 	for (const char *gname : kGroups)
@@ -1105,7 +1107,7 @@ double in_light(IScriptable *sq, double x, double y, double z, const double towa
 }
 
 // The game's sun (or moon) for her light and her shadow: from the game's clock and its sky, and whether it reaches her
-// (a ray from her chest, 4 times a second)
+// (rays up her body, one every 40 ms: `sun::Reach`)
 void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z)
 {
 	if (!g_set.sun || !g_addon.light)
@@ -1126,13 +1128,28 @@ void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z)
 		logf("the game's clock set to %.2f h (%d s): %s", g_set.set_hour, to, ok ? "done" : "FAILED");
 	}
 	static ULONGLONG ray_at = 0, said = 0;
-	static double in_sun = -1;
+	static astra::sun::Reach reach;
+	static double at[3] = {}, in_sun = -1;
 	const ULONGLONG now = GetTickCount64();
 	astra::sun::Light l = astra::sun::light_at(g_set.sun_path, hour, sky_clear(), -1, g_set.moon_shadow != 0);
-	if (now >= ray_at)
+	if (std::hypot(x - at[0], y - at[1], z - at[2]) > 2.0) // she was put somewhere else, not walked there
+		reach.forget();
+	at[0] = x, at[1] = y, at[2] = z;
+	if (g_set.sun_lit)
+		in_sun = 1.0;
+	else if (now >= ray_at || !reach.full())
 	{
-		ray_at = now + 250;
-		in_sun = g_set.sun_lit ? 1.0 : in_light(sq, x, y, z + 1.2, l.toward);
+		ray_at = now + 40;
+		do
+		{
+			double from[3];
+			reach.next_from(l.toward, from);
+			const double lit = in_light(sq, x + from[0] * g_set.scale, y + from[1] * g_set.scale, z + from[2] * g_set.scale, l.toward);
+			if (lit < 0)
+				break;
+			reach.say(lit > 0.5);
+		} while (!reach.full());
+		in_sun = reach.part();
 	}
 	if (in_sun >= 0)
 		l.visible *= static_cast<float>(in_sun);
@@ -1142,7 +1159,7 @@ void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z)
 	if (now >= said)
 	{
 		said = now + 2000;
-		logf("  %s at %.2f h: azimuth %.1f (from +y, toward +x), %.1f up | in its light %.0f -> intensity %.2f, shadow %.2f",
+		logf("  %s at %.2f h: azimuth %.1f (from +y, toward +x), %.1f up | in its light %.2f -> intensity %.2f, shadow %.2f",
 			l.moon ? "the moon" : "the sun", hour, std::atan2(l.toward[0], l.toward[1]) * 180.0 / astra::sun::PI,
 			std::asin(std::clamp(l.toward[2], -1.0, 1.0)) * 180.0 / astra::sun::PI, in_sun, l.intensity, l.visible);
 	}

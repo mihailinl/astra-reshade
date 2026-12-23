@@ -145,6 +145,50 @@ inline Light light_at(const Path &p, const std::vector<Mark> &marks, double hour
 	return light_toward(t, given, clear, in_sun, moon_shadow);
 }
 
+/// How much of her the light reaches, 0..1: rays toward it from points up her body on both her sides, one at a time in
+/// turn. One ray from her chest said all or nothing, so at the edge of a bridge's shade her whole shadow came and went.
+/// The turn of all of them is the time the answer takes to change.
+class Reach
+{
+public:
+	static constexpr int kRays = 8;
+
+	/// Where the next ray starts, from her feet (Z up, metres at her natural size): up her body, 0.2 m to a side across
+	/// the light.
+	void next_from(const double toward[3], double from[3]) const
+	{
+		const double flat = std::hypot(toward[0], toward[1]);
+		const double side = (m_next & 1) ? 0.2 : -0.2;
+		from[0] = flat > 1e-6 ? -toward[1] / flat * side : side;
+		from[1] = flat > 1e-6 ? toward[0] / flat * side : 0.0;
+		from[2] = 0.15 + 0.45 * (m_next / 2);
+	}
+	/// That ray's answer.
+	void say(bool lit)
+	{
+		m_lit[m_next] = lit;
+		m_next = (m_next + 1) % kRays;
+		if (m_said < kRays)
+			++m_said;
+	}
+	/// Every ray has been asked where she stands now.
+	bool full() const { return m_said == kRays; }
+	/// She is somewhere else: what the rays said is of another place.
+	void forget() { m_said = 0, m_next = 0; }
+	/// The part of the rays that reached the light; < 0 with none asked.
+	double part() const
+	{
+		int lit = 0;
+		for (int i = 0; i < m_said; ++i)
+			lit += m_lit[i];
+		return m_said ? double(lit) / m_said : -1.0;
+	}
+
+private:
+	bool m_lit[kRays] = {};
+	int m_next = 0, m_said = 0;
+};
+
 inline Light light_toward(const double toward_sun[3], double given, double clear, double in_sun, bool moon_shadow)
 {
 	Light l;
