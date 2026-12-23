@@ -3032,6 +3032,20 @@ do
         end
         return her, p, said, downs
     end
+    -- the add-on's sign that her engine takes the rests: the pipe opened, then busy, then not there
+    local real_open, answers, asked = io.open, {}, nil
+    io.open = function(name, mode) asked = name .. " " .. mode; return table.unpack(answers, 1, 3) end
+    local closed = false
+    answers = { { close = function() closed = true end } }
+    check(M.engine_rests() and closed and asked == [[\\.\pipe\astra-provider-rests rb]], "away: the sign is there, and let go of")
+    answers = { nil, "Invalid argument", 22 }
+    check(M.engine_rests(), "away: the sign is there though busy")
+    answers = { nil, "No such file or directory", 2 }
+    check(not M.engine_rests(), "away: no sign, an engine that takes no rests")
+    local _, _, none = away(nil, 1200, 7919)
+    io.open = real_open
+    check(#none == 0, "away: an engine that takes no rests is asked for none")
+    M.engine_rests = function() return true end
     local function at_wall(d) return d.token == "rest_wall" or d.token == "rest_lean" end
     local _, _, said = away(nil, M.AFK_AFTER - 1, 7)
     check(#said == 0, "away: nothing before he has been away a while")

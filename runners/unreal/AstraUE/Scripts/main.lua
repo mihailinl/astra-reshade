@@ -21,6 +21,7 @@
 local M = {}
 
 M.PIPE = [[\\.\pipe\astra-provider]]
+M.RESTS_PIPE = M.PIPE .. "-rests"
 M.INTEGRATION = "astra.unreal"
 
 -- the follow brain (UE centimetres, seconds): Astra's companion brain, the same in every game - the Unity foundation's
@@ -244,8 +245,8 @@ M.TRAIL_THERE = 40.0            -- a crumb is reached this near: she looks for t
 -- while he is away from the keyboard (he stands and his view does not move): she sits down, by a wall when one is
 -- near, or does something of her own: she comes up to his lens (rest_camera), or warms up where she stands (rest_play).
 -- What a rest LOOKS like is her animation set's (the tokens rest_floor, rest_lie, rest_wall, rest_lean, rest_camera,
--- rest_play, rest_end): an engine that does not know them leaves her standing there. What she seldom does is what is
--- worth seeing: more often it soon grates.
+-- rest_play, rest_end). One that does not know them, or was told she may not, is not asked (M.engine_rests): she strolls
+-- as ever. What she seldom does is what is worth seeing: more often it soon grates.
 M.REST = true
 M.AFK_AFTER = 45.0              -- seconds he stood without moving his view
 M.AFK_TURN = 5.0                -- degrees: his view moved
@@ -1615,9 +1616,17 @@ local function go_rest(s, to)
     s.roam_left = hypot(to.x - s.x, to.y - s.y) / s.roam_speed + 4
 end
 
+--- Does her engine take the rests? The add-on holds a pipe of this name while it does. It is only looked for, never read
+--- (a read would hold the game up): the first look opens it, the next ones find it busy; without it there is no such file.
+function M.engine_rests()
+    local f, _, why = io.open(M.RESTS_PIPE, "rb")
+    if f then f:close() end
+    return f ~= nil or (why ~= nil and why ~= 2)
+end
+
 --- A stroll is due and he is away: now and then something else. True when she took it up (her mode is set).
 local function pick_rest(s, p, sweep, ground, keep, roam_radius, ds)
-    if not M.REST or (s.away_for or 0) < M.AFK_AFTER then return false end
+    if not M.REST or (s.away_for or 0) < M.AFK_AFTER or not M.engine_rests() then return false end
     local r = rand01(s)
     if r < M.REST_CHANCE then
         if (s.rest_again or 0) > 0 then return false end

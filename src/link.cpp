@@ -168,6 +168,26 @@ namespace enginelink
 				map_again("the hello asking for a larger ring could not be queued");
 		}
 
+		/// The pipe \\.\pipe\astra-provider-rests, there while her engine does the rests and gone otherwise. Nothing is
+		/// said over it and nobody serves it: a provider at the pipe can only write (a read would hold its game up), but
+		/// it sees at once whether a name is there.
+		void rests_sign(bool on)
+		{
+			static HANDLE sign = INVALID_HANDLE_VALUE;
+			if (on == (sign != INVALID_HANDLE_VALUE))
+				return;
+			if (!on)
+			{
+				CloseHandle(sign);
+				sign = INVALID_HANDLE_VALUE;
+				return;
+			}
+			sign = CreateNamedPipeW(L"\\\\.\\pipe\\astra-provider-rests", PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+				PIPE_UNLIMITED_INSTANCES, 0, 0, 0, nullptr);
+			if (sign == INVALID_HANDLE_VALUE)
+				logf("link: the sign that she can rest cannot be put up (error %lu)", GetLastError());
+		}
+
 		/// The engine refused this connection's hello (an `error` before any reply: its games paused after a crash, a
 		/// wrong token). It closes the socket and the client would reconnect at once - so the socket is stopped and
 		/// started again when the back-off ends (2 s, doubling to 30 s).
@@ -179,6 +199,7 @@ namespace enginelink
 			if (g_stopper.joinable())
 				g_stopper.join();
 			g_parked = true;
+			rests_sign(false);
 			g_stopper = std::thread([] { g_ws.stop(); });
 		}
 
@@ -215,6 +236,7 @@ namespace enginelink
 			provider::state().touch_taken = g_capsTouch;
 			const hello_rules::Reply reply = hello_rules::read_reply(m);
 			g_bonesRev = reply.bones_rev;
+			rests_sign(reply.rests);
 			g_asked.answered(reply);
 			g_backoff.answered();
 			g_helloUnanswered = false;
@@ -277,6 +299,7 @@ namespace enginelink
 		if (g_stopper.joinable())
 			g_stopper.join();
 		g_ws.stop();
+		rests_sign(false);
 		g_opened = false; // the next start() re-arms the camera gate (passes at once if a camera already came)
 	}
 
@@ -369,6 +392,7 @@ namespace enginelink
 		if (!g_ws.connected())
 		{
 			g_answered = false;
+			rests_sign(false);
 			return;
 		}
 		// no provider has EVER sent a camera (pipe or in-process: both push into ps.cameras) - this game's picture
@@ -400,6 +424,7 @@ namespace enginelink
 			g_capsLight = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = g_capsRebase = g_capsStance = false;
 			g_epochKnown = false;
 			provider::state().touch_taken = false;
+			rests_sign(false);
 			g_bonesRev = 0;
 			g_timeSaid = std::numeric_limits<float>::quiet_NaN();
 			g_touchSaid = false;
