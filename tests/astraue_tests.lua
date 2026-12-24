@@ -3359,6 +3359,55 @@ do
         end
         check(went >= 20 and past == 0, string.format("away: her way to a rest keeps off his camera (%d ways, %d past it)", went, past))
     end
+    -- he is in a shelter, his camera 19 m off it: what stands behind it is in the picture and yet out of sight
+    do
+        local function shelter(all)
+            return function(p)
+                p.lens = { x = -1900, y = 0, z = 400, yaw = 0, pitch = -10 }
+                p.sees = function(x, y, z)
+                    if all then return false end
+                    if x <= -250 then return true end
+                    local t = (-250 + 1900) / (x + 1900) -- where the line meets the shelter's near side
+                    return math.abs(y * t) > 250 or 400 + (z - 400) * t > 500
+                end
+            end
+        end
+        local rests, hidden, ends, behind, none, walked = 0, 0, 0, 0, 0, 0
+        for seed = 1, 6 do
+            local mode
+            local _, p, _, downs = away(nil, 1200, seed * 104729, { each = function(p, _, her)
+                shelter(false)(p)
+                if mode ~= "roam" and her.mode == "roam" and her.rest_to == nil then
+                    ends = ends + 1
+                    if not p.sees(her.roam_x, her.roam_y, M.CHEST_STANDING) then behind = behind + 1 end
+                end
+                mode = her.mode
+            end })
+            for _, d in ipairs(downs) do
+                if d.token ~= "rest_camera" then
+                    rests = rests + 1
+                    if not p.sees(d.x, d.y, M.CHEST_SITTING) then hidden = hidden + 1 end
+                end
+            end
+            local last
+            local _, _, _, blind = away(nil, 600, seed * 7919, { each = function(p, _, her)
+                shelter(true)(p)
+                if her.mode == "roam" and last ~= "roam" then walked = walked + 1 end
+                last = her.mode
+            end })
+            for _, d in ipairs(blind) do if d.token ~= "rest_camera" then none = none + 1 end end
+        end
+        check(rests >= 8 and hidden == 0, string.format("away: no rest behind the shelter he is in (%d rests, %d hidden)", rests, hidden))
+        check(ends >= 40 and behind <= ends * 0.05, string.format("away: nor is a stroll sent there (%d strolls, %d hidden)", ends, behind))
+        check(none == 0 and walked >= 40, string.format("away: with every place hidden she rests nowhere and strolls on (%d rests, %d strolls)", none, walked))
+        -- his own eyes: he turns his head, nothing is asked
+        local asked = 0
+        local _, _, _, downs = away(nil, 600, 104729, { each = function(p)
+            p.lens = { x = p.x, y = p.y, z = 160, yaw = 0, pitch = 0 }
+            p.sees = function() asked = asked + 1 return false end
+        end })
+        check(#downs > 0 and asked == 0, string.format("away: from his own eyes the sight is not asked for (%d rests, %d looks)", #downs, asked))
+    end
     -- on the lid of a box: no room to sit, and she does not choose it; on the floor she does
     local lid = function(x, y) return math.max(math.abs(x - 200), math.abs(y)) < 15 and 18 or 0 end
     local on_lid, hill = 0, 0
