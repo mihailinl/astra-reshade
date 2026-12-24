@@ -54,7 +54,7 @@ end
 
 -------------------------------------------------------------------------------- the follow brain
 -- Astra's companion brain (runners/redengine/common/follow.hpp, the Unity foundation's Follower.cs) in UE centimetres.
--- The owner, 2026-12-06: her following in every game is this brain, not a spot 1.4 m behind him that turned with his
+-- Her following in every game is this brain, not a spot 1.4 m behind him that turned with his
 -- body; her running natural (no sprint from a stand); her teleport in a puff of smoke where she vanishes and appears.
 local function fresh_her() return { placed = false, x = 0, y = 0, z = 0, yaw = 0 } end
 local function dist(her, p) return math.sqrt((her.x - p.x) ^ 2 + (her.y - p.y) ^ 2) end
@@ -126,16 +126,15 @@ do
 end
 
 do
-    -- her GAIT (the owner, 2026-12-06: «вместо того чтобы плавно разгоняться когда отстаёт, она делает это очень быстро
-    -- ... слишком большую скорость развивает»): he sprints off at 400 cm/s from a stand - she speeds up at most ACCEL_TOP,
-    -- the change ramping in, never more than CATCH_UP_TOP faster than him, and is beside him in the end
+    -- her GAIT: left behind, she gathers speed smoothly, no dash. He runs off at 350 cm/s from a stand - she speeds up at most ACCEL_TOP,
+    -- the change ramping in, never past her run, and is beside him in the end
     local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
     M.follow(her, p, 1 / 60)
     for _ = 1, 60 do M.follow(her, p, 1 / 60) end
     local worst_acc, worst_jerk, fastest, last_v, last_a, at_07 = 0, 0, 0, her.v, 0, nil
     local set_off
     for i = 1, 12 * 60 do
-        p.x = p.x + 400 / 60
+        p.x = p.x + 350 / 60
         M.follow(her, p, 1 / 60)
         local a = (her.v - last_v) * 60
         worst_acc = math.max(worst_acc, a)
@@ -148,7 +147,7 @@ do
     check(worst_acc <= M.ACCEL_TOP + 1e-6, string.format("sprint after him: she speeds up at most ACCEL_TOP (%.0f cm/s^2)", worst_acc))
     check(worst_jerk <= M.JERK_UP + 1e-3, string.format("sprint after him: her speeding up comes in gently, at most JERK_UP (%.0f cm/s^3)", worst_jerk))
     check(at_07 ~= nil and at_07 <= 0.7 * M.ACCEL_TOP, string.format("sprint after him: 0.7 s after she sets off she is not running yet (%.0f cm/s; Unity's old law: 700)", at_07 or -1))
-    check(fastest <= 400 + M.CATCH_UP_TOP, string.format("sprint after him: never more than CATCH_UP_TOP faster than him (fastest %.0f cm/s)", fastest))
+    check(fastest <= M.RUN_TOP + 1e-6, string.format("sprint after him: never past her run (fastest %.0f cm/s)", fastest))
     check(dist(her, p) < 350, string.format("sprint after him: beside him in the end (%.0f cm)", dist(her, p)))
 
     -- he stops dead: she slows at most BRAKE, comes to a stand near him (not in him) and turns to him (strolls aside)
@@ -165,7 +164,7 @@ do
     check(her.speed == 0 and her.mode == "idle" and dist(her, p) >= M.KEEP - 1, string.format("he stops: she stands near him (%s, %.0f cm)", her.mode, dist(her, p)))
     check(adiff(her.yaw, math.deg(math.atan(p.y - her.y, p.x - her.x))) <= 12, "he stops: she turns to him")
 
-    -- the top-speed rule: a vehicle at 900 cm/s - she is a little faster than MAX_SPEED (at most 1.25x), never more
+    -- a vehicle at 900 cm/s: she runs at her fastest, never more
     local fastest2 = 0
     p.vx = 900
     for _ = 1, 10 * 60 do
@@ -173,7 +172,7 @@ do
         M.follow(her, p, 1 / 60)
         fastest2 = math.max(fastest2, her.v)
     end
-    check(fastest2 <= M.MAX_SPEED * 1.25 + 1e-6 and fastest2 > M.MAX_SPEED, string.format("a vehicle: her top speed is 1.25 x MAX_SPEED (%.0f cm/s)", fastest2))
+    check(fastest2 <= M.RUN_TOP + 1e-6 and fastest2 > M.RUN_TOP - 1, string.format("a vehicle: she runs at her fastest (%.0f cm/s)", fastest2))
 end
 
 do
@@ -297,7 +296,7 @@ end
 
 do
     -- a stroll whose end is BEHIND her (she faces him, it lies the other way): she turns on the spot and goes - her heading
-    -- was taken from her facing again every frame she meant to go, and 7 strolls of 60 never started (2026-12-06) - and
+    -- was taken from her facing again every frame she meant to go, and 7 strolls of 60 never started - and
     -- she stops at its end, not past it (she still walked ~70 cm/s where a stroll ended and ran 30-50 cm on)
     local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
     M.follow(her, p, 1 / 60)
@@ -331,21 +330,21 @@ do
         for _ = 1, 30 do M.follow(her, p, 1 / 60) end
         return her.puffs_out - out0, t, dist(her, p), said
     end
-    local puffs, t, d, said = stop_with_her_behind(1500)
+    local puffs, t, d, said = stop_with_her_behind(2000)
     check(said ~= nil and said:find("(a: he stood", 1, true) ~= nil and said:find("m from her place", 1, true) ~= nil,
         "the puff says which rule, how far, his pace and hers: " .. tostring(said))
     check(puffs == 1 and t < 0.1 and d < 500,
-        string.format("15 m behind while he stands: put near him in a puff at once (%.2f s, %.0f cm away)", t, d))
+        string.format("20 m behind while he stands: put near him in a puff at once (%.2f s, %.0f cm away)", t, d))
     puffs = stop_with_her_behind(600)
     check(puffs == 0, "6 m behind when he stops: she walks up, no puff")
-    -- he walks with her beside him, she is left 15 m behind, and he stops: the puff waits for his stop to hold
+    -- he walks with her beside him, she is left 20 m behind, and he stops: the puff waits for his stop to hold
     local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 300, vy = 0, falling = false }
     M.follow(her, p, 1 / 60)
     for _ = 1, 120 do
         p.x = p.x + 5
         M.follow(her, p, 1 / 60)
     end
-    her.x, her.mode = p.x - 1500, "follow"
+    her.x, her.mode = p.x - 2000, "follow"
     p.vx = 0
     local out0, at = her.puffs_out, nil
     for i = 1, 180 do
@@ -353,7 +352,7 @@ do
         if at == nil and her.puffs_out > out0 then at = i / 60 end
     end
     check(at ~= nil and at >= M.FAR_STOPPED and at < M.FAR_STOPPED + 1.5,
-        string.format("15 m behind when he stops walking: one puff once his stop holds (%s s)", at and string.format("%.2f", at) or "-"))
+        string.format("20 m behind when he stops walking: one puff once his stop holds (%s s)", at and string.format("%.2f", at) or "-"))
 end
 
 do
@@ -412,16 +411,75 @@ do
     end
     local closed, top, puffs = chase(782, 1000, 3, 2.25)
     check(closed > 400 and puffs == 0, string.format("10 m further behind a big player's 7.8 m/s walk: %.1f m closed in 3 s, no puff (a standard + 100 closes under 3)", closed / 100))
-    check(top <= M.MAX_SPEED * 1.25 * 2.25 + 1, string.format("... never faster than 1.25 x MAX_SPEED times his size (%.0f cm/s)", top))
+    check(top <= M.RUN_TOP * 2.25 + 1, string.format("... never past her run beside a big player (%.0f cm/s)", top))
     closed, top = chase(400, 1000, 3, 1)
-    check(top <= M.MAX_SPEED + 1, string.format("10 m behind a standard 4 m/s runner she keeps to MAX_SPEED (%.0f cm/s)", top))
-    -- her run looks natural only up to RUN_TOP times her size: behind a big player's 13.3 m/s run she runs at most that
+    check(top <= M.RUN_TOP + 1, string.format("10 m behind a standard 4 m/s runner she keeps to her run (%.0f cm/s)", top))
+    -- beside a big player her run is held to RUN_TOP times her size: behind a big player's 13.3 m/s run she runs at most that
     -- and falls behind (later put near him), never sprints after him; beside a standard player nothing changes
     local _, top133 = chase(1330, 0, 8, 2.26)
     check(top133 <= M.RUN_TOP * 2.26 + 1 and top133 >= M.RUN_TOP * 2.26 - 50,
         string.format("behind a 2.26 player's 13.3 m/s run she runs at her natural top, %.0f cm/s (%.0f)", top133, M.RUN_TOP * 2.26))
     local _, top8 = chase(800, 1000, 4, 1)
-    check(top8 >= M.MAX_SPEED * 1.25 - 1, string.format("behind a standard 8 m/s runner her top is still 1.25 x MAX_SPEED (%.0f cm/s)", top8))
+    check(top8 <= M.RUN_TOP + 1 and top8 >= M.RUN_TOP - 5, string.format("behind a standard 8 m/s runner she runs at her fastest (%.0f cm/s)", top8))
+    -- beside a walker, out of step with him by a little, she jogs: no run to catch him up
+    _, top = chase(300, 200, 6, 1)
+    check(top <= M.JOG + 1 and top > 300, string.format("2 m further behind a 3 m/s walk she jogs (%.0f cm/s)", top))
+    -- a minute's straight run in the open: at 5 m/s she stays with him, never in a puff; at 6 she seldom is
+    for _, c in ipairs({ { 500, 0 }, { 600, 2 } }) do
+        local her, p, now = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0
+        for _ = 1, 120 do now = now + 1 / 60 M.follow(her, p, 1 / 60, now) end
+        local out = her.puffs_out
+        for _ = 1, 3600 do
+            now, p.x = now + 1 / 60, p.x + c[1] / 60
+            M.follow(her, p, 1 / 60, now)
+        end
+        check(her.puffs_out - out <= c[2], string.format("a minute behind a %d cm/s run: %d puffs", c[1], her.puffs_out - out))
+    end
+    -- he runs at 6 m/s for 8 s and stands 5, again and again: she jogs up to him each time, no puff
+    do
+        local her, p, now = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0
+        for _ = 1, 120 do now = now + 1 / 60 M.follow(her, p, 1 / 60, now) end
+        local out = her.puffs_out
+        for i = 1, 130 * 60 do
+            now = now + 1 / 60
+            if i / 60 % 13 < 8 then p.x = p.x + 600 / 60 end
+            M.follow(her, p, 1 / 60, now)
+        end
+        check(her.puffs_out == out, string.format("he runs and stops, ten times over: %d puffs", her.puffs_out - out))
+    end
+end
+
+do
+    -- STANDING ABOUT beside him: slow strolls that keep clear of him, and never one the moment after she turned to him
+    local slowest, fastest, nearest, strolls, soonest = 1e9, 0, 1e9, 0, 1e9
+    for seed = 1, 4 do
+        local her, p, now, turned = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0, nil
+        her.rng = seed * 7919
+        local rest = M.REST
+        M.REST = false
+        for i = 1, 300 * 60 do
+            now = now + 1 / 60
+            -- he takes two quick steps about now and then: she turns to him for it
+            if i % 400 < 20 then p.x, p.y = p.x + (i % 800 < 400 and 3 or -3), p.y + (i % 1600 < 800 and 2 or -2) end
+            local mode = her.mode
+            M.follow(her, p, 1 / 60, now)
+            if her.turning then turned = now end
+            if mode ~= "roam" and her.mode == "roam" then
+                strolls = strolls + 1
+                slowest, fastest = math.min(slowest, her.roam_speed), math.max(fastest, her.roam_speed)
+                if turned then soonest = math.min(soonest, now - turned) end
+                -- the nearest her straight way comes to him
+                local dx, dy = her.roam_x - her.x, her.roam_y - her.y
+                local u = math.max(0, math.min(1, ((p.x - her.x) * dx + (p.y - her.y) * dy) / (dx * dx + dy * dy)))
+                local gap = math.sqrt((her.x + dx * u - p.x) ^ 2 + (her.y + dy * u - p.y) ^ 2)
+                nearest = math.min(nearest, gap - math.min(dist(her, p), M.KEEP + M.STROLL_CLEAR))
+            end
+        end
+        M.REST = rest
+    end
+    check(strolls > 40 and slowest >= 90 and fastest <= 130, string.format("strolls: a slow walk (%.0f to %.0f cm/s, %d of them)", slowest, fastest, strolls))
+    check(nearest >= -5.01, string.format("strolls: their way keeps clear of his personal space (%.1f cm)", nearest))
+    check(soonest >= M.LOOK_BEFORE_STROLL - 0.02 and soonest < 5, string.format("strolls: turned to him, she looks at him a moment first (%.2f s)", soonest))
 end
 
 do
@@ -538,7 +596,7 @@ do
     check(her.puffs_in == in0 + 1 and her.puffs_done == done0, "a teleport while her puff in settles: its teleport_done is cancelled, not thrown into the new puff")
     -- an arrival let go (teleport_done) in the very frame a new teleport begins: the done is written BEFORE the out -
     -- her engine folds a frame's cues and the last one wins, so a done after the out sent her back to rest and the
-    -- vanishing never showed (Cyberpunk, 2026-12-06: 2 teleports in ~10)
+    -- vanishing never showed (2 teleports in ~10)
     for _ = 1, 120 do
         if her.done_left > 0 and her.done_left <= 1 / 60 then break end
         M.follow(her, p, 1 / 60)
@@ -1051,7 +1109,7 @@ function make_world(opts)
     -- w.nav_calls: how many times FindPathToLocationSynchronously was actually invoked.
     local navsys = object({
         -- UE4SS checks a UFunction's arity: FindPathToLocationSynchronously takes FIVE (WorldContextObject, PathStart,
-        -- PathEnd, PathfindingContext, FilterClass) - a live Mecha Chameleon run, 2026-10-21: "UFunction expected 5
+        -- PathEnd, PathfindingContext, FilterClass) - Mecha Chameleon: "UFunction expected 5
         -- parameters, received 3" when the last two were left out
         FindPathToLocationSynchronously = function(_, ...)
             local n = select('#', ...)
@@ -1537,7 +1595,7 @@ do
 end
 
 -------------------------------------------------------------------------------- the fov she is drawn with: the game's own projection
--- The owner, 2026-10-20: "in Mecha Chameleon she is so small" (UE 5.6, its settings read "fov 90.0v"). A wrong axis
+-- Mecha Chameleon drew her far too small (UE 5.6, its settings read "fov 90.0v"). A wrong axis
 -- draws her ~0.56x (or 1.8x) her size; so the fov is measured from where the game itself projects two points.
 do
     -- the pure measure, against an independent pinhole: any pitch/yaw/roll, any fov, any pixel size or scale
@@ -1726,7 +1784,7 @@ end
 do
     -- her steps go by the game's frame time, not by when the tick happens to run: polled every 4 ms (no EngineTick) a
     -- tick lands anywhere in its frame - here the gaps alternate 4 and 29 ms while every frame is 1/60 s and he walks
-    -- evenly - and she moved by uneven steps and shook (the shake the owner saw in Cyberpunk, 2026-12-06)
+    -- evenly - and she moved by uneven steps and shook (as seen in Cyberpunk)
     local hers = {}
     run_frames({}, 600, function(w)
         w.delta = 1 / 60
@@ -1738,14 +1796,14 @@ do
             w.cam_loc = { X = x - 300, Y = 1800, Z = 260 }
         end
     end, hers)
-    -- the last 3 s: she walks beside him, step by step
-    local lo, hi = math.huge, 0
+    -- the last 3 s: she walks beside him, each step as long as the one before it
+    local hi, jump, last = 0, 0, nil
     for k = #hers - 180, #hers do
         local d = math.sqrt((hers[k][1] - hers[k - 1][1]) ^ 2 + (hers[k][2] - hers[k - 1][2]) ^ 2) * 100
-        lo, hi = math.min(lo, d), math.max(hi, d)
+        hi, jump, last = math.max(hi, d), math.max(jump, math.abs(d - (last or d))), d
     end
-    check(#hers >= 600 and hi > 3 and hi - lo < 0.15 * hi,
-        string.format("uneven ticks, even frames: her steps are even (%.2f-%.2f cm a frame)", lo, hi))
+    check(#hers >= 600 and hi > 3 and jump < 0.1,
+        string.format("uneven ticks, even frames: her steps are even (%.2f cm a frame at most, %.3f from one to the next)", hi, jump))
 end
 do
     -- first person (the camera at his head) or third: she is put at the same place, in front of him at a side - in a
@@ -1885,7 +1943,7 @@ end
 
 do
     -- the ground fix (B): an isolated prop (a crate/table/railing) near the player, who stays on the real
-    -- floor - she must not end up standing ON it (the owner, 2026-10-20: "sometimes stays on them"). Modelled
+    -- floor - she must not end up standing ON it (she sometimes stayed on them). Modelled
     -- as a solid with a top face and NO bottom face registered (world_with's "s[4] = nil": nothing reads back
     -- as a ceiling above it, exactly the isolated-prop case M.OBJECT_BAND targets - see update_ground's doc).
     local function world_with(solids)
