@@ -2232,6 +2232,29 @@ do
 end
 
 do
+    -- She is left far behind, down a hill, and put near him at its top: the sweeps for her place are cast at HIS height.
+    -- At hers they ran through the hill, no way was free, and she stood in his own spot.
+    local her, now, low = fresh_her(), 0, 0
+    local hill = function(x) return x > 2000 and 500 or 0 end
+    local ground = function(x, _, top, bottom)
+        local z = hill(x)
+        return z <= top and z >= bottom and z or nil
+    end
+    local sweep = function(_, _, x2) -- (the glue's own reads her height as it is at the call, too)
+        if her.z < hill(x2) - 50 then low = low + 1 return true, 0 end
+        return false
+    end
+    M.follow(her, { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 1 / 60, now, ground, sweep)
+    local p = { x = 6000, y = 0, z = 500, yaw = 0, vx = 0, vy = 0, falling = false }
+    for _ = 1, 60 do
+        now = now + 1 / 60
+        M.follow(her, p, 1 / 60, now, ground, sweep)
+    end
+    check(her.puffs_in == 2 and near(her.z, 500, 1), string.format("he is up a hill, far off: she is put up there (z %.0f, %s puffs)", her.z, tostring(her.puffs_in)))
+    check(dist(her, p) > M.NEAR_PLAYER and low == 0, string.format("...beside him, not in his own spot (%.0f cm off, %d sweeps under the ground)", dist(her, p), low))
+end
+
+do
     -- (P): he stands by a sealed wall (x in [100, 120]) for 2 minutes and she strolls about him. A stroll into the
     -- wall ends after STUCK_GIVEUP (she stands, never pressed against it until its 10 s are up); no stroll ever ends
     -- in a teleport (only coming along with him may); she never enters the wall; and the wall's slide never carries
