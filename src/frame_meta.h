@@ -68,6 +68,9 @@ namespace frame_meta
 	// its image (texels). The game adds its bloom over the scene colour IN its tonemapper, after her pass: a bright thing
 	// behind her glowed through her (Astroneer's blue rings) unless its bloom is dimmed where she covers it.
 	constexpr int kBloom = 25;
+	// x: how far her picture is a light (0 her body, 1 her star - ring.h kFlagLight - eased between: ease_light): not lit by
+	// the game's light, and never darkening what is behind it
+	constexpr int kLight = 26;
 
 	struct Values
 	{
@@ -98,7 +101,17 @@ namespace frame_meta
 		float touch[3] = {0, 0, 0}, touch_reach = 0.0f;
 		bool bloom = false;                          // the game's bloom is bound for this pass (hdr only)
 		float bloom_div = 0, bloom_w = 0, bloom_h = 0; // scene pixels per bloom texel; its image
+		float light = 0.0f;
 	};
+
+	constexpr double kLightMs = 250.0; // from her body to her star and back: at once, her brightness jumped as she turned
+
+	/// `was` moved toward what her picture is now, over kLightMs.
+	inline float ease_light(float was, bool light, double passed_ms)
+	{
+		const float step = float((passed_ms > 0.0 ? passed_ms : 0.0) / kLightMs);
+		return light ? (was + step < 1.0f ? was + step : 1.0f) : (was - step > 0.0f ? was - step : 0.0f);
+	}
 
 	inline void put(float *out, int texel, float x, float y, float z, float w)
 	{
@@ -150,5 +163,6 @@ namespace frame_meta
 		put(out, kTouch, v.touch[0], v.touch[1], v.touch[2], v.touch_reach);
 		const bool bloom = v.hdr && v.bloom;
 		put(out, kBloom, bloom ? 1.0f : 0.0f, bloom ? v.bloom_div : 0.0f, bloom ? v.bloom_w : 0.0f, bloom ? v.bloom_h : 0.0f);
+		put(out, kLight, v.light, 0.0f, 0.0f, 0.0f);
 	}
 }

@@ -143,6 +143,7 @@ static const int AstraFrameMotion = 22;
 static const int AstraFrameHerMoved = 23;
 static const int AstraFrameTouch = 24;
 static const int AstraFrameBloom = 25;
+static const int AstraFrameLight = 26;
 #define ASTRA_FRAME(i) tex2Dfetch(sAstraFrame, int2(i, 0))
 // drawn into the game's upscaler's input (before its antialiasing): each pixel is ONE sample of the frame, at its centre
 // moved by the upscaler's jitter, and the upscaler averages the samples over frames
@@ -1674,10 +1675,22 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	const float3 shaded = host * (1.0 - mask.y);
 	// (her colour is premultiplied: relight it as straight colour, then by her coverage again; before the tonemapper,
 	// into the scene's light)
-	const float3 lit = visible > 0.0 && astra.a > 1e-4 ? relight(astra.rgb / astra.a, uv, za) : 0.0;
+	// her star is a light, no surface: the game's light does not dim it, and its glow, a little under a bright sky's white,
+	// adds to what is behind it or leaves it - blended like her body it was a puff of grey smoke on the clouds (The Witcher 3)
+	const float light = ASTRA_FRAME(AstraFrameLight).x;
+	float3 lit = 0.0;
+	if (visible > 0.0 && astra.a > 1e-4)
+	{
+		const float3 own = astra.rgb / astra.a;
+		lit = lerp(relight(own, uv, za), own, light);
+	}
 	if (AstraHdr)
-		return float4(max(cover_scene(shaded, display_to_scene(lit), cover), 0.0), host4.a); // the game's UI comes after, over her
+	{
+		const float3 s = max(cover_scene(shaded, display_to_scene(lit), cover), 0.0);
+		return float4(lerp(s, max(s, shaded), light), host4.a); // the game's UI comes after, over her
+	}
 	float3 c = lit * astra.a * visible + shaded * (1.0 - cover);
+	c = lerp(c, max(c, shaded), light);
 #ifdef ASTRA_GAME_UI
 	// the game's UI back over her (the game composited it with its scene before she was drawn over that)
 	if (ASTRA_GAME_UI_ACTIVE && cover > 0.001)
