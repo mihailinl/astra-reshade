@@ -27,7 +27,9 @@
 #      quiet), what the REDengine providers tell her AI (common/link_facts.hpp) and the tools they run for it
 #      (common/link_tools.hpp, against Cyberpunk's astra-gi.toml) - native C++; then the add-on's real
 #      Link thread and socket against a stand-in daemon (tools/link-mock.py), built and skipped as tools/wstest.sh
-#      (tools/linktest.sh).
+#      (tools/linktest.sh);
+#  12. a game's end with the add-on's threads still running (src/process_end.h): no crash, and FreeLibrary still destroys
+#      the statics - tools/exittest.sh, built and skipped as tools/wstest.sh.
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 OUT="$HERE/build/tests"
@@ -78,6 +80,7 @@ cp "$HERE/shaders/AstraPassthrough.fx" "$HERE/tests/hooks/AstraGame.fxh" "$OUT/h
 "$HERE/tools/wstest.sh"
 "$HERE/tools/linktest.sh"
 "$HERE/tools/relinktest.sh"
+"$HERE/tools/exittest.sh"
 "$HERE/tools/proxytest.sh"
 # UE4SS's per-game data merged into full settings files (tools/ue4ss-game-configs.py), and the real one when staged
 python3 "$HERE/tests/game_configs_test.py" "$HERE"

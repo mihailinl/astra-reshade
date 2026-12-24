@@ -18,6 +18,7 @@
 #include "../../common/health_rules.hpp"
 #include "../../common/link_facts.hpp"
 #include "../../common/sun.hpp"
+#include "../../../../src/process_end.h" // the entry point: the scanner thread is never joined, and nothing destroys it
 
 #include <windows.h>
 #include <psapi.h>
