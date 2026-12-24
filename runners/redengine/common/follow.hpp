@@ -105,6 +105,8 @@ struct Player
 	double free_x = 0, free_y = 0;
 	// the game's word that where she stands NOW is blocked (inside a parked car, a wall): she leaves for a free spot
 	bool her_blocked = false;
+	bool has_out = false; // ...by the nearest free place to step out to (way_out), when the caller looked for one
+	double out_x = 0, out_y = 0;
 	// the game's word that the straight way from her to her goal (Her::goal_x/y, as step() left it) is blocked - a
 	// fence, a wall, a car - and the point she heads for instead (a point of his trail, a corner around it): find_way
 	bool has_way = false;
@@ -172,6 +174,7 @@ struct Trail
 {
 	static constexpr int MAX = 48;
 	static constexpr double STEP = 0.7, JUMP = 10.0; // a step of his longer than JUMP: a fast travel, a load - started over
+	static constexpr double CLIMB = 1.15; // ...and one steeper than any stair: a car's roof, a wall he climbed, not her way
 	double x[MAX] = {}, y[MAX] = {}, z[MAX] = {};
 	int n = 0, head = 0; // head: where the next point goes
 
@@ -183,7 +186,7 @@ struct Trail
 			const double d = std::hypot(px - x[last], py - y[last]);
 			if (d < STEP)
 				return;
-			if (d > JUMP)
+			if (d > JUMP || std::fabs(pz - z[last]) > CLIMB * d)
 				n = 0;
 		}
 		x[head] = px, y[head] = py, z[head] = pz;
@@ -208,12 +211,13 @@ enum class Way
 
 /// Her way from (hx, hy, hz) to her goal (gx, gy, gz), for a game that can only say whether ONE straight line is clear
 /// (`clear(x0, y0, z0, x1, y1, z1)`: a navmesh line test, rays at her knees and chest). The newest point of his trail
-/// she sees, and if none, a corner around: a point 2 or 4 m off the straight way, ±45° ... ±135°, that sees both her
-/// and the goal. `keep` (when has_keep): the point she heads for now, kept while she still sees it - a way does not
+/// she sees, and if none, a corner around: a point 2, 4 or 6 m from her, ±25° ... ±135° off the straight way, that sees both her
+/// and the goal; and if none, two corners, past the end of what stands between them (a parked car she stands beside,
+/// him on its other side: no one point sees both). `keep` (when has_keep): the point she heads for now, kept while she still sees it - a way does not
 /// flicker between two corners. At most `budget` line tests.
 template <class Clear>
 inline Way find_way(double hx, double hy, double hz, double gx, double gy, double gz, const Trail &trail, Clear clear, bool has_keep,
-	double kx, double ky, double kz, double &wx, double &wy, int budget = 16)
+	double kx, double ky, double kz, double &wx, double &wy, int budget = 48)
 {
 	if (clear(hx, hy, hz, gx, gy, gz))
 		return Way::Straight;
@@ -240,13 +244,13 @@ inline Way find_way(double hx, double hy, double hz, double gx, double gy, doubl
 	const double dx = gx - hx, dy = gy - hy, d = std::hypot(dx, dy);
 	if (d < 1e-3)
 		return Way::None;
-	static const double kTurns[] = { 45, -45, 90, -90, 135, -135 };
-	static const double kReach[] = { 2.0, 4.0 };
+	static const double kTurns[] = { 45, -45, 25, -25, 90, -90, 135, -135 };
+	static const double kReach[] = { 2.0, 4.0, 6.0 };
 	for (double r : kReach)
 		for (double t : kTurns)
 		{
 			if (budget < 2)
-				return Way::None;
+				break;
 			const double a = t * PI / 180.0, c = std::cos(a), sn = std::sin(a);
 			const double cx = hx + (dx * c - dy * sn) / d * r, cy = hy + (dx * sn + dy * c) / d * r;
 			budget -= 2;
@@ -256,7 +260,51 @@ inline Way find_way(double hx, double hy, double hz, double gx, double gy, doubl
 				return Way::Around;
 			}
 		}
+	static const double kAside[] = { 2.0, -2.0, 3.5, -3.5, 5.0, -5.0 };
+	for (double r : kAside)
+	{
+		if (budget < 1)
+			return Way::None;
+		const double ox = -dy / d * r, oy = dx / d * r;
+		--budget;
+		if (!clear(hx, hy, hz, hx + ox, hy + oy, hz))
+			continue;
+		if (budget < 2)
+			return Way::None;
+		budget -= 2;
+		if (clear(hx + ox, hy + oy, hz, gx + ox, gy + oy, gz) && clear(gx + ox, gy + oy, gz, gx, gy, gz))
+		{
+			wx = hx + ox, wy = hy + oy;
+			return Way::Around;
+		}
+	}
 	return Way::None;
+}
+
+/// Where she steps out to from a car she touches or a wall: the nearest place around her that is free and that she can
+/// walk straight to; of those as near, the one nearer her goal. From a car's edge she took too close (no line is clear
+/// from inside it): the nearest free place within a step. false: there is none.
+template <class Free, class Clear>
+inline bool way_out(const Her &s, Free is_free, Clear clear, double &x, double &y)
+{
+	static const double kReach[] = { 0.4, 0.8, 1.3 };
+	for (bool inside : { false, true })
+		for (double r : kReach)
+		{
+			if (inside && r > 1)
+				break;
+			double best = 1e18;
+			for (int i = 0; i < 8; ++i)
+			{
+				const double a = i * PI / 4, cx = s.x + r * std::cos(a), cy = s.y + r * std::sin(a);
+				const double left = std::hypot(s.goal_x - cx, s.goal_y - cy);
+				if (left < best && is_free(cx, cy) && (inside || clear(s.x, s.y, cx, cy)))
+					best = left, x = cx, y = cy;
+			}
+			if (best < 1e18)
+				return true;
+		}
+	return false;
 }
 
 /// His velocity measured from his own displacement over real time (averaged over ~50 ms).
@@ -777,7 +825,9 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	if (p.her_blocked)
 	{
 		// standing in a car or a wall: out to the nearest free spot the game found (else where she would appear)
-		if (p.has_free_spot)
+		if (p.has_out)
+			gx = p.out_x, gy = p.out_y;
+		else if (p.has_free_spot)
 			gx = p.free_x, gy = p.free_y;
 		else
 			appear_spot(s, p, gx, gy);

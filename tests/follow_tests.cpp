@@ -53,6 +53,64 @@ struct World
 	}
 };
 
+/// A parked car between them, asked about as core.cpp asks the game: spots four times a second, her way five times.
+struct Yard
+{
+	double cx = 0, cy = 0, hx = 1.0, hy = 2.35; // the car: its middle, its half sizes
+	Trail trail;
+	double spots_in = 0, way_in = 0, stuck = 0, wx = 0, wy = 0, inside = 0, touching = 0;
+	bool around = false;
+	Way way = Way::Straight;
+
+	bool car(double x, double y, double round) const { return std::fabs(x - cx) < hx + round && std::fabs(y - cy) < hy + round; }
+	/// The straight line at the height of her knees and chest: the car is 1.5 m high.
+	bool clear(double x0, double y0, double z0, double x1, double y1, double z1) const
+	{
+		for (int i = 0; i <= 400; ++i)
+		{
+			const double k = i / 400.0;
+			if (car(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, 0) && z0 + (z1 - z0) * k + 0.5 < 1.5)
+				return false;
+		}
+		return true;
+	}
+	void ask(Her &s, Player &p, double dt)
+	{
+		trail.add(p.x, p.y, p.z);
+		spots_in -= dt, way_in -= dt;
+		if (spots_in <= 0)
+		{
+			spots_in = 0.25;
+			double nx, ny;
+			nominal_spot(s, p, nx, ny);
+			auto is_free = [&](double x, double y) { return !car(x, y, 0.3) && clear(p.x, p.y, p.z, x, y, p.z); };
+			p.has_free_spot = !is_free(nx, ny) && free_spot_around(s, p, is_free, p.free_x, p.free_y);
+			p.her_blocked = car(s.x, s.y, s.speed > 0.2 ? 0.1 : 0.3);
+			p.has_out = p.her_blocked && way_out(s, [&](double x, double y) { return !car(x, y, 0.3); },
+				[&](double x0, double y0, double x1, double y1) { return clear(x0, y0, s.z, x1, y1, s.z); }, p.out_x, p.out_y);
+		}
+		p.way_stuck = p.her_blocked && !p.has_out &&
+			!clear(s.x, s.y, s.z, p.has_free_spot ? p.free_x : p.x, p.has_free_spot ? p.free_y : p.y, p.z);
+		p.has_way = false;
+		if (p.her_blocked)
+			return;
+		const bool on_way = std::hypot(s.goal_x - s.x, s.goal_y - s.y) > 0.3;
+		if (!on_way)
+			way = Way::Straight, stuck = 0;
+		else if (way_in <= 0)
+		{
+			way_in = 0.2;
+			auto line = [&](double x0, double y0, double z0, double x1, double y1, double z1) { return clear(x0, y0, z0, x1, y1, z1); };
+			way = find_way(s.x, s.y, s.z, s.goal_x, s.goal_y, p.z, trail, line, way == Way::Around, wx, wy, p.z, wx, wy);
+		}
+		stuck = on_way && way == Way::None ? stuck + dt : 0;
+		if (on_way && way != Way::Straight)
+			p.has_way = true, p.way_x = way == Way::Around ? wx : s.x, p.way_y = way == Way::Around ? wy : s.y;
+		if (stuck > STUCK_TIME)
+			p.way_stuck = true, stuck = 0, way = Way::Straight;
+	}
+};
+
 int main()
 {
 	Player cp; // Cyberpunk's numbers (core.cpp)
@@ -136,6 +194,55 @@ int main()
 				}
 				CHECK((s.teleports > put) == (rise == 0), "rise %.1f: put %d times", rise, s.teleports - put);
 			}
+	// he climbs over a parked car, or walks round it, and stands on its other side: she comes round it on her own feet
+	// (in the yard of 2026-12-24 she was put beside him in a puff each time)
+	int runs = 0, puffs = 0;
+	for (double hz : { 30.0, 60.0, 144.0 })
+		for (uint32_t seed = 1; seed <= 40; ++seed)
+			for (bool over : { true, false })
+				for (bool along : { true, false })
+				{
+					Player p = cp;
+					p.x = 0, p.y = 0;
+					Her s;
+					s.rng = seed * 7919;
+					Motion m;
+					Yard yard;
+					yard.cx = 0, yard.cy = 60;
+					const double dt = 1 / hz;
+					if (along)
+						std::swap(yard.hx, yard.hy);
+					for (double t = 0; t < 6; t += dt)
+						yard.ask(s, p, dt), step(s, p, m, dt, 0);
+					yard.cx = p.x, yard.cy = p.y + yard.hy + 1.2; // ...parked right before him
+					if (yard.car(s.x, s.y, 0.5))
+						continue; // on her: another test's business
+					const double beyond = yard.cy + yard.hy + 2.5, aside = yard.hx + 1.0;
+					const double route[][2] = { { over ? 0 : aside, yard.cy - yard.hy - 1.0 }, { over ? 0 : aside, beyond }, { 0, beyond } };
+					const int put = s.teleports;
+					size_t leg = 0;
+					double inside = 0;
+					for (double t = 0; t < 30; t += dt)
+					{
+						if (leg < 3)
+						{
+							const double dx = route[leg][0] - p.x, dy = route[leg][1] - p.y, d = std::hypot(dx, dy), go = kJog * dt;
+							if (d <= go)
+								p.x = route[leg][0], p.y = route[leg][1], ++leg;
+							else
+								p.x += dx / d * go, p.y += dy / d * go;
+						}
+						p.z = yard.car(p.x, p.y, 0) ? 1.5 : 0;
+						yard.ask(s, p, dt), step(s, p, m, dt, 0);
+						inside += yard.car(s.x, s.y, -0.15) ? dt : 0;
+					}
+					++runs, puffs += s.teleports - put;
+					// a corner of it taken too close may brush her as she passes, never more
+					CHECK(inside < 1.0, "over %d along %d: she was in the car for %.2f s", over, along, inside);
+					CHECK(std::hypot(p.x - s.x, p.y - s.y) < 6.5, "over %d along %d: %.1f m off", over, along, std::hypot(p.x - s.x, p.y - s.y));
+				}
+	std::printf("a car between them: %d runs, put beside him %d times\n", runs, puffs);
+	CHECK(puffs == 0, "a car between them: put beside him %d times in %d runs", puffs, runs);
 	std::printf(g_fail ? "follow tests: %d bad\n" : "follow tests: ok, %d bad\n", g_fail);
 	return g_fail ? 1 : 0;
 }

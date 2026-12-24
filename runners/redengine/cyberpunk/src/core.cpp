@@ -902,18 +902,20 @@ bool nav_find_point(double x, double y, double z, float radius, Vector4 &pt, boo
 
 // A car (any vehicle) standing at (x, y): a ray down through the Vehicle collision group from above a van's roof to her
 // ankles (measured 2026-12-06: a parked car's roof 1.49 m over the road; the navmesh runs on under a car).
-bool car_at(IScriptable *sq, double x, double y, double z)
+// `round`: how far round her it looks (her shoulders).
+bool car_at(IScriptable *sq, double x, double y, double z, double round = 0.3)
 {
 	if (!sq || !g_b.raycast)
 		return false;
 	// her centre and four points her shoulders' width around it: one ray at the centre let her stand 6 cm off a door,
 	// half of her inside it
-	static const double kAround[][2] = { { 0, 0 }, { 0.3, 0 }, { -0.3, 0 }, { 0, 0.3 }, { 0, -0.3 } };
+	static const double kAround[][2] = { { 0, 0 }, { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 	CName group("Vehicle");
 	for (const auto &o : kAround)
 	{
-		Vector4 a{ static_cast<float>(x + o[0]), static_cast<float>(y + o[1]), static_cast<float>(z + 3.0), 1.0f };
-		Vector4 b{ static_cast<float>(x + o[0]), static_cast<float>(y + o[1]), static_cast<float>(z + 0.15), 1.0f };
+		const float px = static_cast<float>(x + o[0] * round), py = static_cast<float>(y + o[1] * round);
+		Vector4 a{ px, py, static_cast<float>(z + 3.0), 1.0f };
+		Vector4 b{ px, py, static_cast<float>(z + 0.15), 1.0f };
 		bool static_only = false, dynamic_only = false, hit = false;
 		alignas(16) uint8_t res[0x80]{};
 		if (invoke(sq, g_b.raycast, &hit, { &a, &b, &group, res, &static_only, &dynamic_only }) && hit)
@@ -953,11 +955,11 @@ bool line_clear(IScriptable *sq, double x0, double y0, double z0, double x1, dou
 }
 
 // Is the human navmesh under (x, y, z) - within 0.35 m of it? ok=false: no navigation system to ask.
-bool on_navmesh(double x, double y, double z, bool &ok)
+bool on_navmesh(double x, double y, double z, bool &ok, double within = 0.35)
 {
 	Vector4 pt{};
 	const bool on = nav_find_point(x, y, z, 1.0f, pt, ok);
-	return ok && on && std::hypot(pt.X - x, pt.Y - y) < 0.35;
+	return ok && on && std::hypot(pt.X - x, pt.Y - y) < within;
 }
 
 // Her spot (x, y) at his height z is free: no car on it, and - `use_nav`: where he stands has the human navmesh, so it
@@ -3907,8 +3909,8 @@ void tick()
 	if (g_set.free_spot && g_her.placed)
 	{
 		static ULONGLONG at = 0;
-		static bool has = false, blocked = false, out_blocked = false;
-		static double fx = 0, fy = 0;
+		static bool has = false, blocked = false, out_blocked = false, has_out = false;
+		static double fx = 0, fy = 0, ox = 0, oy = 0;
 		// put elsewhere (a teleport) since the last answer: that answer is of the place she left - asked again now. Kept,
 		// it said "blocked, no way out" at her new place for up to 250 ms, and every frame of it put her elsewhere once
 		// more (2026-12-06)
@@ -3935,19 +3937,31 @@ void tick()
 			// where she stands now: a car parked on her, a wall she was put in - she steps out even while he stands. Only
 			// what is UNDER her counts: a car between him and her is her way's business (around it). Counted as "blocked"
 			// it switched the way search off and she stepped out straight through that car (seen live 2026-12-06, cp-120).
-			const bool was_blocked = blocked;
-			blocked = !spot_free(sq, g_her.x, g_her.y, p.z, use_nav);
+			// Walking, she may brush past a car's side or a wall's foot (the navmesh ends a shoulder's width short of
+			// it): only the car or the wall itself counts then. Counted, each brush stopped her, and with the car between
+			// her and her spot she was put there in a puff (2026-12-24).
+			const bool was_blocked = blocked, walks = g_her.speed > 0.2;
+			const bool in_car = car_at(sq, g_her.x, g_her.y, g_her.z, walks ? 0.1 : 0.3);
+			bool here_ok = false;
+			blocked = in_car || (use_nav && !on_navmesh(g_her.x, g_her.y, g_her.z, here_ok, walks ? 0.8 : 0.35) && here_ok);
 			if (blocked != was_blocked)
-				logf(blocked ? "she stands in a car or a wall at (%.2f %.2f): she steps out" : "she stands free at (%.2f %.2f)",
-					g_her.x, g_her.y);
-			// stepping out goes straight to her spot: across another car or a wall she is put there instead
+				logf(blocked ? "she stands in a %s at (%.2f %.2f): she steps out" : "she stands free%s at (%.2f %.2f)",
+					blocked ? in_car ? "car" : "wall" : "", g_her.x, g_her.y);
+			// she steps out to the nearest free place she can walk to; there is none, and her spot is across a car or a
+			// wall: she is put there instead
+			auto free_here = [&](double x, double y) { return spot_free(sq, x, y, g_her.z, use_nav); };
+			auto clear_here = [&](double x0, double y0, double x1, double y1) {
+				return line_clear(sq, x0, y0, g_her.z, x1, y1, g_her.z);
+			};
+			has_out = blocked && astra::follow::way_out(g_her, free_here, clear_here, ox, oy);
 			const bool was_out = out_blocked;
-			out_blocked = blocked && !line_clear(sq, g_her.x, g_her.y, g_her.z, has ? fx : nx, has ? fy : ny, p.z);
+			out_blocked = blocked && !has_out && !line_clear(sq, g_her.x, g_her.y, g_her.z, has ? fx : nx, has ? fy : ny, p.z);
 			if (out_blocked && !was_out)
 				logf("  the way out to her spot is blocked: she is put there");
 		}
 		p.has_free_spot = has, p.free_x = fx, p.free_y = fy;
 		p.her_blocked = blocked;
+		p.has_out = has_out, p.out_x = ox, p.out_y = oy;
 		if (out_blocked)
 			p.way_stuck = true;
 	}
