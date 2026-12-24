@@ -786,7 +786,8 @@ void say_world_rate(bool shown, uint64_t sim_ticks)
 }
 
 // The ground under (x, y): a ray down through the Static collision group, from above the higher of her and his feet
-// to below the lower. A hit higher than a step above his feet is a car roof, a table, a crate - not hers (NaN).
+// to below the lower. A hit higher than a step above both his feet and hers is a car roof, a table, a crate - not hers
+// (NaN); one at her own feet is the stair she stands on, however far down it he is already.
 double trace_ground(IScriptable *sq, double x, double y, double her_z, double his_z)
 {
 	if (!sq || !g_b.raycast)
@@ -803,7 +804,7 @@ double trace_ground(IScriptable *sq, double x, double y, double her_z, double hi
 		if (!invoke(sq, g_b.raycast, &hit, { &a, &b, &group, res, &static_only, &dynamic_only }) || !hit)
 			continue;
 		const float z = reinterpret_cast<const Vector3 *>(res)->Z;
-		if (z > his_z + 0.5)
+		if (z > his_z + 0.5 && z > her_z + 0.3)
 			continue;
 		if (std::isnan(best) || z > best)
 			best = z;

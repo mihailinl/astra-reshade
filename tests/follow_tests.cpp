@@ -103,6 +103,30 @@ int main()
 				CHECK(std::hypot(w.p.x - w.s.x, w.p.y - w.s.y) < 4.5, "he sneaks: she fell behind");
 			}
 		}
+	// a stair, up and down, he at his ordinary pace: she walks after him, never put beside him in a puff; carried a floor
+	// up in a lift, she is
+	for (double hz : { 30.0, 60.0, 144.0 })
+		for (uint32_t seed = 1; seed <= 40; ++seed)
+			for (double rise : { 0.7, -0.7, 0.0 })
+			{
+				Player p = cp;
+				Her s;
+				s.rng = seed * 7919;
+				Motion m;
+				const double dt = 1 / hz;
+				auto height = [&](double x) { return rise * std::clamp(x, 0.0, 14.0); };
+				step(s, p, m, dt, 0);
+				const int put = s.teleports;
+				for (double t = 0; t < 12; t += dt)
+				{
+					if (rise != 0)
+						p.x += kJog * dt, p.z = height(p.x);
+					else
+						p.z = std::min(4.0, t * 2);
+					step(s, p, m, dt, height(s.x));
+				}
+				CHECK((s.teleports > put) == (rise == 0), "rise %.1f: put %d times", rise, s.teleports - put);
+			}
 	std::printf(g_fail ? "follow tests: %d bad\n" : "follow tests: ok, %d bad\n", g_fail);
 	return g_fail ? 1 : 0;
 }

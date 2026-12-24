@@ -26,7 +26,9 @@ constexpr double FOLLOW_START = 3.5;  // how far he may walk off before she come
 constexpr double ROAM_RADIUS = 5.0;   // how far from him she strolls on her own while he stands (0: she stays put)
 constexpr double MAX_SPEED = 7.0;     // her top speed
 constexpr double TELEPORT = 30.0;     // further than this from him: she is put beside him
-constexpr double FLOOR_APART = 3.0;   // ...or a floor apart
+constexpr double FLOOR_APART = 3.0;   // ...or a floor apart: over him or under him, steeper than any stair (45°), for
+constexpr double FLOOR_FOR = 1.0;     // this long - on a stair she walks after him
+constexpr double FLOORS_APART = 8.0;  // ...or this far up or down wherever he is
 constexpr double WALKING = 0.8;       // he counts as going somewhere above this pace (m/s)...
 constexpr double WALKING_FOR = 0.35;  // ...held this long (a step aside or a turn on the spot is not a walk)
 constexpr double SAMPLE_EVERY = 0.15; // his pace from where he was at least this long ago, never frame to frame
@@ -93,7 +95,7 @@ struct Player
 	double run_off = RUN_OFF; // m/s: his pace above it is running off (above the game's ordinary pace of his)
 	// > 0: he has only just set off, at no run, and is still within calm_far: she comes along no faster than this (m/s),
 	// a walk; a trot once he has gone on for calm_for seconds, or is further off (0: at his pace at once)
-	double calm = 0, calm_for = 2.0, calm_far = 6.5;
+	double calm = 0, calm_for = 1.4, calm_far = 5.5;
 	// > 0: her top speed while he goes at no run and she is within far_off of him - a jog beside him, not a run to
 	// catch him up (Unity's RunTop, 4); 0: max_speed
 	double jog = 0, far_off = 10;
@@ -142,6 +144,7 @@ struct Her
 	bool turning = false;
 	double since_turned = 99;  // s since she last turned to him, standing
 	bool bracing = false;      // halting to stand at the edge of his personal space
+	double floor_apart = 0;    // s she has been a floor over him or under him
 	bool trotting = false;     // he has gone on: she keeps his pace (Player::calm)
 	// Roam: where to, how fast, for how long at most
 	double roam_x = 0, roam_y = 0, roam_speed = 1.1, roam_left = 0;
@@ -490,6 +493,7 @@ inline void put(Her &s, const Player &p, double x, double y, double z)
 	s.goal_x = x, s.goal_y = y;
 	s.look_x = p.x, s.look_y = p.y;
 	begin_idle(s, false);
+	s.floor_apart = 0;
 	s.vx = s.vy = s.speed = 0;
 	s.acc = 0, s.heading = s.yaw * PI / 180.0;
 	s.vanish_left = 0;
@@ -733,7 +737,9 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 
 	const double tx = p.x - s.x, ty = p.y - s.y, flat = std::hypot(tx, ty);
 	// too far, a floor apart: beside him again
-	if (flat > TELEPORT || std::fabs(gz - s.z) > FLOOR_APART)
+	const double up = std::fabs(p.z - s.z);
+	s.floor_apart = up > FLOOR_APART && flat < up ? s.floor_apart + dt : 0;
+	if (flat > TELEPORT || std::fabs(gz - s.z) > FLOOR_APART || up > FLOORS_APART || s.floor_apart > FLOOR_FOR)
 	{
 		begin_teleport(s, true, 0, 0, 0);
 		return;
