@@ -42,7 +42,7 @@ schema = 1
 [integration]
 id = "astra.unreal"
 name = "Astra for any Unreal Engine game"
-version = "0.3.3"
+version = "0.3.4"
 authors = ["mihailinl"]
 license = "MIT AND BSD-3-Clause AND CC0-1.0" # ours and UE4SS: MIT; ReShade: BSD-3-Clause; ReShade.fxh: CC0-1.0
 repo = "https://github.com/mihailinl/astra-reshade"
@@ -55,19 +55,21 @@ ru = "Astra появляется рядом с тобой в игре на Unrea
 # what changed in this release
 [integration.notes]
 en = """
-- Astra is now drawn in Unreal games that run on DirectX 11 (tried in Astroneer). Before, she was not in the picture.
-- Satisfactory no longer hangs when a world loads with Astra.
-- She steps when she turns instead of spinning on the spot, stands on slopes, and gets back beside you sooner.
-- Beside a very big or very small character she takes a matching size.
-- A softer, steadier shadow and more even light on her. In Astroneer and Satisfactory, bright things behind her no longer glow through her. In the dark she can still look too bright.
-- Security: when the game starts, the mod checks more strictly which files it loads."""
+- Fixed: a crash at the game's exit.
+- In DirectX 12 games (tried in Satisfactory) grass in front of Astra no longer flickers when you turn the camera, and she no longer shows through it.
+- She no longer jerks when you turn the camera.
+- Behind a wall she comes round it by the way you went. She walks, runs and halts more naturally.
+- Put beside you on a slope, she stands next to you, not in your own spot.
+- With Astra 0.2.9 and later: while you are away she sits down to rest or strolls nearby, and when she catches up as a star, she takes shape where the star flew.
+- ReShade 6.9.1: no more update notice when the game starts."""
 ru = """
-- Astra теперь видна в играх на Unreal Engine с DirectX 11 (проверено в Astroneer). Раньше игра шла, а её не было видно.
-- Satisfactory больше не зависает, когда мир загружается вместе с Astra.
-- Поворачиваясь, она переступает, а не крутится на месте, стоит на склонах и быстрее возвращается к тебе.
-- Рядом с очень большим или очень маленьким персонажем она подбирает подходящий рост.
-- Тень мягче и спокойнее, свет на ней ровнее. В Astroneer и Satisfactory яркие предметы за ней больше не просвечивают сквозь неё. В темноте она пока может выглядеть слишком светлой.
-- Безопасность: при запуске игры мод строже проверяет, какие файлы загружает."""
+- Исправлено падение при выходе из игры.
+- В играх с DirectX 12 (проверено в Satisfactory) трава перед Astra больше не мерцает, когда ты поворачиваешь камеру, и сама она больше не мелькает сквозь траву.
+- Она больше не дёргается при повороте камеры.
+- Если между вами стена, она обходит её твоей дорогой. Ходит, бегает и останавливается естественнее.
+- На склоне она встаёт рядом с тобой, а не в ту же точку.
+- С Astra 0.2.9 и новее: пока тебя нет, она садится отдохнуть или гуляет рядом, а догоняя тебя звездой, появляется там, куда звезда прилетела.
+- ReShade 6.9.1: при запуске игры больше нет напоминания об обновлении."""
 
 # What this integration asks of Astra: the [[config_writes]] row below hands it the avatar bridge's
 # ${bridge_token}, which only the "presentation" capability allows (the Workshop catalogue refuses a

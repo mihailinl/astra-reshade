@@ -22,7 +22,7 @@ author. It finds the game's depth buffer and gives it to effects as `DEPTH`; ReS
    `DepthCopyBeforeClears`. Every 3000 frames ReShade.log says in how many the pick was the frame's own.
 3. **Its name is `Astra Generic Depth`**, so ReShade can tell it from the built-in `Generic Depth`.
 
-`diff` against the upstream file shows both, and a note at the top that says so.
+`diff` against the upstream file shows them all, and a note at the top that says so.
 
 ## How it runs
 
