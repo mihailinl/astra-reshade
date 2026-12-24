@@ -79,6 +79,8 @@ constexpr double LENS_CLEAR = 1.1;    // m: a stop this near the camera is no st
 constexpr double LENS_SIDE = 75;      // degrees off the camera's line to him: beside him, a little further on, in the picture
 constexpr double LENS_FAR = 5.0;      // m: put beside him as he ran (her set may carry her as a stream, which gathers
                                       // within 5 m of him), still further off when he stops: put at his side at once
+constexpr double LENS_IN = 35;        // degrees off the camera's line to him: a stroll ends within it, in a 16:9 picture whole
+constexpr double LENS_NEAR = 2.0;     // m: ...and no nearer the camera than this
 constexpr double LENS_SETTLE = 0.2;   // s: ...once the game has said whether that place is free
 constexpr double PI = 3.14159265358979323846;
 
@@ -543,15 +545,31 @@ inline void pick_trip(Her &s, const Player &p)
 	s.trip_left = range(s, 3, 7);
 }
 
+/// A stroll's end the player sees, its straight way not past the lens: in a game filmed from behind him, every sixth
+/// moment of his standing she was out of the picture, strolled off behind the camera (The Witcher 3).
+inline bool stroll_in_picture(const Her &s, const Player &p, double x, double y)
+{
+	const double lx = p.x - p.lens_x, ly = p.y - p.lens_y, l = std::hypot(lx, ly);
+	if (!p.has_lens || l < LENS_CLEAR) // on his own eyes, or pressed to his back by a wall: nothing to go by
+		return true;
+	const double dx = x - p.lens_x, dy = y - p.lens_y, d = std::hypot(dx, dy);
+	if (d < LENS_NEAR || (dx * lx + dy * ly) / (d * l) < std::cos(LENS_IN * PI / 180.0))
+		return false;
+	const double sx = x - s.x, sy = y - s.y;
+	const double u = std::clamp(((p.lens_x - s.x) * sx + (p.lens_y - s.y) * sy) / std::max(sx * sx + sy * sy, 1e-6), 0.0, 1.0);
+	return std::hypot(s.x + sx * u - p.lens_x, s.y + sy * u - p.lens_y) >=
+		std::min(std::hypot(s.x - p.lens_x, s.y - p.lens_y), LENS_CLEAR) - 0.05;
+}
+
 /// A spot to stroll to: around him, out of his personal space, within roam_radius, more often where he looks (60%:
-/// within 75° of it), at least 1.5 m from where she stands. Whether it is free and how to get there is the game's word
+/// within 75° of it), at least 1.5 m from where she stands, in the picture (stroll_in_picture). Whether it is free and how to get there is the game's word
 /// (has_free_spot, find_way) on the next frames, as for any goal of hers.
 inline bool pick_roam(Her &s, const Player &p)
 {
 	const double nearer = std::max(p.keep * 1.2, 1.0);
 	if (p.roam_radius <= nearer)
 		return false;
-	for (int i = 0; i < 12; ++i)
+	for (int i = 0; i < (p.has_lens ? 40 : 12); ++i)
 	{
 		const double a = (p.yaw + (rand01(s) < 0.6 ? range(s, -75, 75) : range(s, -180, 180))) * PI / 180.0;
 		const double r = range(s, nearer, p.roam_radius);
@@ -563,6 +581,8 @@ inline bool pick_roam(Her &s, const Player &p)
 		const double sx = x - s.x, sy = y - s.y, sl = sx * sx + sy * sy;
 		const double u = std::clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / std::max(sl, 1e-6), 0.0, 1.0);
 		if (std::hypot(s.x + sx * u - p.x, s.y + sy * u - p.y) < std::min(std::hypot(s.x - p.x, s.y - p.y), p.keep + STROLL_CLEAR) - 0.05)
+			continue;
+		if (!stroll_in_picture(s, p, x, y))
 			continue;
 		s.roam_x = x, s.roam_y = y;
 		s.roam_speed = range(s, STROLL_SLOWEST, STROLL_FASTEST);

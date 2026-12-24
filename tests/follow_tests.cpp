@@ -333,6 +333,31 @@ int main()
 					CHECK(!far_off || took < 1, "he ran %.0f s and stopped: at his side after %.1f s", seconds, took);
 				}
 	}
+	// ...and while he stands her strolls end in the picture, whichever way he faces and wherever she starts, and she does stroll
+	for (double faces : { 0.0, 90.0, 180.0 })
+		for (uint32_t seed = 1; seed <= 40; ++seed)
+		{
+			Player filmed = w3;
+			filmed.has_lens = true;
+			World w(filmed, 60, seed * 7919);
+			w.run(1.5, 6);
+			w.p.yaw = faces;
+			int strolls = 0, unseen = 0;
+			bool was = false;
+			for (double t = 0; t < 180; t += w.dt)
+			{
+				w.run(0, w.dt);
+				const bool roams = w.s.mode == Mode::Roam;
+				if (was && !roams) // she has come to where she was going
+				{
+					const double x = w.s.x - w.p.lens_x, y = w.s.y - w.p.lens_y; // the lens looks along +x here
+					strolls++, unseen += x < 1.4 || std::fabs(y) > x;
+				}
+				was = roams;
+			}
+			CHECK(strolls >= 3, "he stands facing %.0f: %d strolls in 3 minutes", faces, strolls);
+			CHECK(!unseen, "he stands facing %.0f: %d of %d strolls end out of the picture", faces, unseen, strolls);
+		}
 	// put beside him as he ran, she caught him up at a walk: a dash of his and a stop later she walks up, no second put
 	for (uint32_t seed = 1; seed <= 40; ++seed)
 		for (double dash : { 2.0, 4.0 })
