@@ -791,7 +791,10 @@ namespace layer
 				from.tan_half_v = std::tan(shown.vfov_deg * 3.14159265f / 360.0f); // what it was drawn at
 				// she moved on since her picture (running, riding): as if its camera had moved along with her
 				carry::Carry moved;
-				enginelink::carried_since(shown.host_frame, moved);
+				if (shown.star.valid) // her body is hidden and goes its own way
+					enginelink::flown_since(shown.host_frame, shown.star.pos, shown.star.vel, moved);
+				else
+					enginelink::carried_since(shown.host_frame, moved);
 				const view::Warp w = view::warp(host, moved.pose(from));
 
 				v.near_m = shown.near_m;

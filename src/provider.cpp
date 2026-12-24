@@ -6,7 +6,9 @@
 #include "provider.h"
 #include <windows.h>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <limits>
 
 namespace provider
 {
@@ -18,7 +20,13 @@ namespace provider
 
 	int64_t now_ms()
 	{
-		return int64_t(GetTickCount64());
+		// (not GetTickCount64: it goes in steps of 16 ms, longer than a frame at 85 frames a second, and the camera "a frame
+		// old" was then another one in two frames out of five: she jerked at every turn of the view)
+		return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+	double now_s()
+	{
+		return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 	}
 
 	unsigned long long refused()
@@ -57,6 +65,12 @@ extern "C" void astra_provider_camera(unsigned long long frame, const double pos
 extern "C" void astra_provider_camera2(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg,
 	int fov_is_horizontal, float aspect, float near_m, float far_m)
 {
+	provider::camera(frame, pos, fwd, up, fov_deg, fov_is_horizontal, aspect, near_m, far_m, std::numeric_limits<double>::quiet_NaN());
+}
+
+void provider::camera(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg, int fov_is_horizontal,
+	float aspect, float near_m, float far_m, double game_s)
+{
 	provider::State &s = provider::state();
 	++s.calls;
 	if (!finite3(pos) || !finite3(fwd) || !finite3(up) || !(fov_deg > 1.0f && fov_deg < 179.0f) || !(aspect >= 0.0f && aspect < 20.0f) ||
@@ -68,6 +82,8 @@ extern "C" void astra_provider_camera2(unsigned long long frame, const double po
 	provider::Camera c;
 	c.frame = frame;
 	c.at_ms = provider::now_ms();
+	c.at_s = provider::now_s();
+	c.game_s = game_s;
 	for (int i = 0; i < 3; ++i)
 	{
 		c.pos[i] = pos[i];
@@ -111,6 +127,7 @@ extern "C" void astra_provider_avatar(const double pos[3], const float fwd[3], c
 	a.at_ms = provider::now_ms();
 	s.frame_now(a.frame_epoch, a.turn);
 	a.has_look = s.look_now(a.look);
+	a.cuts = s.cuts;
 	s.avatar.write(a);
 }
 
@@ -140,6 +157,26 @@ extern "C" void astra_provider_look(const double pos[3])
 		return;
 	}
 	s.set_look(pos);
+}
+
+extern "C" unsigned astra_provider_gather(double pos[3], int *age_ms)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	s.gathers = true;
+	const gather_rules::Point p = s.gather_now(provider::now_ms());
+	for (int i = 0; p.n != 0 && pos != nullptr && i < 3; ++i)
+		pos[i] = p.pos[i];
+	if (age_ms != nullptr)
+		*age_ms = int(p.age_ms);
+	return p.n;
+}
+
+extern "C" void astra_provider_cut(void)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	++s.cuts;
 }
 
 extern "C" void astra_provider_visible(int visible)

@@ -24,6 +24,7 @@
 #include "pipe.h"
 #include "present_pace.h"
 #include "pretone.h"
+#include "process_end.h" // the entry point: no static of this module is destroyed at the game's end
 #include "provider.h"
 #include "steam_env.h"
 #include "upscaler.h"
@@ -402,7 +403,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 		reshade::register_overlay("Astra", on_overlay);
 		break;
 	case DLL_PROCESS_DETACH:
-		if (reserved == nullptr) // FreeLibrary; on process exit the threads are already gone, joining would hang
+		if (reserved == nullptr) // FreeLibrary; on process exit the threads are already gone (and stay unjoined: process_end.h)
 		{
 			pipeserver::stop(); // already stopped with their device (on_destroy_device): nothing to join
 			enginelink::stop();

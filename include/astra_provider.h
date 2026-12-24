@@ -21,13 +21,17 @@
  * (Unreal: gl = (x, z, y) * 0.01 from UE's (x forward, y right, z up) centimetres.)
  *
  * PIPE PROTOCOL (\\.\pipe\astra-provider, byte mode, ASCII lines ending in '\n', fields split by spaces):
- *   C <frame> <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <fov> <v|h> <aspect> <near> [<far>]
- *                                                     astra_provider_camera (with <far>: astra_provider_camera2)
+ *   C <frame> <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <fov> <v|h> <aspect> <near> [<far> [<clock>]]
+ *                                                     astra_provider_camera (with <far>: astra_provider_camera2; <far> 0:
+ *                                                     none). <clock>: the game's own clock at that camera, REAL seconds
+ *                                                     from any zero, a sum of the steps its world made
  *   A <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <vx> <vy> <vz> <speed> <0|1> <scale>    astra_provider_avatar
  *   N <point>                                                                             astra_provider_anchor
  *   B <0|1>                                                                               astra_provider_carried
  *   F [<qx> <qy> <qz> <qw>]                                                              astra_provider_rebase
  *   G <x> <y> <z> | G                                                                     astra_provider_look
+ *   D                                                                                     astra_provider_cut
+ *   S <file>                                                                              astra_provider_gather, see below
  *   K <name> <value|null>                                                                 astra_provider_param
  *   W <scale|null>                                                                        astra_provider_time
  *   H <px> <py> <pz> <r> | H                                                              astra_provider_touch
@@ -37,6 +41,14 @@
  *   I <integration> <game name ...>                                                       astra_provider_identity
  *   E <engine>                                                                            astra_provider_engine
  *   M <text>                                                                              astra_provider_log
+ * While her engine takes the rests (the tokens rest_floor, rest_lie, rest_wall, rest_lean, rest_camera, rest_play, rest_end) a
+ * second pipe exists, \\.\pipe\astra-provider-rests: look whether it is there (opening it succeeds, or fails with anything but
+ * "no such file") before sending any of them, and never read it.
+ * S: a pipe cannot be asked, so the add-on writes what astra_provider_gather answers into a small file of the provider's.
+ * The provider makes it, empty, under a name astra-gather<...>.txt (its absolute path, the game's own code page), and
+ * names it once, before its first camera. It holds one record of 96 bytes: "<n> <state> <x> <y> <z> <n>" - state 1: act
+ * on it; 2: the same gathering, too late to act on; 0: none. Read it in one read, unbuffered; the two numbers differ: it
+ * was half written, look again.
  * A frame's lines may come in one write ("A ...\nC ...\n"); send the avatar BEFORE the camera.
  * astra_provider_on_present has no line: a pipe cannot call back. Nor have astra_provider_feet and astra_provider_ground:
  * a pipe cannot read her feet back to cast its rays from; nor astra_provider_head.
@@ -59,8 +71,9 @@ extern "C" {
  * 9: + touch.
  * 10: + head.
  * 11: + rebase.
- * 12: + look. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
-#define ASTRA_PROVIDER_VERSION 12
+ * 12: + look.
+ * 13: + gather, cut. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
+#define ASTRA_PROVIDER_VERSION 13
 
 #ifdef ASTRA_PROVIDER_EXPORTS
 #define ASTRA_PROVIDER_API __declspec(dllexport)
@@ -117,6 +130,25 @@ ASTRA_PROVIDER_API void astra_provider_rebase(const float turn[4]);
  * astra_provider_avatar from the next one on, until changed; astra_provider_rebase forgets it (it is in the old frame), so
  * after a rebase give it again before the placement. Refused: not finite. Version 12. */
 ASTRA_PROVIDER_API void astra_provider_look(const double pos[3]);
+
+/* The next astra_provider_avatar PUTS her there: she did not walk. Her engine starts her over in the new place instead of
+ * reading the way there as her motion. Give that placement no speed and no velocity. Version 13. */
+ASTRA_PROVIDER_API void astra_provider_cut(void);
+
+/* Where she comes back to a body. While the player runs she flies beside him as a star; when he slows, her engine says
+ * where the star is, so that she gathers there and not where her unseen body ran, behind him. Ask every frame while she
+ * follows him. Returns the gathering's number - a new one for each - or 0: none (it is over, he runs again, her engine is
+ * gone). pos: where the star flies - a point in the AIR, in the coordinates of your astra_provider_avatar (glTF axes,
+ * metres, absolute; after an astra_provider_rebase the answer is 0 until her engine says a new one). age_ms: since the
+ * engine said it. Either may be NULL.
+ * On a number you have not seen, not older than 500 ms (then her engine has given up waiting): put her body ONCE on the floor
+ * under it along her up - as far from him as the star is, but outside her personal space and no farther than she would set
+ * off after him from; no wall between them; the point's own direction from him first, then 20, 40 and 60 degrees to
+ * either side, the edge of a drop last of all; no such place: her usual one beside him. Either way astra_provider_cut and the placement, facing him, no
+ * teleport_out or teleport_in. She stands there while the number stays, 3 s at most.
+ * The first call also tells her engine that the provider does this (it asks no other): call it before your first camera.
+ * Version 13. */
+ASTRA_PROVIDER_API unsigned astra_provider_gather(double pos[3], int *age_ms);
 
 /* One more animator parameter for her animation set, beside speed and airborne: a RAW fact (a number; a bool
  * as 1/0), never a decision - what it means is her set's call. name: [A-Za-z_][A-Za-z0-9_]*, <= 32 characters.

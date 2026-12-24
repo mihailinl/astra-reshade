@@ -60,6 +60,8 @@ struct Recorder : lines::Sink
 	unsigned long long frame = 0;
 	int horizontal = -1, airborne = -1;
 	std::string a, b;
+	double clock_s = std::numeric_limits<double>::quiet_NaN();
+	void clock(double s) override { clock_s = s; }
 	void camera(unsigned long long f, const double p[3], const float fw[3], const float u[3], float fv, int h, float asp, float n, float fa) override
 	{
 		calls.push_back("camera");
@@ -101,6 +103,12 @@ struct Recorder : lines::Sink
 		calls.push_back(p ? "look" : "look-none");
 		for (int i = 0; p && i < 3; ++i)
 			pos[i] = p[i];
+	}
+	void cut() override { calls.push_back("cut"); }
+	void gather_file(const char *p) override
+	{
+		calls.push_back("gather_file");
+		a = p;
 	}
 	void param(const char *n, float v) override
 	{
@@ -159,6 +167,32 @@ static bool parse(Recorder &r, const char *line)
 	return lines::parse(line, std::strlen(line), r);
 }
 
+/// Where she comes back to a body: the engine's message, the record a provider on the pipe reads, the file it may name.
+static void test_gather()
+{
+	using namespace gather_rules;
+	double at[3] = {9, 9, 9};
+	CHECK(read("{\"t\":\"gather\",\"pos\":[1.5,-2,3e1]}", at) == Said::at && at[0] == 1.5 && at[1] == -2 && at[2] == 30);
+	CHECK(read("{\"t\":\"gather\",\"pos\":null}", at) == Said::over);
+	for (const char *no : {"{\"t\":\"gather\"}", "{\"t\":\"gather\",\"pos\":[1,2]}", "{\"t\":\"gather\",\"pos\":[1,2,3,4]}",
+			 "{\"t\":\"gather\",\"pos\":[1,x,3]}", "{\"t\":\"gather\",\"pos\":[1,2,nan]}", "{\"t\":\"gather\",\"pos\":[", "{\"t\":\"hello\",\"pos\":[1,2,3]}", ""})
+		CHECK(read(no, at) == Said::not_gather && at[0] == 1.5);
+
+	Point p;
+	CHECK(record(p).rfind("0 0 ", 0) == 0 && record(p).size() == kRecord && record(p).back() == '\n');
+	p = {7, {-1234.5, 2, 30.25}, 499};
+	CHECK(record(p).rfind("7 1 -1234.500 2.000 30.250 7 ", 0) == 0 && record(p).size() == kRecord);
+	p.age_ms = kLateMs;
+	CHECK(record(p).rfind("7 2 ", 0) == 0);
+	p.pos[0] = p.pos[1] = p.pos[2] = 1e300; // no world has it: no place, and never a longer record
+	CHECK(record(p).rfind("0 0 ", 0) == 0 && record(p).size() == kRecord);
+
+	CHECK(file_ok("C:\\Temp\\astra-gather-Game.txt") && file_ok("Z:/tmp/astra-gather-1.txt"));
+	for (const char *no : {"astra-gather-1.txt", "C:\\Temp\\notes.txt", "C:\\Temp\\astra-gather-1.exe", "\\\\host\\share\\astra-gather-1.txt",
+			 "C:\\Temp\\astra-gather-1.txt\\x", "C:\\Temp\\astra-gather-1:s.txt", ""})
+		CHECK(!file_ok(no));
+}
+
 static void test_lines()
 {
 	Recorder r;
@@ -167,7 +201,9 @@ static void test_lines()
 		r.horizontal == 1 && near(r.aspect, 1.7778) && near(r.near_m, 0.1) && r.far_m == 0.0f); // no far: an infinite projection
 	CHECK(parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 4000"));
 	CHECK(r.calls.back() == "camera" && near(r.near_m, 0.2) && near(r.far_m, 4000));
-	CHECK(!parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 4000 1")); // a field too many
+	CHECK(std::isnan(r.clock_s));
+	CHECK(parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 0 1234.56789") && near(r.clock_s, 1234.56789)); // the game's clock
+	CHECK(!parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 4000 1 1")); // a field too many
 	CHECK(!parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 far"));
 	CHECK(parse(r, "C 43 0 0 0 0 0 -1 0 1 0 60 v 0 0\r"));
 	CHECK(r.horizontal == 0 && r.frame == 43);
@@ -191,6 +227,10 @@ static void test_lines()
 	CHECK(!parse(r, "F 0 0 0 0") && !parse(r, "F 0 0 0 2") && !parse(r, "F 0 0 nan 1")); // no turn at all, or far off one
 	CHECK(parse(r, "G 1.5 2 -3") && r.calls.back() == "look" && near(r.pos[0], 1.5) && near(r.pos[2], -3));
 	CHECK(parse(r, "G") && r.calls.back() == "look-none");
+	CHECK(parse(r, "D") && r.calls.back() == "cut" && !parse(r, "D 1"));
+	CHECK(parse(r, "S C:\\Users\\a b\\Temp\\astra-gather-Some Game.txt\r") && r.calls.back() == "gather_file" &&
+		r.a == "C:\\Users\\a b\\Temp\\astra-gather-Some Game.txt"); // spaces kept
+	CHECK(!parse(r, "S") && !parse(r, ("S " + std::string(600, 'a')).c_str()));
 	CHECK(!parse(r, "G 1 2") && !parse(r, "G 1 2 3 4") && !parse(r, "G 1 nan 3"));
 	CHECK(parse(r, "K seated 1") && r.calls.back() == "param" && r.a == "seated" && near(r.value, 1));
 	CHECK(parse(r, "K vspeed -2.5") && near(r.value, -2.5));
@@ -459,6 +499,19 @@ static void test_provider()
 		fs.set_look(good);
 		fs.set_look(nullptr);
 		CHECK(!fs.look_now(head));
+		// where she gathers: one number for each, gone with the end of it and with a new frame
+		CHECK(fs.gather_now(0).n == 0);
+		fs.set_gather(good, fs.frame_epoch, 1000);
+		const gather_rules::Point at = fs.gather_now(1400);
+		CHECK(at.n == 1 && at.pos[0] == 1 && at.pos[2] == 3 && at.age_ms == 400 && gather_rules::state_of(at) == gather_rules::kGo);
+		CHECK(gather_rules::state_of(fs.gather_now(1500)) == gather_rules::kLate && fs.gather_now(9000).n == 1);
+		fs.set_gather(good, fs.frame_epoch, 9000); // no end between them: a new one all the same
+		CHECK(fs.gather_now(9000).n == 2 && gather_rules::state_of(fs.gather_now(9000)) == gather_rules::kGo);
+		fs.rebase(nullptr);
+		CHECK(fs.gather_now(9000).n == 0);
+		fs.set_gather(good, fs.frame_epoch, 9000);
+		fs.set_gather(nullptr, 0, 9001);
+		CHECK(fs.gather_now(9001).n == 0);
 		// q and -q are one turn: kept with w >= 0
 		const float minus[4] = {0, -h, 0, -c};
 		float back[4];
@@ -591,6 +644,111 @@ static bool tearing_copy(void *d, const void *s, size_t n)
 static bool faulting_copy(void *, const void *, size_t)
 {
 	return false;
+}
+
+/// camera_pace::FrameLock: at 100 frames a second, with uneven frames, long ones, and pushes now and then on the other side
+/// of her pass, the camera shown is the same one frame back at every present. By its age it is not, on the fine clock either.
+static void test_frame_lock()
+{
+	const auto play = [](int64_t clock_step, double after, int &by_frame_wrong, int &by_age_wrong) {
+		provider::CameraRing ring;
+		camera_pace::FrameLock lock;
+		camera_pace::PushPace pace;
+		double t = 5000;
+		const auto clock = [&](double at) { return int64_t(at) / clock_step * clock_step; };
+		uint64_t seen = ~uint64_t(0);
+		by_frame_wrong = by_age_wrong = 0;
+		for (int i = 0; i < 3000; ++i)
+		{
+			const double step = i % 97 == 50 ? 34 : 10 + (i * 7 % 5 - 2) * 1.5; // 7..13 ms, now and then a long one
+			const bool late = i % 40 == 7;                                     // this frame's push comes after her pass
+			provider::Camera c;
+			c.frame = 1000 + i;
+			c.at_ms = clock(t);
+			if (!late)
+				ring.push(c);
+			provider::Camera newest, shown;
+			const int64_t now = clock(t + after);
+			if (ring.get(0, newest))
+			{
+				pace.tick(newest.index != seen, now);
+				seen = newest.index;
+				lock.tick(newest.frame);
+				uint64_t frame = 0;
+				if (i > 100)
+				{
+					const uint64_t right = 1000 + i - 1;
+					by_frame_wrong += !(lock.shown(frame) && ring.get_by_frame(frame, shown) && shown.frame == right);
+					by_age_wrong += !(ring.get_by_age(now, pace.target_age_ms(), shown) && shown.frame == right);
+				}
+			}
+			if (late)
+				ring.push(c);
+			t += step;
+		}
+	};
+	int by_frame = 0, by_age = 0;
+	play(16, 4, by_frame, by_age);
+	CHECK(by_frame == 0 && by_age > 800); // of 2899: GetTickCount64
+	play(1, 1, by_frame, by_age);
+	CHECK(by_frame == 0 && by_age > 200); // ...a fine clock, and the pushes come right before her pass
+
+	// a provider that pushes every third present, and a game that presents each frame twice: no usual difference, the age decides
+	for (const bool twice : {false, true})
+	{
+		camera_pace::FrameLock lock;
+		int known = 0;
+		for (int i = 0; i < 600; ++i)
+		{
+			lock.tick(uint64_t(1000 + (twice ? i / 2 : i / 3)));
+			uint64_t frame;
+			known += lock.shown(frame);
+		}
+		CHECK(known == 0);
+	}
+	// one present more than frames (a loading screen): the new difference within a quarter of a second, and never none
+	{
+		camera_pace::FrameLock lock;
+		int wrong = 0;
+		for (int i = 0; i < 200; ++i)
+		{
+			const uint64_t newest = uint64_t(1000 + i - (i >= 100 ? 1 : 0));
+			lock.tick(newest);
+			uint64_t frame = 0;
+			wrong += i >= 24 && !(lock.shown(frame) && frame == newest - 1);
+		}
+		CHECK(wrong > 0 && wrong <= 25);
+	}
+	// frames the game made and never presented (a hitch): never more than two frames back, and the usual one again soon
+	for (const int lost : {1, 2, 5, 12})
+	{
+		camera_pace::FrameLock lock;
+		int by_age = 0, two_back = 0, further = 0;
+		for (int i = 0; i < 300; ++i)
+		{
+			const uint64_t newest = uint64_t(1000 + i + (i >= 200 ? lost : 0));
+			lock.tick(newest);
+			uint64_t frame = 0;
+			if (i < 24)
+				continue;
+			if (!lock.shown(frame))
+				++by_age;
+			else if (frame != newest - 1)
+				++(frame == newest - 2 ? two_back : further);
+		}
+		CHECK(further == 0 && by_age + two_back > 0 && by_age + two_back <= 24);
+		CHECK((lost == 1) == (two_back > 0));
+	}
+	// a frame with no camera of its own takes the one before it; one long gone takes none
+	{
+		provider::CameraRing ring;
+		provider::Camera c, out;
+		for (const uint64_t f : {10, 11, 13, 14})
+			c.frame = f, ring.push(c);
+		CHECK(ring.get_by_frame(12, out) && out.frame == 11);
+		CHECK(ring.get_by_frame(14, out) && out.frame == 14);
+		CHECK(!ring.get_by_frame(9, out) && !ring.get_by_frame(90, out));
+	}
 }
 
 /// camera_pace::PushPace: the measured camera_delay, in MILLISECONDS (0.2.5's fix of a 0.2.4 bug - "she
@@ -805,6 +963,112 @@ static void test_ring()
 	fr.put<uint32_t>(b5, ring::kBoneMagic);
 	fr.put<uint32_t>(d5 + 124, uint32_t(fr.stride - 40));
 	CHECK(ring::read_latest(fr.mem.data(), h, 12, plain_copy, f, colour, depth, sun) == ring::Result::ok && !f.bones.valid);
+}
+
+/// Where the star is and how it goes (flag 1024), read from plane 3; anything else there is no star.
+static void test_ring_star()
+{
+	FakeRing fr(256, 128);
+	ring::Header h;
+	CHECK(ring::read_header(fr.mem.data(), fr.mem.size(), h));
+	const size_t desc = ring::kDescBase + ring::kDescStride * 2, p3 = ring::kHeader + size_t(fr.stride) * 2 + 2 * 32 * 32 * 4;
+	std::vector<uint8_t> colour, depth, sun;
+	ring::Frame f;
+	int64_t n = 0;
+	const auto read = [&](uint32_t flags, uint32_t magic, uint32_t bytes, float vx) {
+		fr.publish(2, ++n, 13, 256, 128, true, 10, 10, 32, 32);
+		fr.put<uint32_t>(desc + 44, flags);
+		fr.put<uint32_t>(p3, magic);
+		fr.put<uint32_t>(p3 + 4, bytes);
+		fr.put<double>(p3 + 8, 1.5);
+		fr.put<double>(p3 + 16, 2.5);
+		fr.put<double>(p3 + 24, -3.5);
+		fr.put<float>(p3 + 32, vx);
+		fr.put<float>(p3 + 36, 0.5f);
+		fr.put<float>(p3 + 40, -1.0f);
+		CHECK(ring::read_latest(fr.mem.data(), h, n - 1, plain_copy, f, colour, depth, sun) == ring::Result::ok && !f.sun.valid);
+		return f.star.valid;
+	};
+	const uint32_t star = 8 | 16 | 128 | 512 | 1024;
+	CHECK(read(star, ring::kStarMagic, 64, 8.0f));
+	CHECK(near(f.star.pos[0], 1.5) && near(f.star.pos[1], 2.5) && near(f.star.pos[2], -3.5));
+	CHECK(near(f.star.vel[0], 8) && near(f.star.vel[1], 0.5) && near(f.star.vel[2], -1));
+	CHECK(read(star, ring::kStarMagic, 96, 8.0f));                                    // a longer block of a later engine
+	CHECK(!read(star & ~1024u, ring::kStarMagic, 64, 8.0f));                          // not said: an older engine
+	CHECK(!read(star & ~16u, ring::kStarMagic, 64, 8.0f));                            // plane 3 is a sun view's
+	CHECK(!read(star, ring::kSunMagic, 64, 8.0f) && !read(star, ring::kStarMagic, 32, 8.0f));
+	CHECK(!read(star, ring::kStarMagic, 64, std::numeric_limits<float>::quiet_NaN()));
+}
+
+/// A picture she is a star in goes with the star, whatever her hidden body does.
+static void test_star_carry()
+{
+	provider::Avatar av;
+	av.pos[0] = 100, av.pos[2] = -30;
+	const carry::Seen then = carry::seen(av, 1000);
+	const double star[3] = {103, 1.5, -30};
+	const float vel[3] = {8, 0, -2};
+	double at[3];
+	// her body stood, walked the other way, or was put elsewhere: the star goes at its own speed
+	for (const double body : {0.0, -0.2, 40.0})
+	{
+		provider::Avatar b = av;
+		b.pos[0] += body;
+		const carry::Carry c = carry::flown(then, carry::seen(b, 1016), star, vel, 0.02);
+		c.point(star, at);
+		CHECK(near(at[0], 103.16) && near(at[1], 1.5) && near(at[2], -30.04));
+		const float ahead[3] = {0, 0, 1};
+		float dir[3];
+		c.dir(ahead, dir);
+		CHECK(dir[0] == 0 && dir[1] == 0 && dir[2] == 1);
+	}
+	// the picture of the very camera presented is not moved, one newer than it is moved back, an old one a tenth of a second
+	carry::flown(then, then, star, vel, 0).point(star, at);
+	CHECK(at[0] == 103 && at[2] == -30);
+	carry::flown(then, then, star, vel, -0.01).point(star, at);
+	CHECK(near(at[0], 102.92));
+	carry::flown(then, then, star, vel, 3).point(star, at);
+	CHECK(near(at[0], 103.8));
+	// new coordinates, a quarter turn about up: the star is as far from her feet as it was, and its speed turns too
+	provider::Avatar now = av;
+	now.frame_epoch = av.frame_epoch + 1;
+	now.pos[0] = 590, now.pos[2] = 5;
+	now.turn[1] = now.turn[3] = std::sqrt(0.5f);
+	carry::flown(then, carry::seen(now, 1016), star, vel, 0.02).point(star, at);
+	CHECK(near(at[0], 590 - 0.04, 1e-3) && near(at[1], 1.5, 1e-3) && near(at[2], 5 - 3 - 0.16, 1e-3));
+}
+
+/// How old a star's picture is goes by the game's own steps. A capsule and the star beside it fall at 80 m/s; the camera
+/// comes after each step, 3 ms early or late, and the time between two arrivals is the NEXT step's.
+static void test_star_age()
+{
+	const double none = std::numeric_limits<double>::quiet_NaN();
+	CHECK(carry::between(1.0, 1.02, none, none) == 1.02 - 1.0 && carry::between(1.0, 1.02, 5.0, none) == 1.02 - 1.0);
+	CHECK(near(carry::between(1.0, 1.02, 7.0, 7.013), 0.013));
+	CHECK(near(carry::between(1.0, 1.02, 900.0, 0.5), 0.02) && near(carry::between(1.0, 1.3, 7.0, 7.1), 0.3)); // another world; a cut hitch
+	const float vel[3] = {0, -80, 0};
+	const double late[4] = {0.003, -0.003, -0.002, 0.003};
+	double game = 0, arrives = 0, worst = 0, worst_arrivals = 0;
+	double g[64], a[64];
+	for (int i = 0; i < 64; ++i)
+	{
+		g[i] = game, a[i] = arrives + late[i % 4];
+		const double step = i % 11 == 5 ? 0.033 : 0.0167; // now and then a long frame
+		arrives += i > 0 && (i - 1) % 11 == 5 ? 0.033 : 0.0167;
+		game += step;
+	}
+	const provider::Avatar her;
+	for (int i = 1; i < 64; ++i)
+	{
+		const double star[3] = {2, -80 * g[i - 1], 0};
+		double at[3];
+		const carry::Seen s = carry::seen(her, 1000);
+		carry::flown(s, s, star, vel, carry::between(a[i - 1], a[i], g[i - 1], g[i])).point(star, at);
+		worst = std::max(worst, std::abs(at[1] + 80 * g[i]));
+		carry::flown(s, s, star, vel, a[i] - a[i - 1]).point(star, at);
+		worst_arrivals = std::max(worst_arrivals, std::abs(at[1] + 80 * g[i]));
+	}
+	CHECK(worst < 0.001 && worst_arrivals > 0.25);
 }
 
 /// An older picture of her goes with her (carry.h): at any speed of hers, never over a teleport, and over a change of the
@@ -1630,6 +1894,10 @@ static void test_hello_rules()
 			CHECK(p.w >= 16 && p.h >= 16 && p.w <= hello_rules::kMaxW && p.h <= hello_rules::kMaxH && p.w <= std::max(w, 16) && p.h <= std::max(h, 16));
 		}
 
+	// a provider that puts her where her star is says so, before the token; any other's hello is as it was
+	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "t0k", Size{}, true) ==
+		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"caps\":[\"gather\"],\"token\":\"t0k\"}");
 	// the hello's bytes: her feet's and head's bones and `want` after `crop`, the token last; no `want` before the back buffer
 	// is known
 	CHECK(hello_rules::hello("ScarletSkips", "0.2.0", "astra.unreal", "", Size{ 2560, 1440 }) ==
@@ -1646,7 +1914,9 @@ static void test_hello_rules()
 	hello_rules::Reply r = hello_rules::read_reply("{\"t\":\"hello\",\"v\":1,\"engine\":\"astra-avatar-engine\",\"ver\":\"0.2.0\",\"shm\":\"/dev/shm/astra-frame\","
 												   "\"maxW\":2560,\"maxH\":1440,\"views\":8,\"caps\":[\"views\",\"caster\",\"crop\",\"capture-live\",\"want\"],"
 												   "\"inbox\":\"/home/u/x\"}");
-	CHECK((r.ring == Size{ 2560, 1440 }) && r.takes_want && r.bones_rev == 0);
+	CHECK((r.ring == Size{ 2560, 1440 }) && r.takes_want && r.bones_rev == 0 && !r.rests);
+	CHECK(hello_rules::read_reply("{\"t\":\"hello\",\"caps\":[\"want\",\"rest\"]}").rests);
+	CHECK(!hello_rules::read_reply("{\"t\":\"hello\",\"caps\":[\"want\"],\"inbox\":\"\"rest\"\"}").rests);
 	r = hello_rules::read_reply("{\"t\":\"hello\",\"maxW\":1920,\"maxH\":1080,\"caps\":[\"views\",\"crop\"],\"inbox\":\"/home/u/\\\"want\\\"\"}");
 	CHECK((r.ring == Size{ 1920, 1080 }) && !r.takes_want);
 	// the bones it streams (her feet): the revision a frame's section must carry to be read
@@ -3124,11 +3394,16 @@ static void test_reshade_keys()
 int main(int argc, char **argv)
 {
 	test_lines();
+	test_gather();
 	test_provider();
 	test_view();
 	test_camera_pace();
+	test_frame_lock();
 	test_ring();
 	test_carry();
+	test_ring_star();
+	test_star_carry();
+	test_star_age();
 	test_carry_over_a_hitch();
 	test_feet_rules();
 	test_passfind();

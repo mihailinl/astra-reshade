@@ -5,6 +5,7 @@
 // never block the reader and the reader never sees half a write: every value sits behind a seqlock (the rare,
 // sticky ones - her anchor, extra animator parameters, the present callback - behind a mutex).
 // Portable C++ (no Windows): tests/ builds it natively.
+#include "gather_rules.h"
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -22,6 +23,8 @@ namespace provider
 		uint64_t frame = 0;      // the provider's frame counter
 		uint64_t index = 0;      // the add-on's: the how-many-th camera written (ring position)
 		int64_t at_ms = 0;       // when it arrived (the add-on's clock)
+		double at_s = 0;         // the same, seconds of a clock without at_ms's 16 ms steps (now_s): for a speed over a time
+		double game_s = std::numeric_limits<double>::quiet_NaN(); // the game's own clock at this camera, real seconds (NaN: not told)
 		double pos[3] = {};      // glTF world, metres
 		float fwd[3] = {0, 0, -1}, up[3] = {0, 1, 0};
 		float fov_deg = 60.0f;
@@ -44,6 +47,7 @@ namespace provider
 		float turn[4] = {0, 0, 0, 1}; // all those changes' turns in one (frame_turn): the link sends the one since its last
 		bool has_look = false;
 		double look[3] = {};     // the player's head (astra_provider_look), in this placement's own frame
+		uint64_t cuts = 0;       // how many times she was put somewhere (astra_provider_cut), this placement's included
 	};
 
 	struct Light
@@ -259,6 +263,24 @@ namespace provider
 			return false;
 		}
 
+		/// The camera of the provider's frame `frame`, or the newest one before it (a frame it sent none for). False: that
+		/// frame is over, or older than every camera held.
+		bool get_by_frame(uint64_t frame, Camera &out) const
+		{
+			for (uint64_t back = 0; back < kSlots - 2; ++back)
+			{
+				Camera c;
+				if (!get(back, c))
+					return false;
+				if (c.frame <= frame)
+				{
+					out = c;
+					return frame - c.frame < kSlots;
+				}
+			}
+			return false;
+		}
+
 	private:
 		std::mutex m_push;
 		std::atomic<uint64_t> m_count{0};
@@ -348,6 +370,8 @@ namespace provider
 		std::atomic<bool> visible{true};
 		std::atomic<uint64_t> calls{0}, refused{0};
 		std::atomic<uint64_t> frame_epoch{0}; // astra_provider_rebase: the next placement is in a new frame
+		std::atomic<uint64_t> cuts{0};        // astra_provider_cut: the next placement puts her somewhere
+		std::atomic<bool> gathers{false};     // the provider puts her where her star is (it asked, or named a file): said in the hello
 
 		void push_cue(const char *kind, const char *name)
 		{
@@ -545,6 +569,56 @@ namespace provider
 			return m_has_look;
 		}
 
+		/// Her engine said where her star is (the provider's coordinates, as of the placement with `epoch`), or - nullptr -
+		/// that she gathers no more.
+		void set_gather(const double *pos, uint64_t epoch, int64_t now)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			m_gathering = pos != nullptr;
+			if (pos == nullptr)
+				return;
+			m_gather_n = m_gather_n == ~0u ? 1 : m_gather_n + 1;
+			m_gather_epoch = epoch;
+			m_gather_at = now;
+			for (int i = 0; i < 3; ++i)
+				m_gather[i] = pos[i];
+		}
+		/// Where she gathers now (n 0: nowhere). A point said before the provider's coordinates changed names no place in
+		/// the new ones: nowhere.
+		gather_rules::Point gather_now(int64_t now)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			gather_rules::Point p;
+			if (!m_gathering || m_gather_epoch != frame_epoch.load())
+				return p;
+			p.n = m_gather_n;
+			p.age_ms = now - m_gather_at;
+			for (int i = 0; i < 3; ++i)
+				p.pos[i] = m_gather[i];
+			return p;
+		}
+		/// The file a provider on the pipe reads her star's place from; its revision goes up at every S line (a new game
+		/// session makes the file anew). False: not such a file.
+		bool set_gather_file(const char *path)
+		{
+			if (path == nullptr || !gather_rules::file_ok(path))
+			{
+				++refused;
+				return false;
+			}
+			std::lock_guard<std::mutex> lock(m_lock);
+			m_gather_file = path;
+			++m_gather_file_rev;
+			gathers = true;
+			return true;
+		}
+		unsigned gather_file(std::string &path)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			path = m_gather_file;
+			return m_gather_file_rev;
+		}
+
 	private:
 		std::mutex m_lock;
 		std::vector<Cue> m_cues;
@@ -557,6 +631,12 @@ namespace provider
 		float m_turn[4] = {0, 0, 0, 1};
 		bool m_has_look = false;
 		double m_look[3] = {};
+		bool m_gathering = false;
+		unsigned m_gather_n = 0, m_gather_file_rev = 0;
+		uint64_t m_gather_epoch = 0;
+		int64_t m_gather_at = 0;
+		double m_gather[3] = {};
+		std::string m_gather_file;
 	};
 
 	/// No NaN, no infinity (x - x is 0 only for a finite x).

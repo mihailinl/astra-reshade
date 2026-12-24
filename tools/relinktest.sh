@@ -12,7 +12,7 @@ command -v wine >/dev/null || { echo "relinktest: no wine, skipped"; exit 0; }
 [ -d "$X/crt/include" ] || { echo "relinktest: no xwin CRT/SDK at $X, skipped"; exit 0; }
 OUT="$HERE/build/relinktest"
 mkdir -p "$OUT"
-(cd "$OUT" && clang-cl --target=x86_64-pc-windows-msvc /nologo /O1 /MT /EHsc /std:c++20 /DNOMINMAX /DWIN32_LEAN_AND_MEAN -fuse-ld=lld-link \
+(cd "$OUT" && clang-cl --target=x86_64-pc-windows-msvc /nologo /O1 /MT /EHsc /std:c++20 /DASTRA_TEST_PIPE /DNOMINMAX /DWIN32_LEAN_AND_MEAN -fuse-ld=lld-link \
 	-Wno-unused-command-line-argument /imsvc "$X/crt/include" /imsvc "$X/sdk/include/ucrt" /imsvc "$X/sdk/include/um" /imsvc "$X/sdk/include/shared" \
 	/I "$HERE/src" /I "$HERE/include" /I "$HERE/tests" /I "$MC/ds/src" \
 	"$HERE/tests/relink_tests.cpp" "$HERE/tests/layer_stub.cpp" "$HERE/src/link.cpp" "$HERE/src/provider.cpp" "$HERE/src/gamelink.cpp" "$HERE/src/pipe.cpp" "$HERE/src/lines.cpp" \

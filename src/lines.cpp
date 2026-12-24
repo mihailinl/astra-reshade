@@ -78,14 +78,14 @@ namespace lines
 		{
 		case 'C':
 		{
-			// C <frame> <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <fov> <v|h> <aspect> <near> [<far>]
-			if (f.n != 15 && f.n != 16)
+			// C <frame> <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <fov> <v|h> <aspect> <near> [<far> [<clock>]]
+			if (f.n < 15 || f.n > 17)
 				return false;
 			char *end = nullptr;
 			const unsigned long long frame = std::strtoull(f.f[1], &end, 10);
 			if (end == f.f[1] || *end != 0)
 				return false;
-			double v[9], tail[3] = {0, 0, 0};
+			double v[9], tail[4] = {0, 0, 0, 0};
 			if (!nums(f, 2, 9, v) || !nums(f, 13, f.n - 13, tail))
 				return false;
 			double fov;
@@ -97,6 +97,8 @@ namespace lines
 			float fwd[3], up[3];
 			to_float(v + 3, fwd, 3);
 			to_float(v + 6, up, 3);
+			if (f.n == 17)
+				sink.clock(tail[3]);
 			sink.camera(frame, v, fwd, up, float(fov), axis[0] == 'h', float(tail[0]), float(tail[1]), float(tail[2]));
 			return true;
 		}
@@ -162,6 +164,28 @@ namespace lines
 			if (f.n != 4 || !nums(f, 1, 3, v))
 				return false;
 			sink.look(v);
+			return true;
+		}
+		case 'D':
+			// D: the next A is a cut
+			if (f.n != 1)
+				return false;
+			sink.cut();
+			return true;
+		case 'S':
+		{
+			// S <file ...>: the rest of the line, spaces kept
+			if (f.n < 2)
+				return false;
+			size_t n = length - size_t(f.rest[1] - line);
+			if (n > 0 && f.rest[1][n - 1] == '\r')
+				--n;
+			char path[512];
+			if (n >= sizeof(path))
+				return false;
+			std::memcpy(path, f.rest[1], n);
+			path[n] = 0;
+			sink.gather_file(path);
 			return true;
 		}
 		case 'K':

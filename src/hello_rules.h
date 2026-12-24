@@ -49,14 +49,17 @@ namespace hello_rules
 	};
 
 	/// The hello (BRIDGE.md, game -> engine). `want` (when known): the largest picture this connection will ask for, so
-	/// the engine makes its ring that size; `token` only when one is set (already cleaned: config_rules::clean_token).
+	/// the engine makes its ring that size; `token` only when one is set (already cleaned: config_rules::clean_token);
+	/// `gathers`: the provider puts her where her star is (astra_provider_gather) - without it her engine asks nothing.
 	inline std::string hello(const std::string &game, const std::string &foundation, const std::string &integration, const std::string &token,
-		Size want)
+		Size want, bool gathers = false)
 	{
 		std::string s = "{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/" + game + "\",\"game\":\"" + game + "\",\"foundation\":\"" + foundation +
 			"\",\"integration\":\"" + integration + "\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"]";
 		if (want.known())
 			s += ",\"want\":[" + std::to_string(want.w) + "," + std::to_string(want.h) + "]";
+		if (gathers)
+			s += ",\"caps\":[\"gather\"]";
 		if (!token.empty())
 			s += ",\"token\":\"" + token + "\"";
 		return s + "}";
@@ -67,6 +70,7 @@ namespace hello_rules
 	{
 		Size ring;               // maxW x maxH: the ring it made (unknown: an engine that did not say)
 		bool takes_want = false; // its caps lists `want`: an engine that ignores it would answer every hello the same
+		bool rests = false;      // its caps lists `rest`: her set does the rests (rest_floor and the others)
 		int bones_rev = 0;       // the revision the ring's bone sections carry for this hello's list (0: none streamed)
 	};
 
@@ -86,7 +90,9 @@ namespace hello_rules
 		if (caps != std::string::npos)
 		{
 			const size_t end = m.find(']', caps);
-			r.takes_want = m.substr(caps, end == std::string::npos ? std::string::npos : end - caps).find("\"want\"") != std::string::npos;
+			const std::string list = m.substr(caps, end == std::string::npos ? std::string::npos : end - caps);
+			r.takes_want = list.find("\"want\"") != std::string::npos;
+			r.rests = list.find("\"rest\"") != std::string::npos;
 		}
 		return r;
 	}

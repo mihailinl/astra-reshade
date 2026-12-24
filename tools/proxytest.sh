@@ -9,7 +9,7 @@
 #               start does not load; an argv start leaves it for the game's own restart without argv (GTA III DE)
 #   stale       an arm file 16 min old / of another appid / from the future / malformed: nothing loaded
 #   disable     --disable-ue4ss with Astra's argv: nothing loaded (upstream's own switch)
-#   foreign     the player's own ReShade (the real ReShade 6.8.0, as dxgi.dll) beside the exe: nothing loaded, and
+#   foreign     the player's own ReShade (the real ReShade of tools/pins.sh, as dxgi.dll) beside the exe: nothing loaded, and
 #               astra-loader-status.json says foreign-reshade
 #   noprofile   no SteamAppId and no argv: nothing loaded, nothing written
 #   outside     Astra's argv with a profile outside Astra's games root (a Workshop item's): refused, nothing loaded
@@ -46,7 +46,8 @@ RS_NAME=$(sed -n 's/.*kOurReShadeFile = L"\(.*\)";.*/\1/p' "$HERE/loader/loader_
 # chain mode's AstraUE-only folder in the profile's ue4ss/ (loader/loader_rules.h::kChainModsDir)
 CHAIN_DIR=$(sed -n 's/.*kChainModsDir = L"\(.*\)";.*/\1/p' "$HERE/loader/loader_rules.h")
 [ -n "$CHAIN_DIR" ] || { echo "proxytest: no kChainModsDir in loader/loader_rules.h"; exit 1; }
-RESHADE_REAL="$HERE/extern/minecraft-in-death-stranding/third_party/reshade-6.8.0-addon/ReShade64.dll"
+. "$HERE/tools/pins.sh"
+RESHADE_REAL="$HERE/extern/minecraft-in-death-stranding/third_party/reshade-$RESHADE_VERSION-addon/ReShade64.dll"
 OUT="$HERE/build/proxytest"
 mkdir -p "$OUT/bin"
 CL=(clang-cl --target=x86_64-pc-windows-msvc /nologo /O1 /MT /EHsc /D_CRT_SECURE_NO_WARNINGS -fuse-ld=lld-link -Wno-unused-command-line-argument
@@ -146,11 +147,11 @@ nothing_written() { [ ! -e "$PROFILE/astra-loader.log" ] && no_status; }
 plain_ok() { vanilla plain && logged 'not armed (no Astra argv; play-arm.json: no-file)' && no_status; }
 stale_ok() { vanilla "$1" && logged "play-arm.json: $2" && no_status; }
 foreign_ok() {
-	vanilla "$1" && python3 - "$PROFILE/astra-loader-status.json" "$1" <<'PY'
+	vanilla "$1" && python3 - "$PROFILE/astra-loader-status.json" "$1" "$RESHADE_VERSION" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))
 want = {"foreign": "foreign-reshade", "stale-astra": "stale-astra"}[sys.argv[2]]
-assert s["reason"] == want and s["file"] == "dxgi.dll" and s["version"] == "6.8.0" and not s["reshade"] and not s["ue4ss"], s
+assert s["reason"] == want and s["file"] == "dxgi.dll" and s["version"] == sys.argv[3] and not s["reshade"] and not s["ue4ss"], s
 PY
 }
 ARGV=(-AstraConfig "$WPROFILE/astra-reshade.ini" --ue4ss-path "$WPROFILE/ue4ss/UE4SS.dll")
@@ -160,6 +161,18 @@ expect plain "a plain Steam launch: nothing loaded, no dialog, exit 0, forwarded
 
 setup; run SteamAppId=$APPID -- "${ARGV[@]}"
 expect argv "Astra's argv: ReShade, then UE4SS, from the profile, each with its environment" loaded argv argv
+
+RS_INI="$PROFILE/reshade/ReShade.ini"
+GD_NAME=$(sed -n 's/.*kGenericDepthFile = L"\(.*\)";.*/\1/p' "$HERE/loader/loader_rules.h")
+depth_is() { [ "$(tr -d '\r' < "$RS_INI")" = "$1" ]; }
+expect depth-none "no generic depth of ours in the profile: no ReShade.ini written, ReShade's own stays on" [ ! -e "$RS_INI" ]
+setup; printf x > "$PROFILE/reshade/$GD_NAME"; run SteamAppId=$APPID -- "${ARGV[@]}"
+expect depth-off "our generic depth beside ReShade: the built-in one is off in ReShade.ini before ReShade loads" \
+	eval 'loaded depth-off argv && depth_is "[ADDON]
+DisabledAddons=Generic Depth"'
+rm -f "$PROFILE/reshade/$GD_NAME"; run SteamAppId=$APPID -- "${ARGV[@]}"
+expect depth-back "...and on again once ours is gone" eval 'loaded depth-back argv && depth_is "[ADDON]
+DisabledAddons="'
 
 setup; run -- "${ARGV[@]}"
 expect argv-no-appid "Astra's argv with no SteamAppId (a non-Steam launch): the profile from -AstraConfig" loaded argv-no-appid argv

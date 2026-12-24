@@ -2,15 +2,17 @@
 #include "astra_provider.h"
 #include "lines.h"
 #include "log.h"
+#include "provider.h"
 #include <windows.h>
 #include <atomic>
+#include <limits>
 #include <thread>
 
 namespace pipeserver
 {
 	namespace
 	{
-		constexpr const wchar_t *kName = L"\\\\.\\pipe\\astra-provider";
+		constexpr const wchar_t *kName = ASTRA_PROVIDER_PIPE;
 
 		std::thread g_thread;
 		HANDLE g_stop = nullptr;
@@ -20,11 +22,14 @@ namespace pipeserver
 		/// Each parsed line is the provider call it names.
 		struct Calls final : lines::Sink
 		{
+			double game_s = std::numeric_limits<double>::quiet_NaN(); // the next camera's (clock)
 			void camera(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg, int fov_horizontal, float aspect,
 				float near_m, float far_m) override
 			{
-				astra_provider_camera2(frame, pos, fwd, up, fov_deg, fov_horizontal, aspect, near_m, far_m);
+				provider::camera(frame, pos, fwd, up, fov_deg, fov_horizontal, aspect, near_m, far_m, game_s);
+				game_s = std::numeric_limits<double>::quiet_NaN();
 			}
+			void clock(double s) override { game_s = s; }
 			void avatar(const double pos[3], const float fwd[3], const float up[3], const float vel[3], float speed, int airborne, float scale) override
 			{
 				astra_provider_avatar(pos, fwd, up, vel, speed, airborne, scale);
@@ -33,6 +38,12 @@ namespace pipeserver
 			void carried(int on) override { astra_provider_carried(on); }
 			void rebase(const float *turn) override { astra_provider_rebase(turn); }
 			void look(const double *pos) override { astra_provider_look(pos); }
+			void cut() override { astra_provider_cut(); }
+			void gather_file(const char *path) override
+			{
+				if (!provider::state().set_gather_file(path))
+					logf("provider: not a file her star's place can go into: %s", path);
+			}
 			void param(const char *name, float value) override { astra_provider_param(name, value); }
 			void time(float scale) override { astra_provider_time(scale); }
 			void touch(const double *pos, float r) override { astra_provider_touch(pos, r); }
