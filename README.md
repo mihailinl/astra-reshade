@@ -189,6 +189,16 @@ astra_provider_look(head);             // the PLAYER's head, when the camera is 
                                        // changed; astra_provider_rebase forgets it. On the pipe: G <x> <y> <z>, or G alone
 ```
 
+Version 13:
+
+```c
+astra_provider_gather(pos, &age_ms);   // where her star flies while she comes back to a body (glTF metres): the gathering's
+                                       // number, 0 = none. A new number: put her near that point ONCE and hold her there until
+                                       // it is 0. Older than 500 ms: too late to act on. Calling it announces "gather"
+astra_provider_cut();                  // the NEXT avatar puts her there, it is no way she went. On the pipe: D before the A,
+                                       // and S <file> once, for the file the point is written into
+```
+
 A game whose integration needs more of the compositor (the game's UI laid back over her, another mod's world in front
 of her) ships its own `AstraGame.fxh` beside `AstraPassthrough.fx`, in place of the foundation's empty one: the hooks
 are listed at the top of the effect.

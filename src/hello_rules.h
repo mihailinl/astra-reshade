@@ -49,14 +49,17 @@ namespace hello_rules
 	};
 
 	/// The hello (BRIDGE.md, game -> engine). `want` (when known): the largest picture this connection will ask for, so
-	/// the engine makes its ring that size; `token` only when one is set (already cleaned: config_rules::clean_token).
+	/// the engine makes its ring that size; `token` only when one is set (already cleaned: config_rules::clean_token);
+	/// `gathers`: the provider puts her where her star is (astra_provider_gather) - without it her engine asks nothing.
 	inline std::string hello(const std::string &game, const std::string &foundation, const std::string &integration, const std::string &token,
-		Size want)
+		Size want, bool gathers = false)
 	{
 		std::string s = "{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/" + game + "\",\"game\":\"" + game + "\",\"foundation\":\"" + foundation +
 			"\",\"integration\":\"" + integration + "\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"]";
 		if (want.known())
 			s += ",\"want\":[" + std::to_string(want.w) + "," + std::to_string(want.h) + "]";
+		if (gathers)
+			s += ",\"caps\":[\"gather\"]";
 		if (!token.empty())
 			s += ",\"token\":\"" + token + "\"";
 		return s + "}";
