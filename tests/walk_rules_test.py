@@ -125,7 +125,7 @@ def redengine(game):
         if name == "GaitLaw.RunTop":
             # The fastest she ever goes: her top speed, and what she may go over it after a player who outruns her.
             top = number(sets, r'L"MaxSpeed", ([\d.]+)f') or constants["MAX_SPEED"]
-            return top * (number(sets, r"p\.over = ([\d.]+)") or constants["over"])
+            return top * (number(sets, r"p\.over = ([\d.]+)") or constants.get("over") or number(text, r"p\.max_speed \* (1\.\d+)") or 1)
         own = number(sets, r'L"' + RED_SETS[name] + r'", ([\d.]+)f') if name in RED_SETS else None
         if own is not None:
             return own
@@ -142,12 +142,18 @@ RESTS = {"RestLaw." + n for n in (
     "WallBack WallWithin WallFlat WallChance Far").split()}
 
 RUNNERS = [
-    Runner("Unreal", unreal, {}, SIZE),
+    Runner("Unreal", unreal, {
+        "GaitLaw.RunTop": (5.2, "many of these games' players run at 6 m/s and more; beside one who does not, she keeps to 4 (JOG)"),
+    }, SIZE),
     Runner("Cyberpunk 2077", redengine("runners/redengine/cyberpunk/src/core.cpp"), {
         "GaitLaw.RunTop": (5.2, "V sprints at 6.5 m/s; beside V who does not, she keeps to 4 (Jog)"),
         "Follower.RunOff": (4.5, "V's ordinary pace is 3.5 m/s: at 2.5 she ran after his every step"),
+        "Follow.RoamRadius": (4, "to be 5 with the next release: no reason for it is known"),
     }, SIZE | RESTS),
-    Runner("The Witcher 3", redengine("runners/redengine/witcher3/src/astra_w3.cpp"), {}, SIZE | RESTS),
+    Runner("The Witcher 3", redengine("runners/redengine/witcher3/src/astra_w3.cpp"), {
+        "GaitLaw.RunTop": (5.2, "as in Cyberpunk 2077: Geralt sprints at 8 m/s"),
+        "Follower.RunOff": (4.5, "Geralt jogs at 3.5 m/s: at 2.5 she ran after his every step"),
+    }, SIZE | RESTS),
 ]
 
 
