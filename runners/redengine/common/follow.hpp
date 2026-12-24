@@ -856,6 +856,10 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	// put her a second time 0.13 s after the first)
 	const bool sunk = std::fabs(gz - s.z) > FLOOR_APART && s.done_left <= 0;
 	const bool ran = std::hypot(s.rvx, s.rvy) > p.run_off;
+	// he no longer runs and she is with him again: her stream, if she went as one, has gathered (his pace is measured
+	// anew from the moment she is put: not while her arrival settles)
+	if (!ran && flat < LENS_FAR && s.done_left <= 0)
+		s.put_running = false;
 	if (flat > TELEPORT || sunk || up > FLOORS_APART || s.floor_apart > FLOOR_FOR)
 	{
 		s.put_running = ran;

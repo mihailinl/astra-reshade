@@ -198,6 +198,21 @@ int main()
 					CHECK(!far_off || took < 1, "he ran %.0f s and stopped: at his side after %.1f s", seconds, took);
 				}
 	}
+	// put beside him as he ran, she caught him up at a walk: a dash of his and a stop later she walks up, no second put
+	for (uint32_t seed = 1; seed <= 40; ++seed)
+		for (double dash : { 2.0, 4.0 })
+		{
+			Player filmed = w3;
+			filmed.has_lens = true;
+			World w(filmed, 60, seed * 7919);
+			w.run(6.7, 25);
+			CHECK(w.s.put_running, "the long run never left her behind");
+			w.run(1.8, 10);
+			const int puts = w.s.teleports;
+			w.run(6.7, dash);
+			w.run(0, 8);
+			CHECK(w.s.teleports == puts, "a walk, a dash of %.0f s, a stop: put %d times", dash, w.s.teleports - puts);
+		}
 	// he runs up a hill and leaves her behind: put beside him once, though the game's word on her ground comes late
 	{
 		World w(w3, 60, 7919);
