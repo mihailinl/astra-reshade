@@ -1646,7 +1646,9 @@ static void test_hello_rules()
 	hello_rules::Reply r = hello_rules::read_reply("{\"t\":\"hello\",\"v\":1,\"engine\":\"astra-avatar-engine\",\"ver\":\"0.2.0\",\"shm\":\"/dev/shm/astra-frame\","
 												   "\"maxW\":2560,\"maxH\":1440,\"views\":8,\"caps\":[\"views\",\"caster\",\"crop\",\"capture-live\",\"want\"],"
 												   "\"inbox\":\"/home/u/x\"}");
-	CHECK((r.ring == Size{ 2560, 1440 }) && r.takes_want && r.bones_rev == 0);
+	CHECK((r.ring == Size{ 2560, 1440 }) && r.takes_want && r.bones_rev == 0 && !r.rests);
+	CHECK(hello_rules::read_reply("{\"t\":\"hello\",\"caps\":[\"want\",\"rest\"]}").rests);
+	CHECK(!hello_rules::read_reply("{\"t\":\"hello\",\"caps\":[\"want\"],\"inbox\":\"\"rest\"\"}").rests);
 	r = hello_rules::read_reply("{\"t\":\"hello\",\"maxW\":1920,\"maxH\":1080,\"caps\":[\"views\",\"crop\"],\"inbox\":\"/home/u/\\\"want\\\"\"}");
 	CHECK((r.ring == Size{ 1920, 1080 }) && !r.takes_want);
 	// the bones it streams (her feet): the revision a frame's section must carry to be read

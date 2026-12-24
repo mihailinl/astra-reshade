@@ -603,6 +603,17 @@ do
 end
 
 do
+    -- she sits when his pod sets off: she is up (rest_end, once) as she flies, and rests no more until he has landed
+    local her, now, z = fresh_her(), 0, 500000
+    local function step(down) now, z = now + 1 / 60, z - down; M.follow(her, { x = 0, y = 0, z = z, yaw = 0, vx = 0, vy = 0, falling = false }, 1 / 60, now, nil) end
+    for _ = 1, 60 do step(0) end
+    her.mode, her.rest_phase, her.rest_left, her.rest_said = "rest", "down", 60, nil
+    for _ = 1, 120 do step(200) end
+    local _, ends = (her.rest_said or ""):gsub("rest_end", "")
+    check(her.airborne and her.mode ~= "rest" and ends == 1, "she sits when he flies off: up once, and beside him: " .. ends)
+end
+
+do
     -- not a flight: a jump, a fall of 20 m, a run down a steep slope; and he falls off a cliff she stands on
     local function flat_ground(_, _, from, to) return from >= 0 and to <= 0 and 0 or nil end
     local function run(falling, z_at, seconds, ground)
@@ -1914,6 +1925,7 @@ do
 end
 
 do
+    M.TRAIL = false -- (he goes through a solid wall here: the slide and the rescue alone)
     -- collision (C): a wall with a gap, offset from her natural walking line - she must slide to find it. Ported
     -- in spirit from the Death Stranding follower's try_step/slide (astra.cpp:580-607): never straight through
     -- the wall, never stuck forever either (the gap IS reachable).
@@ -1930,6 +1942,7 @@ do
     end
     check(not entered_wall, "collision: a wall with a gap - she never enters the solid part of it")
     check(blocked > 0 and her.x > 20 and her.stuck_teleports == nil, string.format("collision: a wall with a gap - she slides to it and through, without the stuck escape (her %.0f %.0f, %d blocked frames)", her.x, her.y, blocked))
+    M.TRAIL = true
 end
 
 do
@@ -1955,6 +1968,7 @@ do
 end
 
 do
+    M.TRAIL = false -- (he goes through a solid wall here: the slide and the rescue alone)
     -- collision + stuck (E): a SEALED wall, the PLAYER past it STANDING STILL - raw distance (TELEPORT) never grows
     -- here; she walks up to him, is wedged with her goal over STUCK_DISTANCE beyond the wall, and the stuck rule puts
     -- her near him in a puff; she must still never enter the wall, and must be freed, not loop forever.
@@ -1976,6 +1990,7 @@ do
     end
     check(not entered_wall, "collision + stuck: a sealed wall, player standing still - she never enters it")
     check(rescued_frame ~= nil and rescued_frame < 900, string.format("collision + stuck: a stationary player still frees her, not an infinite loop (%s frames)", tostring(rescued_frame)))
+    M.TRAIL = true
 end
 
 do
@@ -2493,6 +2508,7 @@ do
 end
 
 do
+    M.TRAIL = false -- (he goes through a solid wall here: the slide and the rescue alone)
     -- (T): a small sway of the PLAYER must not keep re-arming a genuinely sealed-off walk-up. He walks past a sealed
     -- wall and stands there swaying +-30 cm (never going anywhere); she is wedged on the other side with her goal past
     -- STUCK_DISTANCE. His sway moves her goal, never nearer by STUCK_IMPROVE than its best: she is still put near him
@@ -2513,6 +2529,7 @@ do
         if rescued == nil and (her.stuck_teleports or 0) > 0 then rescued = i end
     end
     check(rescued ~= nil and her.puffs_out >= 1 and her.x > 20, string.format("a sealed-off walk-up with the player swaying +-30 cm still rescues her, in her puff (after %s frames)", tostring(rescued)))
+    M.TRAIL = true
 end
 
 do
@@ -2933,6 +2950,277 @@ do
     check(math.abs(r - R) < 5, string.format("after his walk she is still on the surface (%.1f cm off)", r - R))
     check(apart < 600, string.format("after his walk she is still beside him (%.0f cm)", apart))
     io.open, os.clock, print = real_open, real_clock, real_print
+end
+
+do
+    -- HIS TRAIL: something she cannot slide round stands between them, and she goes the way he went. `drive` walks him
+    -- along `way` at `pace`, then he stands `still` seconds; what she did on the way is returned.
+    local function drive(boxes, way, pace, still, trail)
+        local was, roam = M.TRAIL, M.ROAM_RADIUS
+        M.TRAIL, M.ROAM_RADIUS = trail, 0
+        local n, most, inside = 0, 0, false
+        local function sweep(x1, y1, x2, y2, radius)
+            n = n + 1
+            return box_sweep(boxes, radius or M.SWEEP_RADIUS)(x1, y1, x2, y2)
+        end
+        local her, p, now = fresh_her(), { x = way[1][1], y = way[1][2], z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0
+        local function frame()
+            now, n = now + 1 / 60, 0
+            M.follow(her, p, 1 / 60, now, nil, sweep)
+            most = math.max(most, n)
+            for _, b in ipairs(boxes) do
+                if her.x > b[1] and her.x < b[3] and her.y > b[2] and her.y < b[4] then inside = true end
+            end
+        end
+        for _ = 1, 30 do frame() end
+        for k = 2, #way do
+            while true do
+                local dx, dy = way[k][1] - p.x, way[k][2] - p.y
+                local d = math.sqrt(dx * dx + dy * dy)
+                if d < pace / 60 then break end
+                p.yaw = math.deg(math.atan(dy, dx))
+                p.x, p.y = p.x + dx / d * pace / 60, p.y + dy / d * pace / 60
+                frame()
+            end
+        end
+        for _ = 1, still * 60 do frame() end
+        M.TRAIL, M.ROAM_RADIUS = was, roam
+        return her, p, inside, most
+    end
+    -- a room (walls 20 cm thick) with its door in the far wall; he goes out and back along the outside
+    local room = { { -500, -400, -480, 400 }, { -500, -420, 500, -400 }, { -500, 400, 500, 420 }, { 480, -400, 500, 100 }, { 480, 220, 500, 420 } }
+    local way = { { -300, 0 }, { 300, 160 }, { 600, 160 }, { 620, 520 }, { -300, 540 } }
+    for _, pace in ipairs({ 200, 350, 500 }) do
+        local her, p, inside, most = drive(room, way, pace, 12, true)
+        check(not inside, string.format("trail: a room with a door at %d cm/s - never inside a wall", pace))
+        check((her.stuck_teleports or 0) == 0 and her.teleports == 0 and her.y > 420 and dist(her, p) < 450,
+            string.format("trail: a room with a door at %d cm/s - she comes out by it, without a puff (her %.0f %.0f, %.0f from him, %d puffs)",
+                pace, her.x, her.y, dist(her, p), her.teleports))
+        check(most <= 40, string.format("trail: a bounded number of sweeps a frame (%d)", most))
+    end
+    do
+        local her = drive(room, way, 350, 12, false)
+        check(her.teleports > 0 or her.y < 420, "trail: without it the same room keeps her or takes a puff (the test tests something)")
+    end
+    -- he climbs over a long wall: no way for her; she is put near him as before, not left at its foot
+    do
+        local her, p, inside = drive({ { 300, -5000, 320, 5000 } }, { { 0, 0 }, { 1500, 0 } }, 300, 8, true)
+        check(not inside, "trail: he went over a wall - she does not walk through it")
+        check(dist(her, p) < 700 and her.x > 320, string.format("trail: he went over a wall - she is put near him (%.0f from him)", dist(her, p)))
+    end
+end
+
+do
+    -- WHILE HE IS AWAY: she sits down now and then, by a wall when one is near, does something of her own, and gets up
+    -- when he goes off.
+    local function away(boxes, seconds, seed, opts)
+        opts = opts or {}
+        local sweep = boxes and function(x1, y1, x2, y2, radius) return box_sweep(boxes, radius or M.SWEEP_RADIUS)(x1, y1, x2, y2) end or nil
+        local her, p, now = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0
+        her.rng = seed
+        local said, downs, still = {}, {}, 0
+        for _ = 1, seconds * 60 do
+            now = now + 1 / 60
+            if opts.each then opts.each(p, now, her) end
+            M.follow(her, p, 1 / 60, now, opts.ground, sweep)
+            still = her.speed < 0.05 and still + 1 / 60 or 0
+            for token in M.rest_lines(her):gmatch("T (%S+)") do
+                said[#said + 1] = token
+                if token:match("^rest_[wflc]") then downs[#downs + 1] = { token = token, x = her.x, y = her.y, yaw = her.yaw, still = still } end
+            end
+            if opts.stop and opts.stop(now) then break end
+        end
+        return her, p, said, downs
+    end
+    -- the add-on's sign that her engine takes the rests: the pipe opened, then busy, then not there
+    local real_open, answers, asked = io.open, {}, nil
+    io.open = function(name, mode) asked = name .. " " .. mode; return table.unpack(answers, 1, 3) end
+    local closed = false
+    answers = { { close = function() closed = true end } }
+    check(M.engine_rests() and closed and asked == [[\\.\pipe\astra-provider-rests rb]], "away: the sign is there, and let go of")
+    answers = { nil, "Invalid argument", 22 }
+    check(M.engine_rests(), "away: the sign is there though busy")
+    answers = { nil, "No such file or directory", 2 }
+    check(not M.engine_rests(), "away: no sign, an engine that takes no rests")
+    local _, _, none = away(nil, 1200, 7919)
+    io.open = real_open
+    check(#none == 0, "away: an engine that takes no rests is asked for none")
+    M.engine_rests = function() return true end
+    -- in a cramped place, knee-high things all round, a search takes hundreds of traces: a few a frame, and it ends
+    do
+        local n, most, total, long, stands = 0, 0, 0, 0, true
+        local function low(x1, y1, x2, y2, _, h)
+            n = n + 1
+            return h ~= nil and h <= 45 and math.abs(x2 - x1) + math.abs(y2 - y1) < 90, 0.3
+        end
+        local her, p, now = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0
+        her.rng = 7919
+        local run, strolls = 0, 0
+        for _ = 1, 900 * 60 do
+            now, n = now + 1 / 60, 0
+            local mode, looking = her.mode, her.search ~= nil
+            M.follow(her, p, 1 / 60, now, function() n = n + 1 return 0 end, low)
+            stands = stands and (her.search == nil or her.speed == 0)
+            if looking then
+                run = run + n
+                if her.search == nil then total, long, run = total + 1, math.max(long, run), 0 end
+            end
+            if mode ~= "roam" and her.mode == "roam" then strolls = strolls + 1 end
+            most = math.max(most, n)
+        end
+        check(total >= 3 and long > 200 and most <= M.SEARCH_TRACES + 6 and strolls >= 20 and stands,
+            string.format("away: a cramped place is searched a few traces a frame, she standing (%d searches, the longest %d traces, at most %d a frame, %d strolls)", total, long, most, strolls))
+    end
+    -- he is back in the middle of it: she stops looking, and strolls
+    do
+        local her, p, now, stopped = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0, false
+        her.rng = 7919
+        for _ = 1, 900 * 60 do
+            now = now + 1 / 60
+            local looking = her.search ~= nil
+            if looking then p.yaw = p.yaw + 30 end
+            M.follow(her, p, 1 / 60, now, function() return 0 end, function(_, _, _, _, _, h) return h ~= nil, 0.3 end)
+            if looking then stopped = her.search == nil and her.mode ~= "rest" and her.rest_to == nil break end
+        end
+        check(stopped, "away: he looks about while she looks for a place - she leaves it")
+    end
+    local function at_wall(d) return d.token == "rest_wall" or d.token == "rest_lean" end
+    local _, _, said = away(nil, M.AFK_AFTER - 1, 7)
+    check(#said == 0, "away: nothing before he has been away a while")
+    local _, _, busy = away(nil, 900, 7, { each = function(p, now) p.yaw = (now * 20) % 360 end })
+    check(#busy == 0, "away: he looks about - he is here, and she keeps to her strolls")
+    local _, _, orbit = away(nil, 900, 7, { each = function(p, now) p.view = (now * 20) % 360 end })
+    check(#orbit == 0, "away: his camera goes round him, his body still - he is here too")
+    local rests, plays, ends, total = 0, 0, 0, 0
+    for seed = 1, 6 do
+        local _, _, all = away(nil, 1200, seed * 7919)
+        for _, c in ipairs(all) do
+            if c == "rest_floor" or c == "rest_lie" then rests = rests + 1 elseif c == "rest_play" then plays = plays + 1 elseif c == "rest_end" then ends = ends + 1 end
+        end
+        total = total + 20
+    end
+    check(rests >= total / 12 and rests <= total / 4 and plays >= total / 20 and plays <= total / 7, string.format("away: a rest now and then, not all the time (%d rests, %d of her own, in %d minutes)", rests, plays, total))
+    check(ends >= rests - 6 and ends <= rests, string.format("away: she gets up from each (%d of %d)", ends, rests))
+    -- by a wall: her back to it, at the distance her set's poses are made for
+    local met, right, stood = 0, true, true
+    for seed = 1, 6 do
+        local _, _, _, downs = away({ { 300, -2000, 330, 2000 } }, 1200, seed * 104729)
+        for _, d in ipairs(downs) do
+            if at_wall(d) then
+                met = met + 1
+                if d.still < 0.4 then stood = false end
+                if math.abs(d.x - (300 - M.WALL_BACK)) > 1.5 or adiff(d.yaw, 180) > 2 then
+                    right = false
+                    io.stdout:write(string.format("  %s at %.1f %.1f yaw %.1f\n", d.token, d.x, d.y, d.yaw))
+                end
+            end
+        end
+    end
+    check(met >= 5 and right, string.format("away: at the wall her back is to it, its distance right (%d times)", met))
+    check(stood, "away: she stands still before she sits (her set takes no rest from a walk)")
+    -- on the lid of a box: no room to sit, and she does not choose it; on the floor she does
+    local lid = function(x, y) return math.max(math.abs(x - 200), math.abs(y)) < 15 and 18 or 0 end
+    local on_lid, hill = 0, 0
+    for seed = 1, 40 do
+        local h = { scale = 1, x = 200, y = 0, z = 18, ground = 18, rng = seed * 7919 }
+        local to = M.find_floor(h, { x = 0, y = 0 }, nil, function(x, y) return lid(x, y) end, M.KEEP, M.ROAM_RADIUS)
+        if to ~= nil then
+            hill = hill + 1
+            if lid(to.x, to.y) > 0 then on_lid = on_lid + 1 end
+        end
+    end
+    check(on_lid == 0 and hill > 0, string.format("away: never on the lid of a box (%d times; on the floor %d)", on_lid, hill))
+    -- a table before her one way: she sits the other way
+    local s = { scale = 1, x = 0, y = 0 }
+    local table_ = box_sweep({ { 30, -60, 90, 60 } }, 12)
+    check(not M.sit_room(s, table_, nil, 0, 0, 0, 0) and M.sit_room(s, table_, nil, 0, 0, 0, 180), "away: her legs do not go through a table")
+    check(M.sit_room(s, nil, function(x) return x * 0.15 end, 0, 0, 0, 0), "away: a gentle slope is a floor")
+    -- to lie down she takes level floor to both her sides
+    check(M.lie_room(s, nil, function() return 0 end, 0, 0, 0, 0), "away: open floor is one to lie on")
+    check(not M.lie_room(s, nil, function(_, y) return y > 60 and -20 or 0 end, 0, 0, 0, 0), "away: not over an edge beside her")
+    check(not M.lie_room(s, box_sweep({ { -40, 50, 40, 70 } }, 12), nil, 0, 0, 0, 0), "away: not where a crate stands beside her")
+    -- his lens: she comes up to it, faces it, knocks for a while (her set does), and goes
+    -- (a lens over her, that looks level, sees her from a little farther, or nothing of her)
+    for _, c in ipairs({ { 145, 0, 1, 40, "his eyes a little over hers" }, { 162, -30, 1, 40, "over her head, looking down" },
+        { 162, 0, 1, 63, "over her head, level" }, { 180, 0, 1, 0, "too high for that" }, { 162, -50, 1, 0, "at the floor" },
+        { 162, 40, 1, 0, "at the ceiling" }, { 60, 0, 1, 0, "crouched" }, { 300, -20, 1, 0, "a camera high behind him" },
+        { 260, -5, 1.7, 68, "both bigger" } }) do
+        check(math.abs((M.lens_away(c[1], c[2], c[3]) or 0) - c[4]) < 1, "away: how far from a lens she stands: " .. c[5])
+    end
+    local off_lens = M.lens_away(162, -5, 1)
+    local function eyes(p_) p_.lens = { x = p_.x, y = p_.y, z = p_.z + 162, yaw = p_.view or p_.yaw, pitch = -5 } end
+    local visits, plays_, before, stays, nearest = 0, 0, true, true, 1e9
+    for seed = 1, 6 do
+        local came
+        local _, _, tokens, downs = away({ { -500, -500, -480, 500 } }, 2400, seed * 7919, { each = function(p_, now, h)
+            eyes(p_)
+            if h.rest_token == "rest_camera" and h.rest_phase == "down" then came = came or now
+            elseif came then
+                if math.abs(now - came - M.VISIT_SECONDS) > 0.1 then stays = false end
+                came = nil
+            end
+            nearest = math.min(nearest, h.placed and dist(h, p_) or 1e9)
+        end })
+        for _, t in ipairs(tokens) do if t == "rest_play" then plays_ = plays_ + 1 end end
+        for _, d in ipairs(downs) do
+            if d.token == "rest_camera" then
+                visits = visits + 1
+                if math.abs(d.x - off_lens) > 2 or math.abs(d.y) > 2 or adiff(d.yaw, 180) > 1 or d.still < 0.4 then before = false end
+            end
+        end
+    end
+    check(visits >= 4 and plays_ >= 2 and before, string.format("away: now and then she stands before his lens, facing it (%d times; %d warm-ups)", visits, plays_))
+    check(stays, "away: she stays there her while")
+    check(nearest >= off_lens - 10, string.format("away: never through him (%.0f)", nearest))
+    -- he is back (he turns his view, looks up, or steps back too slowly for a walk): she goes, at once, out of his face
+    for _, back in ipairs({ { "turns his view", function(p_) p_.view = 40 end }, { "looks up", function(_, l) l.pitch = 2 end },
+        { "steps back", function(p_, _, on) p_.x = -math.min(40 * on, 25) end } }) do
+        local seen_at, gone_at, off
+        away(nil, 6000, 7919, { each = function(p_, now, h)
+            if h.rest_token == "rest_camera" and h.rest_phase == "down" and not seen_at then seen_at = now end
+            local on = seen_at and now - seen_at - 3 or -1
+            if on > 0 then back[2](p_, {}, on) end
+            eyes(p_)
+            if on > 0 then back[2](p_, p_.lens, on) end
+            if seen_at and h.rest_phase == "up" and not gone_at then gone_at = now end
+            if gone_at and not off and dist(h, p_) > 120 then off = now end
+        end, stop = function(now) return off or seen_at and now > seen_at + 60 end })
+        check(gone_at and off and gone_at - seen_at < 3.7 and off - gone_at < 15,
+            string.format("away: he %s - she leaves his lens (%.1f s on, clear of him %.1f s later)", back[1], (gone_at or 0) - (seen_at or 0), (off or 0) - (gone_at or 0)))
+    end
+    -- a post is no wall
+    local post = 0
+    for seed = 1, 4 do
+        local _, _, _, downs = away({ { 200, 200, 212, 212 } }, 900, seed * 31337)
+        for _, d in ipairs(downs) do if at_wall(d) then post = post + 1 end end
+    end
+    check(post == 0, "away: a post is no wall to lean on")
+    -- no room where she stands (crates all round her): she walks to open floor near him instead of never sitting
+    local near = { scale = 1, x = 200, y = 0, z = 0, rng = 7 }
+    local crates = box_sweep({ { 170, 45, 230, 60 }, { 170, -60, 230, -45 }, { 245, -30, 260, 30 }, { 140, -30, 155, 30 } }, 12)
+    local tight = true
+    for yaw = 0, 330, 30 do if M.sit_room(near, crates, nil, near.x, near.y, 0, yaw) then tight = false end end
+    local open = M.find_floor(near, { x = 0, y = 0 }, function(x1, y1, x2, y2, r) return r ~= M.SWEEP_RADIUS * 0.9 and crates(x1, y1, x2, y2, r) end, nil, M.KEEP, M.ROAM_RADIUS)
+    check(tight and open ~= nil and dist(open, near) > 40 and dist(open, { x = 0, y = 0 }) <= M.ROAM_RADIUS + 1,
+        "away: no room where she stands - she finds open floor near him")
+    -- a wall across the room is one to sit by, and she is not called back from it while he stands
+    local far, long = 0, true
+    for seed = 1, 6 do
+        local her_, _, said_, downs = away({ { 850, -2000, 880, 2000 } }, 1200, seed * 104729)
+        for _, d in ipairs(downs) do if at_wall(d) and dist(d, { x = 0, y = 0 }) > M.ROAM_RADIUS * 1.3 then far = far + 1 end end
+        if her_.teleports > 0 then long = false end
+    end
+    check(far >= 2 and long, string.format("away: she goes to a wall across the room (%d times)", far))
+    -- he walks off while she is down: she is told to get up before she walks, and comes along
+    local down_at, up_at, moved_at
+    local her, p = away(nil, 2400, 7919, { each = function(p_, now, h)
+        if h.rest_phase == "down" and not down_at then down_at = now end
+        if down_at and now > down_at + 5 then p_.x = p_.x + 150 / 60 end
+        if down_at and h.rest_phase == "up" and not up_at then up_at = now end
+        if up_at and not moved_at and h.speed > 0.15 then moved_at = now end
+    end, stop = function(now) return down_at and now > down_at + 20 end })
+    check(up_at and moved_at and moved_at - up_at >= M.REST_UP * 0.9 and dist(her, p) < 500 and her.teleports == 0,
+        string.format("away: he goes off - she gets up, then comes along (%.1f s, %.0f from him)", (moved_at or 0) - (up_at or 0), dist(her, p)))
 end
 
 io.stdout:write(string.format("AstraUE: %d checks, %d failed\n", checks, failed))
