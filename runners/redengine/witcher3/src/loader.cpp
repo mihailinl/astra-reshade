@@ -1,5 +1,5 @@
-// loader.cpp - The Witcher 3's dsound.dll: the one file of Astra's beside the game's exe. As in Cyberpunk (the owner's
-// choice, 2026-12-09, made for The Witcher 3 the same morning), ReShade, our add-on and the provider stay in Astra's
+// loader.cpp - The Witcher 3's dsound.dll: the one file of Astra's beside the game's exe. As in Cyberpunk (decided
+// 2026-12-09, made for The Witcher 3 the same morning), ReShade, our add-on and the provider stay in Astra's
 // profile, ${profile}/reshade/, and load ONLY on Astra's own start.
 //
 // The game imports dsound.dll (DirectSoundCreate8, ordinal 11) and loads it from its own folder at its start, before

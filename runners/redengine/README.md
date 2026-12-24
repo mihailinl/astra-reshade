@@ -9,8 +9,8 @@ near him (more often where he looks) and turns back to him; when he walks off pa
 along BESIDE him, 50-105° off his heading, never in his back; she never comes nearer than `KeepDistance` on her own.
 Her speed and heading change at a person's pace: up at 1.5-3 m/s² (2 toward a brisk walk, 3 after a sprinting V), down
 at 4.5, the change ramping in (no jolt), turning in arcs; behind her place she goes at most 0.6 m/s + 25 % of his pace
-faster than he does (the owner, 2026-12-06: «разгоняется очень не естественно … слишком большую скорость развивает»:
-the old law took her from a stand to 7 m/s in 0.7 s). His pace and position are eased before she paces him (a sample
+faster than he does (the
+old law took her from a stand to 7 m/s in 0.7 s). His pace and position are eased before she paces him (a sample
 every 0.15 s made her twitch beside him). Too far, a floor apart or stuck, she is put near him IN A PUFF OF SMOKE: the
 provider raises `teleport_out` where she stands, puts her 0.12 s later and raises `teleport_in`, then `teleport_done`;
 her animation set throws the dress change's smoke on them (astra-companion `feat/teleport-puff`), and the add-on keeps
@@ -74,7 +74,7 @@ registers itself through ReShade's `ReShadeRegisterAddon` export.
 
 ## Through Astra's launcher (Cyberpunk 2077, in progress)
 
-`cyberpunk/astra-gi.toml`, packed by `tools/package-cyberpunk.sh`. The owner's choice (2026-12-09): the game folder
+`cyberpunk/astra-gi.toml`, packed by `tools/package-cyberpunk.sh`. Decided 2026-12-09: the game folder
 gets RED4ext and `AstraRED4.dll` only; ReShade (as `d3d_ReShade64.dll`), `astra.addon64` and her shaders stay in
 Astra's profile (`reshade/`), and the plugin loads them at its load, early in the game's start, ONLY on Astra's own
 start: `-AstraConfig` on the command line, or a fresh `play-arm.json` in the profile, consumed as the Unreal loader
@@ -99,7 +99,7 @@ imports it and deletes the file; a higher `version` replaces it in place, and an
 
 ## Through Astra's launcher (The Witcher 3, in progress)
 
-`witcher3/astra-gi.toml`, packed by `tools/package-witcher3.sh`. The owner's choice (2026-12-09), as Cyberpunk's: the
+`witcher3/astra-gi.toml`, packed by `tools/package-witcher3.sh`. Decided 2026-12-09, as Cyberpunk's: the
 game folder gets two files of ours, our loader as `bin\x64_dx12\dsound.dll` and the script mod
 (`${game_root}/mods/modAstra/`, launcher 0.9.0, Astra 0.2.9); ReShade (as `d3d_ReShade64.dll`), `astra.addon64`,
 `AstraW3.addon64` and her shaders stay in the profile (`reshade/`). The game imports `dsound.dll` (DirectSoundCreate8,

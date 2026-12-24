@@ -1,13 +1,13 @@
 // follow.hpp - Astra's follow brain for a game whose world is Z-up METRES and right-handed (x east, y north, z up):
 // both REDengine 3 (The Witcher 3) and REDengine 4 (Cyberpunk 2077). A companion, not a shadow - the same brain as the
-// Unity foundation's FollowBrain (astra-bepinex src/Astra.Unity/Follower.cs, the owner's PEAK rewrite, 2026-12-02):
+// Unity foundation's FollowBrain (astra-bepinex src/Astra.Unity/Follower.cs, 2026-12-02):
 //   - while he stands, she stays where she is however he looks around, and every few seconds she strolls to a spot
 //     near him (more often one he looks at), looks around, and turns back to him (roam_radius);
 //   - when he walks off, she comes along BESIDE him, on the side she is on, sometimes a little ahead, sometimes a little
 //     behind - never in his back, where a first-person player cannot see her; she paces him instead of chasing a point;
 //   - she never comes closer than keep on her own (round him, not through him);
 //   - she is put near him (beside him, a little ahead) when she is far, a floor apart, or has had no way for 2 s.
-// Why (the owner, Cyberpunk, 2026-12-06): «почему она всегда пытается быть ко мне максимально впритык»: this brain was
+// Why (Cyberpunk, 2026-12-06): she always pressed up against the player: this brain was
 // AstraUE's port - a spot 1.4 m behind and 0.9 m right of him that turned with his body, where she ran whenever he
 // moved. What the game adds, as before: whether a spot is free (a parked car, a wall: free_spot_around), the way
 // around what stands between her and her goal (find_way over his Trail), the ground under her. Raw facts out: her
@@ -35,8 +35,7 @@ constexpr double SAMPLE_EVERY = 0.15; // his pace from where he was at least thi
 constexpr double STUCK_TIME = 2.0;    // no way to her goal for this long (Player::way_stuck): she is put at her goal
 constexpr double GAP_MAX = 0.25, JUMP_SPEED = 40.0; // a caller's Motion: a hitch or a jump starts its measure over
 // Her GAIT: how a person speeds up, slows down and turns - the same in every game (Unity's Follower.cs, AstraUE's
-// main.lua). The owner, 2026-12-06: «разгоняется она очень не естественно, вместо того чтобы плавно разгоняться когда
-// отстаёт, она делает это очень быстро, лишь бы как можно скорее догнать ... слишком большую скорость развивает» - the
+// main.lua). Why (2026-12-06): fallen behind, she sped up unnaturally fast, and to too high a speed - the old
 // Unity law (his velocity + 1.2 x the gap, eased at 10 m/s²) took her from a stand to 7 m/s in 0.7 s.
 constexpr double ACCEL = 1.5, ACCEL_PER = 0.22, ACCEL_TOP = 3.0; // m/s²: her speeding up at most - 1.5 + 0.22 per m/s
                                   // of the speed she is after, 3 at most: a walk picks up gently (2 m/s² toward a
@@ -54,8 +53,8 @@ constexpr double SPEED_TAU = 0.6; // s: the speed she wants is closed over about
 constexpr double LATERAL = 4.0;   // m/s²: a turn at speed is an arc - her heading turns at most LATERAL / speed...
 constexpr double TURN_MAX = 4.0;  // rad/s: ...and at most this (from a stand, she turns on the spot)
 constexpr double PACE_TAU = 0.35; // s: his pace as she paces him - the SAMPLE_EVERY steps eased in (a step every
-                                  // 0.15 s made her speed and heading twitch beside him: the owner, Cyberpunk,
-                                  // 2026-12-06, «во время ходьбы, когда она бежит рядом - её заметно потрясывает»)
+                                  // 0.15 s made her speed and heading twitch beside him: Cyberpunk,
+                                  // 2026-12-06)
 constexpr double CATCH_UP = 0.5;  // 1/s: behind her place beside him she goes this much faster per metre...
 constexpr double CATCH_UP_BASE = 0.6, CATCH_UP_PER_PACE = 0.25, CATCH_UP_PER_M = 0.06, CATCH_UP_TOP = 2.0;
                                   // ...by at most 0.6 m/s + 25 % of his pace + 0.06 per metre past 3 m (2 at most):
@@ -159,9 +158,8 @@ struct Her
 	double heading = 0, acc = 0;
 	// A TELEPORT in a puff of smoke: she vanishes where she stands (a puff out), and VANISH later she is put where she
 	// goes (a puff in). The caller raises a token for each count that moved since the last frame - teleport_out,
-	// teleport_in, teleport_done (PUFF_DONE after the puff in) - and her animation set throws the smoke (the owner,
-	// 2026-12-06: «когда она телепортируется, она должна делать это с анимацией дымка, которую мы используем при
-	// переодевании ... с места исчезновения взрыв дыма и в месте появления»).
+	// teleport_in, teleport_done (PUFF_DONE after the puff in) - and her animation set throws the smoke,
+	// the one she changes clothes in, where she vanishes and where she appears.
 	int puffs_out = 0, puffs_in = 0, puffs_done = 0;
 	double vanish_left = 0, done_left = 0; // > 0: under way
 	bool tele_appear = false;              // put at the appear spot, worked out again at the moment she is put
@@ -747,8 +745,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	// no way to her goal for STUCK_TIME (or none out of the car or wall she stands in): put at it - the free spot the
 	// game found - or a stroll just ends. Not while her arrival settles (PUFF_DONE): what the game says of a blocked
 	// spot then may still be of the place she left - read so, it put her elsewhere again 2-4 times in half a second,
-	// each in a puff of its own, and each new puff out cut the one before short (the owner, Cyberpunk, 2026-12-06:
-	// «дым и она сама туда сюда телепортируются 1-2 раза дополнительно»)
+	// each in a puff of its own, and each new puff out cut the one before short (Cyberpunk, 2026-12-06)
 	if (p.way_stuck && s.done_left <= 0)
 	{
 		if (s.mode == Mode::Roam && !p.her_blocked)

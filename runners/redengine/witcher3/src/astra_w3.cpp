@@ -724,7 +724,7 @@ void frame()
 			in_sun_eased += (ray - in_sun_eased) * std::min(1.0, dt / 0.25);
 		const double in_sun = in_sun_eased;
 		// the sky's clearness comes from the weather's NAME, a step; the game blends one weather into the next over a
-		// minute or so, and her shadow vanished in one frame where the game's faded (Nikita, 2026-12-07) - so it is eased
+		// minute or so, and her shadow vanished in one frame where the game's faded (2026-12-07) - so it is eased
 		// over ~20 s
 		static double sky_eased = -1.0;
 		const double sky = std::clamp(static_cast<double>(s[kClock + 1]), 0.0, 1.0);

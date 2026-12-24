@@ -109,7 +109,7 @@ struct Settings
 	int cam_data = 0;       // debug: log GetActiveCameraData's raw floats every 2 s
 	// her hips above (and ahead of) V's position when he drives: his position in a car is the base of his seat, at the
 	// car's floor (0.13 m above the car's origin in the 2026-12-07 log), not his pelvis - her hips put there sank her
-	// into the seat with only the top of her head in the window (the owner, 2026-12-08). V's seated pose is the same
+	// into the seat with only the top of her head in the window (2026-12-08). V's seated pose is the same
 	// in every car, so one offset for all of them; [her] SeatHipsUp / SeatHipsForward. Measured live in a sedan
 	// (2026-12-08, shots cp-seat-*): 0.35 up put the top of her head through the roof, 0.20 seats her on the cushion
 	// with her head under it; 0.10 forward brings her head from behind the door pillar into the front window
@@ -597,7 +597,7 @@ int g_visible = -1;
 // The tick runs on the game's main thread; the frame whose camera it read is presented later, on the render thread.
 // The add-on's own pick (the newest camera at least one tick-gap old) depends on WHEN in the gap the Present lands, so
 // a Present near the gap's edge got the camera of one tick or of the next by chance: she shook against the world while
-// the camera turned (the owner, 2026-12-06). With [camera] Present = k the tick only keeps its camera, and the Present
+// the camera turned (2026-12-06). With [camera] Present = k the tick only keeps its camera, and the Present
 // callback hands over the one k ticks before the newest, so every Present gets a camera by COUNT.
 struct TickCam
 {
@@ -1979,8 +1979,8 @@ double qpc_seconds()
 /// The clock her steps and his samples are timed by (seconds): the game's own simulation time while it is read (10 M
 /// ticks a second, in step with V and the world - slowed with it, still while it stands still), else the performance
 /// counter. Never GetTickCount64: it moves in 15.6 ms steps, so at 60-100 frames a second a tick read 0, 16 or 31 ms,
-/// her step jumped between none and double, and she shook as she walked - the more the faster (the owner, 2026-12-06:
-/// «заметно трясется при беге … даже когда я стою а она просто ходит вокруг меня»). `sim`: which one it is.
+/// her step jumped between none and double, and she shook as she walked - the more the faster (2026-12-06).
+/// `sim`: which one it is.
 double tick_clock(uint64_t sim_ticks, bool &sim)
 {
 	sim = g_b.sim_time && sim_ticks != 0;
@@ -3809,7 +3809,7 @@ void tick()
 		was_seated = seated;
 		if (g_addon.anchor)
 			g_addon.anchor(seated ? "hips" : "feet");
-		// in the car the air rides with her: her hair does not stream with the car (the owner, 2026-12-06)
+		// in the car the air rides with her: her hair does not stream with the car
 		if (g_addon.carried)
 			g_addon.carried(seated ? 1 : 0);
 		if (g_addon.cue)
@@ -3911,7 +3911,7 @@ void tick()
 		static double fx = 0, fy = 0;
 		// put elsewhere (a teleport) since the last answer: that answer is of the place she left - asked again now. Kept,
 		// it said "blocked, no way out" at her new place for up to 250 ms, and every frame of it put her elsewhere once
-		// more (the owner, 2026-12-06: «дым и она сама туда сюда телепортируются 1-2 раза дополнительно»)
+		// more (2026-12-06)
 		static int asked_at = -1;
 		if (g_her.teleports != asked_at)
 			at = 0, asked_at = g_her.teleports;
