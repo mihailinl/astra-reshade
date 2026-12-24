@@ -48,6 +48,8 @@ struct Addon
 	int (*touch)(const double *, float) = nullptr;
 	// her head (provider API 10): the bone `head` as her picture last showed it (glTF world); 1 = written, 0 = not known
 	int (*head)(double[3]) = nullptr;
+	// the PLAYER's head (provider API 12), for a camera that is not his eyes: her engine takes his place and pace from it
+	void (*look)(const double[3]) = nullptr;
 	ULONGLONG next_try = 0;
 
 	/// True once the add-on is loaded and its two required functions are found.
@@ -80,6 +82,7 @@ struct Addon
 		get(ground, "astra_provider_ground");
 		get(touch, "astra_provider_touch");
 		get(head, "astra_provider_head");
+		get(look, "astra_provider_look");
 		get(log, "astra_provider_log");
 		get(on_present, "astra_provider_on_present");
 		get(link_context, "astra_provider_link_context");

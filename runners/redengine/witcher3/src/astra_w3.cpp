@@ -529,6 +529,9 @@ void to_gl(double x, double y, double z, float out[3])
 // standing foot keeps still). Off ([her] FootGround=0, or an add-on before API 6, which has neither call), her feet in
 // the array are zero and the script traces nothing: she stands on one floor at her placement, as before.
 constexpr double kFootAnswerM = 0.25;
+// Geralt stands 1.85 m; the head he is known by is this share of it above his feet
+constexpr double GERALT_TALL = 1.85;
+constexpr double HEAD_UP = 0.93;
 void send_feet_ground(float *b, const float s[kLen], ULONGLONG now_ms)
 {
 	const bool on = g_set.ground && g_set.foot_ground && g_her.placed && g_addon.feet && g_addon.ground;
@@ -764,6 +767,14 @@ void frame()
 	to_gl(std::cos(hy), std::sin(hy), 0, hf);
 	to_gl(0, 0, 1, up);
 	to_gl(g_her.vx, g_her.vy, 0, vel);
+	// his head, before her placement: his camera is behind him, so without it her engine only guesses where he is and how
+	// fast he goes
+	if (g_addon.look)
+	{
+		double head[3];
+		to_gl(p.x, p.y, p.z + HEAD_UP * GERALT_TALL, head);
+		g_addon.look(head);
+	}
 	g_addon.avatar(feet, hf, up, vel, static_cast<float>(g_her.speed), 0, g_set.scale);
 
 	double eye[3];
