@@ -66,6 +66,13 @@ constexpr double VANISH = 0.12;   // s: a teleport's first puff covers her this 
 constexpr double PUFF_DONE = 1.0; // s: after her second puff, its effect is let go (teleport_done)
 // she means to go once she wants this fast (m/s); she stops below STOP_SNAP when she wants to stand
 constexpr double SET_OFF = 0.05, STOP_SNAP = 0.02;
+// Standing about and stopping, as the Unity foundation has them (StandLaw.cs, GaitLaw.cs):
+constexpr double STROLL_SLOWEST = 0.9, STROLL_FASTEST = 1.3; // m/s: a slow walk about a person who stands (at 1.1 to
+                                  // 1.9 it was a brisk walk round him)
+constexpr double STROLL_CLEAR = 0.2;       // m: a stroll's way keeps this far outside his personal space
+constexpr double LOOK_BEFORE_STROLL = 1.2; // s: turned to him, she looks at him this long before she strolls off
+constexpr double HARD_BRAKE = 9.0; // m/s²: braking at most this hard, and only to stand short of him
+constexpr double SPACE_GIVE = 0.4; // m: a stop that has to be hard may carry her this far into his personal space
 constexpr double PI = 3.14159265358979323846;
 
 /// What the game says about the player this frame (Z-up metres, degrees: yaw 0 = +X, 90 = +Y).
@@ -83,6 +90,13 @@ struct Player
 	double back = -2.90, side = 1.64; // in a first-person view
 	// the brain's numbers (an ini may change them)
 	double keep = KEEP, follow_start = FOLLOW_START, roam_radius = ROAM_RADIUS, max_speed = MAX_SPEED;
+	double run_off = RUN_OFF; // m/s: his pace above it is running off (above the game's ordinary pace of his)
+	// > 0: he has only just set off, at no run, and is still within calm_far: she comes along no faster than this (m/s),
+	// a walk; a trot once he has gone on for calm_for seconds, or is further off (0: at his pace at once)
+	double calm = 0, calm_for = 2.0, calm_far = 6.5;
+	// > 0: her top speed while he goes at no run and she is within far_off of him - a jog beside him, not a run to
+	// catch him up (Unity's RunTop, 4); 0: max_speed
+	double jog = 0, far_off = 10;
 	double over = 1.25; // he outruns her top speed: she may go this much past it, to stay with him (1: never past it)
 	// the game's word that her goal (nominal_spot) is blocked - a fence, a wall, a parked car - and where the nearest
 	// free one is: she heads there instead
@@ -126,8 +140,11 @@ struct Her
 	// Idle: how long until she strolls; how long she keeps looking where she looks; turning to him now
 	double idle_left = 3, look_around_left = 0;
 	bool turning = false;
+	double since_turned = 99;  // s since she last turned to him, standing
+	bool bracing = false;      // halting to stand at the edge of his personal space
+	bool trotting = false;     // he has gone on: she keeps his pace (Player::calm)
 	// Roam: where to, how fast, for how long at most
-	double roam_x = 0, roam_y = 0, roam_speed = 1.5, roam_left = 0;
+	double roam_x = 0, roam_y = 0, roam_speed = 1.1, roam_left = 0;
 	// Follow: the place beside him she keeps (angle off his heading, distance), re-picked every few seconds so she
 	// drifts ahead and back like someone walking with him; the side she is on (+1: his right)
 	double trip_angle = 75, trip_dist = 2.2, trip_left = 0, side = 1;
@@ -452,10 +469,10 @@ inline bool pick_roam(Her &s, const Player &p)
 		// (Unity's capsule slid round his collider; here nothing stands for him)
 		const double sx = x - s.x, sy = y - s.y, sl = sx * sx + sy * sy;
 		const double u = std::clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / std::max(sl, 1e-6), 0.0, 1.0);
-		if (std::hypot(s.x + sx * u - p.x, s.y + sy * u - p.y) < p.keep * 0.9)
+		if (std::hypot(s.x + sx * u - p.x, s.y + sy * u - p.y) < std::min(std::hypot(s.x - p.x, s.y - p.y), p.keep + STROLL_CLEAR) - 0.05)
 			continue;
 		s.roam_x = x, s.roam_y = y;
-		s.roam_speed = range(s, 1.1, 1.9);
+		s.roam_speed = range(s, STROLL_SLOWEST, STROLL_FASTEST);
 		s.roam_left = 10;
 		return true;
 	}
@@ -558,6 +575,94 @@ inline void gait(Her &s, double wx, double wy, double dt)
 	s.speed = sp;
 }
 
+/// One step of a HALT: her speed comes down at BRAKE, that brake coming in at JERK_DOWN, her heading kept, to a stand:
+/// 0.4 m in half a second from a walk. Not gait() wanting to stand: below BRAKE x SPEED_TAU its stop is a tail that
+/// creeps on, her feet sliding.
+inline void halt_step(double &speed, double &acc, double dt)
+{
+	acc = std::min(acc, 0.0);
+	acc += std::clamp(-BRAKE - acc, -JERK_DOWN * dt, 0.0);
+	speed += acc * dt;
+	if (!(speed >= STOP_SNAP))
+		speed = 0, acc = 0;
+}
+
+/// How far a halt takes her from `speed` with `acc` already in (frames of 1/60 s).
+inline double halt_distance(double speed, double acc)
+{
+	double d = 0;
+	for (int i = 0; i < 600 && speed > 0; ++i)
+	{
+		halt_step(speed, acc, 1.0 / 60);
+		d += speed / 60;
+	}
+	return d;
+}
+
+/// Her line (vx, vy) and his personal space, he at (tx, ty) from her: how fast she closes on it and the room left along
+/// her line. Passing by outside it, or going away: closing 0.
+inline void line_ahead(double tx, double ty, double vx, double vy, double keep, double &closing, double &room)
+{
+	const double d = std::hypot(tx, ty), speed = std::hypot(vx, vy);
+	room = d - keep, closing = 0;
+	if (!(speed > 1e-4) || !(d > 1e-4))
+		return;
+	const double along = (tx * vx + ty * vy) / speed;
+	if (!(along > 0))
+		return;
+	if (room <= 0)
+	{
+		closing = speed * along / d;
+		return;
+	}
+	const double miss2 = d * d - along * along;
+	if (!(miss2 < keep * keep))
+		return;
+	closing = speed, room = along - std::sqrt(keep * keep - miss2);
+}
+
+/// The fastest she nears him `room` metres outside his personal space, he going her way at `his`: should he stand, she
+/// sees it a sample late and still stops at its edge.
+inline double nearing_top(double room, double his, double speed)
+{
+	const double react = SAMPLE_EVERY;
+	double lo = 0, hi = 2 * MAX_SPEED;
+	if (!(room > 0))
+		hi = 0;
+	else if (halt_distance(hi, 0) + hi * react > room)
+	{
+		for (int i = 0; i < 14; ++i)
+		{
+			const double mid = 0.5 * (lo + hi);
+			(halt_distance(mid, 0) + mid * react <= room ? lo : hi) = mid;
+		}
+		hi = lo;
+	}
+	if (!(his > 0) || !(hi > his))
+		return hi;
+	const double left = room - halt_distance(his, 0) - his * react, over = std::max(0.0, speed - his);
+	return std::min(hi, his + std::sqrt(2 * ARRIVE * std::max(0.0, left - over * SPEED_TAU)));
+}
+
+/// One step of a halt nearing him: halt_step, or, where that would carry her more than SPACE_GIVE into his personal
+/// space, a harder brake at once - never a stop dead in one frame.
+inline void halt_short(double &speed, double &acc, double closing, double room, double dt)
+{
+	if (closing > 0 && speed > 0)
+	{
+		const double along = std::min(1.0, closing / speed), reach = room + SPACE_GIVE;
+		if (halt_distance(speed, acc) * along > reach)
+		{
+			acc = -std::clamp(closing * closing / (2 * std::max(reach, 0.05)) / along, BRAKE, HARD_BRAKE);
+			speed += acc * dt;
+			if (!(speed >= STOP_SNAP))
+				speed = 0, acc = 0;
+			return;
+		}
+	}
+	halt_step(speed, acc, dt);
+}
+
 /// One frame of the follow brain. `ground`: the height under her (NaN: the player's). `m` is the caller's own measure of
 /// his motion: the brain samples his pace itself (Unity's FollowBrain: over SAMPLE_EVERY, never frame to frame).
 inline void step(Her &s, const Player &p, const Motion &m, double dt, double ground = NAN)
@@ -623,6 +728,8 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 		s.hx = p.x, s.hy = p.y; // a jump of his
 	const double v = pace(s);
 	s.walking = v > WALKING ? s.walking + dt : 0;
+	if (s.walking <= 0)
+		s.trotting = false;
 
 	const double tx = p.x - s.x, ty = p.y - s.y, flat = std::hypot(tx, ty);
 	// too far, a floor apart: beside him again
@@ -654,7 +761,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	// (plus a step) before she comes back
 	const bool going_away = s.walking > WALKING_FOR && (s.pvx * tx + s.pvy * ty) > 0;
 	const double leash = std::max(p.follow_start, p.roam_radius + 1);
-	const bool runs_off = going_away && std::hypot(s.rvx, s.rvy) > RUN_OFF;
+	const bool runs_off = going_away && std::hypot(s.rvx, s.rvy) > p.run_off;
 	if (s.mode != Mode::Follow && !p.her_blocked && (runs_off || flat > (going_away ? p.follow_start : leash)))
 	{
 		s.mode = Mode::Follow;
@@ -720,8 +827,15 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			// never faster than her top speed - unless he is: then a little faster than him, so he does not leave her
 			// behind for good (a horse, a car: she is put beside him in her puff once he is TELEPORT away)
 			const double top = std::max(p.max_speed, std::min(rv + 1.0, p.max_speed * p.over)), w = std::hypot(wx, wy);
-			if (w > top)
-				wx *= top / w, wy *= top / w;
+			if (runs_off || flat > p.calm_far || s.walking > p.calm_for)
+				s.trotting = true;
+			double most_now = top;
+			if (p.jog > 0 && rv <= p.run_off && flat <= p.far_off)
+				most_now = std::min(top, p.jog);
+			if (p.calm > 0 && !s.trotting)
+				most_now = std::min(top, p.calm);
+			if (w > most_now)
+				wx *= most_now / w, wy *= most_now / w;
 		}
 	}
 	else if (s.mode == Mode::Roam)
@@ -749,6 +863,8 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			if (v > WALKING)
 				s.idle_left = std::max(s.idle_left, 1.5);
 			s.idle_left -= dt;
+			if (s.idle_left <= 0 && s.since_turned < LOOK_BEFORE_STROLL)
+				s.idle_left = LOOK_BEFORE_STROLL - s.since_turned; // just turned to him: she looks at him a moment first
 			if (s.idle_left <= 0)
 			{
 				if (pick_roam(s, p))
@@ -784,15 +900,39 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 		}
 	}
 
-	// her gait carries her toward the velocity she wants
-	gait(s, wx, wy, dt);
+	// coming along, she nears him no faster than she can stop short of him should he stand
+	double closing = 0, room = 0;
+	if (s.mode == Mode::Follow && !p.her_blocked)
+	{
+		const double w = std::hypot(wx, wy);
+		line_ahead(tx, ty, wx, wy, p.keep, closing, room);
+		if (w > 1e-4 && closing > 0 && room > 0)
+		{
+			const double most = nearing_top(room, std::max(0.0, (s.rvx * wx + s.rvy * wy) / w), s.speed);
+			if (closing > most)
+				wx *= most / closing, wy *= most / closing;
+		}
+	}
+	// her gait carries her toward the velocity she wants; standing about with her stride still on, or up at his personal
+	// space while he stands, she halts as a person does
+	line_ahead(tx, ty, std::cos(s.heading) * s.speed, std::sin(s.heading) * s.speed, p.keep, closing, room);
+	if (s.bracing && (s.speed <= 0 || (closing <= 0.05 && closing < 0.5 * s.speed) || s.mode == Mode::Roam || p.her_blocked))
+		s.bracing = false;
+	if (!s.bracing && s.mode != Mode::Roam && !p.her_blocked && v < WALKING && closing > 0 && s.speed > 0 &&
+		halt_distance(s.speed, s.acc) * (closing / s.speed) + closing * dt >= room)
+		s.bracing = true;
+	const bool braking = !p.her_blocked && ((s.mode == Mode::Idle && s.speed > 0) || s.bracing);
+	if (braking)
+		halt_short(s.speed, s.acc, closing, room, dt);
+	else
+		gait(s, wx, wy, dt);
 	double mx = std::cos(s.heading) * s.speed * dt, my = std::sin(s.heading) * s.speed * dt;
 	const double md = std::hypot(mx, my);
 	if (md > reach)
 		mx *= reach / md, my *= reach / md;
-	// inside his personal space no step of hers takes her nearer him (her gait may still be turning away): what is
-	// left is her speed
-	if (!p.her_blocked && flat < p.keep && flat > 1e-3)
+	// inside his personal space no step of hers takes her nearer him (her gait may still be turning away; a halt may
+	// carry her SPACE_GIVE in): what is left is her speed
+	if (!p.her_blocked && flat < p.keep - SPACE_GIVE && flat > 1e-3)
 	{
 		const double closer = mx * ux + my * uy;
 		if (closer > 0)
@@ -831,6 +971,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 		else if (s.turning && off < 3)
 			s.turning = false;
 	}
+	s.since_turned = s.turning ? 0 : s.since_turned + dt;
 	if (std::hypot(fx, fy) > 1e-2 && (moving || setting_off || s.turning))
 		s.yaw = turn(s.yaw, std::atan2(fy, fx) * 180.0 / PI, (near_him ? 200.0 : 270.0) * dt);
 }

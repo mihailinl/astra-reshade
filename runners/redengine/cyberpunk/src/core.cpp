@@ -127,6 +127,10 @@ struct Settings
 	// top speed
 	float keep = 1.6f, follow_start = 3.5f, roam_radius = 4.0f;
 	float max_speed = 5.2f; // the pace her fast run is made for: past it her legs only spin faster, so she falls behind a sprinting V
+	// V's ordinary pace is a jog, 3.5 m/s: running off is above it (the common 2.5 sent her after him at a run at his
+	// every step), and while he has only just set off she walks after him (follow.hpp Player::calm)
+	float run_off = 4.5f, calm = 1.6f, jog = 4.0f;
+	float crouch_speed = 2.0f; // her top speed while V crouches (he sneaks at 1.5): what her crouched walk still carries
 	// the camera handed over at the game's Present instead of at the tick: the camera of the tick this many ticks before
 	// the newest (-1: off, the tick hands it over and the add-on picks one by its age). 0, measured 2026-12-06: ticks and
 	// Presents alternate 1:1 and the Present comes 1-12 ms after its tick, whose camera IS the presented frame's - with it
@@ -190,6 +194,10 @@ void read_settings()
 	g_set.follow_start = ini_float(L"her", L"FollowStart", 3.5f, p);
 	g_set.roam_radius = ini_float(L"her", L"RoamRadius", 4.0f, p);
 	g_set.max_speed = ini_float(L"her", L"MaxSpeed", 5.2f, p);
+	g_set.run_off = ini_float(L"her", L"RunOff", 4.5f, p);
+	g_set.calm = ini_float(L"her", L"Calm", 1.6f, p);
+	g_set.jog = ini_float(L"her", L"Jog", 4.0f, p);
+	g_set.crouch_speed = ini_float(L"her", L"CrouchSpeed", 2.0f, p);
 	g_set.present = static_cast<int>(ini_float(L"camera", L"Present", 0, p));
 	g_set.present_timing = static_cast<int>(ini_float(L"debug", L"PresentTiming", 0, p));
 	g_set.sun = static_cast<int>(ini_float(L"sun", L"Sun", 1, p));
@@ -3848,6 +3856,9 @@ void tick()
 	p.yaw = std::atan2(pfwd.y, pfwd.x) * 180.0 / astra::follow::PI;
 	p.camera_dist = std::hypot(cam.position.X - ppos.X, cam.position.Y - ppos.Y);
 	p.keep = g_set.keep, p.follow_start = g_set.follow_start, p.roam_radius = g_set.roam_radius, p.max_speed = g_set.max_speed, p.over = 1.0;
+	p.run_off = g_set.run_off, p.calm = g_set.calm, p.jog = g_set.jog;
+	if (g_facts.ok[1] && g_facts.value[1] == 1) // `locomotion`: he crouches
+		p.max_speed = std::min(g_set.max_speed, g_set.crouch_speed);
 	g_motion.sample(p.x, p.y, clock);
 	if (g_set.block_probe && g_her.placed)
 	{

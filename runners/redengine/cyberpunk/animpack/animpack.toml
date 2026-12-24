@@ -372,8 +372,10 @@ to   = "@default"
 # When V crouches (`locomotion == 1`; a crouched sprint, 12, she runs as V does) she crouches beside
 # him, and sneaks crouched when he moves. Quaternius, Universal Animation Library (CC0), the in-place
 # clips. The sneak's tempo follows her speed as her walk's does: its own pace is 0.75 m/s against
-# the walk's 0.975 (measured on the clips' root motion, UAL1_Standard_RM.glb), so it
-# stands at 0.77 of the walk's `at` (0.7 in the engine's set) — a first fit, unseen in the game yet.
+# the walk's 0.975 (measured on the clips' root motion, UAL1_Standard_RM.glb): 0.54 of hers. V sneaks at
+# 1.5 m/s and she comes along at up to 2, so its tempo may go to 3.3 times: held to the default 1.5 her
+# steps were stretched to 1.8 times their length and she slid. `at` a little over its own pace: her
+# steps a little longer, a little rarer.
 [[clips]]
 name   = "cp_crouch"
 file   = "clips/ual1.glb"
@@ -402,8 +404,8 @@ cut  = true
 [states.cp_crouch_move]
 [[states.cp_crouch_move.variants]]
 loop  = true
-blend = { param = "speed", rate = "match", points = [
-  { clip = "cp_crouch_move", at = 0.54 },
+blend = { param = "speed", rate = "match", max_rate = 3.3, points = [
+  { clip = "cp_crouch_move", at = 0.62 },
 ] }
 [[states.cp_crouch_move.transitions]]
 when = ["locomotion != 1"]

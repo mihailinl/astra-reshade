@@ -20,7 +20,7 @@
 #      it placed beside the game's exe against its digest at each Play;
 #  10. the REDengine providers' sun (runners/redengine/common/sun.hpp): The Witcher 3's marks measured from Geralt's
 #      shadow, Cyberpunk's astronomical path; the world's rate (common/world_rate.hpp), V's health as raw facts
-#      (common/health_rules.hpp), the ground under her feet (common/feet_ground.hpp) and when Cyberpunk's prompt
+#      (common/health_rules.hpp), her walk beside the player (common/follow.hpp), the ground under her feet (common/feet_ground.hpp) and when Cyberpunk's prompt
 #      «[F] Погладить» shows (common/pet_prompt.hpp), her walk under V's palm (common/pet_approach.hpp), the parts of his clip
 #      (common/pet_clip.hpp) - native C++;
 #  11. Astra Link, the game's side (src/gamelink_rules.h: the link file, hello and resume, rates, the context, events,
@@ -57,6 +57,8 @@ $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/feet_ground_tests.cpp" -o "$OUT/f
 "$OUT/feet_ground_tests"
 $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/pet_prompt_tests.cpp" -o "$OUT/pet_prompt_tests"
 "$OUT/pet_prompt_tests"
+$CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/follow_tests.cpp" -o "$OUT/follow_tests"
+"$OUT/follow_tests"
 $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/pet_approach_tests.cpp" -o "$OUT/pet_approach_tests"
 "$OUT/pet_approach_tests"
 $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/pet_clip_tests.cpp" -o "$OUT/pet_clip_tests"
