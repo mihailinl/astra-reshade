@@ -67,6 +67,8 @@ $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/link_facts_tests.cpp" -o "$OUT/li
 "$OUT/link_facts_tests"
 $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/link_tools_tests.cpp" -o "$OUT/link_tools_tests"
 "$OUT/link_tools_tests"
+# her walk in every runner against the rules all games share (docs/walk-rules.json)
+python3 "$HERE/tests/walk_rules_test.py" "$HERE"
 "$HERE/tools/fxcheck.sh"
 # ...and with every game hook defined (tests/hooks/AstraGame.fxh in place of the foundation's empty one)
 mkdir -p "$OUT/hooks"
