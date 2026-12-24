@@ -2,8 +2,10 @@
 #include "astra_provider.h"
 #include "lines.h"
 #include "log.h"
+#include "provider.h"
 #include <windows.h>
 #include <atomic>
+#include <limits>
 #include <thread>
 
 namespace pipeserver
@@ -20,11 +22,14 @@ namespace pipeserver
 		/// Each parsed line is the provider call it names.
 		struct Calls final : lines::Sink
 		{
+			double game_s = std::numeric_limits<double>::quiet_NaN(); // the next camera's (clock)
 			void camera(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg, int fov_horizontal, float aspect,
 				float near_m, float far_m) override
 			{
-				astra_provider_camera2(frame, pos, fwd, up, fov_deg, fov_horizontal, aspect, near_m, far_m);
+				provider::camera(frame, pos, fwd, up, fov_deg, fov_horizontal, aspect, near_m, far_m, game_s);
+				game_s = std::numeric_limits<double>::quiet_NaN();
 			}
+			void clock(double s) override { game_s = s; }
 			void avatar(const double pos[3], const float fwd[3], const float up[3], const float vel[3], float speed, int airborne, float scale) override
 			{
 				astra_provider_avatar(pos, fwd, up, vel, speed, airborne, scale);

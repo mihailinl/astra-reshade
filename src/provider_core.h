@@ -23,6 +23,7 @@ namespace provider
 		uint64_t index = 0;      // the add-on's: the how-many-th camera written (ring position)
 		int64_t at_ms = 0;       // when it arrived (the add-on's clock)
 		double at_s = 0;         // the same, seconds of a clock without at_ms's 16 ms steps (now_s): for a speed over a time
+		double game_s = std::numeric_limits<double>::quiet_NaN(); // the game's own clock at this camera, real seconds (NaN: not told)
 		double pos[3] = {};      // glTF world, metres
 		float fwd[3] = {0, 0, -1}, up[3] = {0, 1, 0};
 		float fov_deg = 60.0f;

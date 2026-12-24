@@ -285,16 +285,16 @@ function M.projected_tan_v(project, x, y, z, fx, fy, fz, ux, uy, uz)
 end
 
 --- The camera line: C <frame> <pos gl m> <fwd gl> <up gl> <fov> <h|v> <aspect> <near m>; F: her frame (nil, the
---- world's axes), the camera given in it as she is
-function M.camera_line(frame, loc, rot, fov, horizontal, aspect, near_cm, F)
+--- world's axes), the camera given in it as she is; clock: the game's own at this camera, real seconds (nil: not known)
+function M.camera_line(frame, loc, rot, fov, horizontal, aspect, near_cm, F, clock)
     local px, py, pz = M.to_gl(M.to_local(F, loc.X, loc.Y, loc.Z))
     local fx, fy, fz, ux, uy, uz = M.rotator_axes(rot.Pitch, rot.Yaw, rot.Roll)
     fx, fy, fz = M.dir_to_local(F, fx, fy, fz)
     ux, uy, uz = M.dir_to_local(F, ux, uy, uz)
     fx, fy, fz = M.dir_to_gl(fx, fy, fz)
     ux, uy, uz = M.dir_to_gl(ux, uy, uz)
-    return string.format("C %d %.4f %.4f %.4f %s %s %s %s %s %s %.4f %s %.5f %.4f\n", frame, px, py, pz, fmt(fx), fmt(fy), fmt(fz), fmt(ux),
-        fmt(uy), fmt(uz), fov, horizontal and "h" or "v", aspect or 0, (near_cm or 0) * 0.01)
+    return string.format("C %d %.4f %.4f %.4f %s %s %s %s %s %s %.4f %s %.5f %.4f%s\n", frame, px, py, pz, fmt(fx), fmt(fy), fmt(fz), fmt(ux),
+        fmt(uy), fmt(uz), fov, horizontal and "h" or "v", aspect or 0, (near_cm or 0) * 0.01, clock and string.format(" 0 %.5f", clock) or "")
 end
 
 --- Her size against the player's. A game whose person is far from a human's size (Astroneer's astronauts dwarf
@@ -2160,24 +2160,29 @@ end
 --- EngineTick) a tick lands anywhere in its frame, those gaps differ by up to 4 ms while the frames are even, and she
 --- moved by uneven steps and shook - the shake the owner saw in Cyberpunk (2026-12-06, where the tick clock was
 --- GetTickCount64 and its 15.6 ms steps). Her clock (`now` of M.follow and M.real_velocity) is the sum of the steps.
+--- The third answer is the camera's clock (M.camera_line): the same steps in real seconds, the world's rate taken out;
+--- nil when the game gave no step.
 local game_now, step_frame, step_clock, delta_said = 0.0, nil, nil, false
+local real_now = 0.0
 local function frame_step(frame, now)
     local first = step_clock == nil
     local gap, frames = first and 0 or math.max(now - step_clock, 0), first and 1 or frame - step_frame
     step_clock, step_frame = now, frame
     if first then return 0, game_now end
-    local step = gap
+    local step, real, told = gap, gap, false
     if frame_counter then
         local ok, d = pcall(function() return UEHelpers.GetGameplayStatics():GetWorldDeltaSeconds(pc) end)
         if ok and type(d) == "number" and d >= 0 and d < 1 then
-            step = d * math.max(frames, 1)
+            step, told = d * math.max(frames, 1), true
+            local rated, rate = pcall(function() return UEHelpers.GetGameplayStatics():GetGlobalTimeDilation(pc) end)
+            real = rated and type(rate) == "number" and rate > 0 and step / rate or step
         elseif not delta_said then
             delta_said = true
             log("no frame time from the game, her steps go by the tick clock: %s", tostring(d))
         end
     end
-    game_now = game_now + step
-    return math.min(step, 0.1), game_now
+    game_now, real_now = game_now + step, real_now + real
+    return math.min(step, 0.1), game_now, told and real_now or nil
 end
 
 local function tick()
@@ -2240,7 +2245,7 @@ local function tick()
                 cache.horizontal and "horizontal" or "vertical")
         end
     end
-    local dt, her_now = frame_step(frame, now)
+    local dt, her_now, real_clock = frame_step(frame, now)
 
     local source, p, tracer_actor
     if actor ~= nil then
@@ -2333,7 +2338,7 @@ local function tick()
     -- engine draws when the camera comes)
     if send("V 1\n" .. sun_line(now, tracer_actor) .. (rebase_pending and M.rebase_line(rebase_from, M.frame) or "") .. M.look_line(hx, hy, hz) ..
         M.avatar_line(her) .. cues ..
-        M.camera_line(frame, loc, rot, send_fov, send_horizontal, cache.aspect, cache.near, M.frame)) then
+        M.camera_line(frame, loc, rot, send_fov, send_horizontal, cache.aspect, cache.near, M.frame, real_clock)) then
         stats.sent = stats.sent + 1
         rebase_pending = false
     end

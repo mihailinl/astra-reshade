@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <limits>
 
 namespace provider
 {
@@ -62,6 +63,12 @@ extern "C" void astra_provider_camera(unsigned long long frame, const double pos
 extern "C" void astra_provider_camera2(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg,
 	int fov_is_horizontal, float aspect, float near_m, float far_m)
 {
+	provider::camera(frame, pos, fwd, up, fov_deg, fov_is_horizontal, aspect, near_m, far_m, std::numeric_limits<double>::quiet_NaN());
+}
+
+void provider::camera(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg, int fov_is_horizontal,
+	float aspect, float near_m, float far_m, double game_s)
+{
 	provider::State &s = provider::state();
 	++s.calls;
 	if (!finite3(pos) || !finite3(fwd) || !finite3(up) || !(fov_deg > 1.0f && fov_deg < 179.0f) || !(aspect >= 0.0f && aspect < 20.0f) ||
@@ -74,6 +81,7 @@ extern "C" void astra_provider_camera2(unsigned long long frame, const double po
 	c.frame = frame;
 	c.at_ms = provider::now_ms();
 	c.at_s = provider::now_s();
+	c.game_s = game_s;
 	for (int i = 0; i < 3; ++i)
 	{
 		c.pos[i] = pos[i];

@@ -21,8 +21,10 @@
  * (Unreal: gl = (x, z, y) * 0.01 from UE's (x forward, y right, z up) centimetres.)
  *
  * PIPE PROTOCOL (\\.\pipe\astra-provider, byte mode, ASCII lines ending in '\n', fields split by spaces):
- *   C <frame> <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <fov> <v|h> <aspect> <near> [<far>]
- *                                                     astra_provider_camera (with <far>: astra_provider_camera2)
+ *   C <frame> <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <fov> <v|h> <aspect> <near> [<far> [<clock>]]
+ *                                                     astra_provider_camera (with <far>: astra_provider_camera2; <far> 0:
+ *                                                     none). <clock>: the game's own clock at that camera, REAL seconds
+ *                                                     from any zero, a sum of the steps its world made
  *   A <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <vx> <vy> <vz> <speed> <0|1> <scale>    astra_provider_avatar
  *   N <point>                                                                             astra_provider_anchor
  *   B <0|1>                                                                               astra_provider_carried

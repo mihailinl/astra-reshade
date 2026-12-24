@@ -60,6 +60,8 @@ struct Recorder : lines::Sink
 	unsigned long long frame = 0;
 	int horizontal = -1, airborne = -1;
 	std::string a, b;
+	double clock_s = std::numeric_limits<double>::quiet_NaN();
+	void clock(double s) override { clock_s = s; }
 	void camera(unsigned long long f, const double p[3], const float fw[3], const float u[3], float fv, int h, float asp, float n, float fa) override
 	{
 		calls.push_back("camera");
@@ -167,7 +169,9 @@ static void test_lines()
 		r.horizontal == 1 && near(r.aspect, 1.7778) && near(r.near_m, 0.1) && r.far_m == 0.0f); // no far: an infinite projection
 	CHECK(parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 4000"));
 	CHECK(r.calls.back() == "camera" && near(r.near_m, 0.2) && near(r.far_m, 4000));
-	CHECK(!parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 4000 1")); // a field too many
+	CHECK(std::isnan(r.clock_s));
+	CHECK(parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 0 1234.56789") && near(r.clock_s, 1234.56789)); // the game's clock
+	CHECK(!parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 4000 1 1")); // a field too many
 	CHECK(!parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 far"));
 	CHECK(parse(r, "C 43 0 0 0 0 0 -1 0 1 0 60 v 0 0\r"));
 	CHECK(r.horizontal == 0 && r.frame == 43);
@@ -878,6 +882,39 @@ static void test_star_carry()
 	now.turn[1] = now.turn[3] = std::sqrt(0.5f);
 	carry::flown(then, carry::seen(now, 1016), star, vel, 0.02).point(star, at);
 	CHECK(near(at[0], 590 - 0.04, 1e-3) && near(at[1], 1.5, 1e-3) && near(at[2], 5 - 3 - 0.16, 1e-3));
+}
+
+/// How old a star's picture is goes by the game's own steps. A capsule and the star beside it fall at 80 m/s; the camera
+/// comes after each step, 3 ms early or late, and the time between two arrivals is the NEXT step's.
+static void test_star_age()
+{
+	const double none = std::numeric_limits<double>::quiet_NaN();
+	CHECK(carry::between(1.0, 1.02, none, none) == 1.02 - 1.0 && carry::between(1.0, 1.02, 5.0, none) == 1.02 - 1.0);
+	CHECK(near(carry::between(1.0, 1.02, 7.0, 7.013), 0.013));
+	CHECK(near(carry::between(1.0, 1.02, 900.0, 0.5), 0.02) && near(carry::between(1.0, 1.3, 7.0, 7.1), 0.3)); // another world; a cut hitch
+	const float vel[3] = {0, -80, 0};
+	const double late[4] = {0.003, -0.003, -0.002, 0.003};
+	double game = 0, arrives = 0, worst = 0, worst_arrivals = 0;
+	double g[64], a[64];
+	for (int i = 0; i < 64; ++i)
+	{
+		g[i] = game, a[i] = arrives + late[i % 4];
+		const double step = i % 11 == 5 ? 0.033 : 0.0167; // now and then a long frame
+		arrives += i > 0 && (i - 1) % 11 == 5 ? 0.033 : 0.0167;
+		game += step;
+	}
+	const provider::Avatar her;
+	for (int i = 1; i < 64; ++i)
+	{
+		const double star[3] = {2, -80 * g[i - 1], 0};
+		double at[3];
+		const carry::Seen s = carry::seen(her, 1000);
+		carry::flown(s, s, star, vel, carry::between(a[i - 1], a[i], g[i - 1], g[i])).point(star, at);
+		worst = std::max(worst, std::abs(at[1] + 80 * g[i]));
+		carry::flown(s, s, star, vel, a[i] - a[i - 1]).point(star, at);
+		worst_arrivals = std::max(worst_arrivals, std::abs(at[1] + 80 * g[i]));
+	}
+	CHECK(worst < 0.001 && worst_arrivals > 0.25);
 }
 
 /// An older picture of her goes with her (carry.h): at any speed of hers, never over a teleport, and over a change of the
@@ -3204,6 +3241,7 @@ int main(int argc, char **argv)
 	test_carry();
 	test_ring_star();
 	test_star_carry();
+	test_star_age();
 	test_carry_over_a_hitch();
 	test_feet_rules();
 	test_passfind();
