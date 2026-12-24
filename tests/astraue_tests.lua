@@ -13,6 +13,16 @@ local function check(ok, what)
 end
 local function near(a, b, eps) return math.abs(a - b) <= (eps or 1e-4) end
 
+-- The file the add-on writes her star's place into: no test makes it on this disk but the one that reads it back.
+local disk_open, gather_open = io.open, nil
+io.open = function(name, mode)
+    if name:find("astra-gather-", 1, true) then
+        if gather_open then return gather_open(name, mode) end
+        return nil
+    end
+    return disk_open(name, mode)
+end
+
 -------------------------------------------------------------------------------- the maths
 ASTRAUE_TEST = true
 local M = dofile(path)
@@ -3409,6 +3419,253 @@ do
     end, stop = function(now) return down_at and now > down_at + 20 end })
     check(up_at and moved_at and moved_at - up_at >= M.REST_UP * 0.9 and dist(her, p) < 500 and her.teleports == 0,
         string.format("away: he goes off - she gets up, then comes along (%.1f s, %.0f from him)", (moved_at or 0) - (up_at or 0), dist(her, p)))
+end
+
+-------------------------------------------------------------------------------- where her star comes back to a body
+do
+    local at = M.gather_of("12 1 1.500 2.000 -3.250 12   \n")
+    check(at and at.n == 12 and at.go and at.x == 150 and at.y == -325 and at.z == 200, "star: the record reads as UE centimetres")
+    check(M.gather_of("12 2 1.5 2 -3 12  \n").go == false, "star: a gathering too old to act on is known, not acted on")
+    local none = true
+    for _, t in ipairs({ "", "0 0 0 0 0 0  \n", "12 0 1 2 3 12 \n", "12 1 1 2 3 13 \n", "12 1 1 2 3 1", "12 1 a 2 3 12 \n", "12 1 1 2" }) do
+        if M.gather_of(t) ~= nil then none = false end
+    end
+    check(none and M.gather_of(nil) == nil, "star: an empty, torn or foreign record is no gathering")
+
+    -- the Unity games' order: near the star first, a floor off his level as two steps round, an edge last
+    local C = M.gather_cost
+    check(C(20, true, true) < C(0, true, false) and C(0, true, false) < C(60, true, true) and C(60, true, false) < C(0, false, true),
+        "star: what a spot costs")
+    check(M.gather_distance(90, 160, 350) == 160 and M.gather_distance(200, 160, 350) == 200 and M.gather_distance(1200, 160, 350) == 350,
+        "star: as far from him as it flies, out of his personal space, not past where she sets off")
+end
+
+--- She runs behind him, unseen, as he runs along +X; at `slow` her engine says the star flies at (star.x, star.y) from him.
+local function star_run(star, opts)
+    opts = opts or {}
+    local her, p, now = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0
+    local seen, big = {}, opts.scale or 1
+    if opts.scale then p.scale = opts.scale end
+    local function step(vx)
+        now = now + 1 / 60
+        p.vx = vx
+        p.x = p.x + vx / 60
+        M.follow(her, p, 1 / 60, now, opts.ground, opts.sweep)
+    end
+    for _ = 1, 60 do step(0) end
+    for _ = 1, 240 do step(600 * big) end
+    her.vanish_left = opts.vanishing and 0.2 or her.vanish_left
+    local before = { x = her.x, y = her.y, cuts = her.cuts or 0, puffs_in = her.puffs_in, line = M.cut_line(her, seen) }
+    p.gather = { n = 4, go = opts.go ~= false, x = p.x + star.x, y = p.y + star.y, z = p.z + 150 }
+    step(0)
+    return her, p, step, before, seen
+end
+
+no_roam(function()
+    -- the star flies 2 m ahead of him at his right; her body was behind him
+    local her, p, step, before, seen = star_run({ x = 160, y = 120 })
+    check(before.x < p.x and near(her.x - p.x, 160, 0.5) and near(her.y - p.y, 120, 0.5), string.format(
+        "star: her body is put under it (%.0f, %.0f from him; it was %.0f, %.0f)", her.x - p.x, her.y - p.y, before.x - p.x, before.y - p.y))
+    check(her.cuts == before.cuts + 1 and her.speed == 0 and her.vx == 0 and her.puffs_in == before.puffs_in, "star: a cut, standing, with no puff")
+    check(adiff(her.yaw, math.deg(math.atan(p.y - her.y, p.x - her.x))) < 0.5, "star: she faces him")
+    check(before.line == "" and M.cut_line(her, seen) == "D\n" and M.cut_line(her, seen) == "", "star: the cut is said once, before her placement")
+    -- he creeps on: she stands there until her engine says she is whole, then goes about as ever
+    local x, y = her.x, her.y
+    for _ = 1, 60 do step(200) end
+    check(her.x == x and her.y == y and her.cuts == before.cuts + 1, "star: she stands where she gathers, put once")
+    p.gather = nil
+    for _ = 1, 240 do step(200) end
+    check(her.x > x + 100 and her.gather_left == nil, "star: whole, she comes along again")
+    -- the same number again (a slow engine) puts her nowhere; a new one does, with no end between them
+    local n = her.cuts
+    p.gather = { n = 4, go = true, x = p.x, y = p.y + 200, z = 150 }
+    step(0)
+    check(her.cuts == n, "star: one gathering puts her once")
+    p.gather = { n = 5, go = true, x = p.x, y = p.y + 200, z = 150 }
+    step(0)
+    check(her.cuts == n + 1 and near(her.y - p.y, 200, 0.5), "star: the next one puts her again")
+    p.gather = { n = 6, go = true, x = p.x, y = p.y - 200, z = 150 }
+    step(0)
+    check(her.cuts == n + 2 and near(her.y - p.y, -200, 0.5), "star: ...even while she stood for the one before")
+    -- an engine that never says it
+    local held = 0
+    while her.gather_left ~= nil and held < 600 do held = held + 1; step(0) end
+    check(near(held / 60, M.GATHER_HOLD, 0.1), string.format("star: held %.1f s at most", held / 60))
+end)
+
+no_roam(function()
+    local her, _, _, before = star_run({ x = 200, y = 0 }, { go = false })
+    check((her.cuts or 0) == before.cuts, "star: too old to act on - the star lands at her body as before")
+    local h2, p2 = star_run({ x = 40, y = 0 })
+    check(near(dist(h2, p2), M.KEEP, 0.5), "star: right by him - not inside his personal space")
+    local h3, p3 = star_run({ x = 1500, y = 0 })
+    check(near(dist(h3, p3), M.FOLLOW_START, 0.5), "star: far off - no farther than she comes along from")
+    local h4, p4, _, b4 = star_run({ x = 0, y = 0 })
+    check(h4.cuts == b4.cuts + 1 and dist(h4, p4) >= M.KEEP - 1, "star: over his head - on her own side of him, a cut all the same")
+    local h5, _, _, b5 = star_run({ x = 200, y = 0 }, { vanishing = true })
+    check(h5.puffs_in == b5.puffs_in + 1 and h5.vanish_left == 0, "star: caught in her puff - it gets its other half")
+end)
+
+no_roam(function()
+    -- a wall where it flies: a little round, the nearest side that is free; walls everywhere there: her usual spot, a cut
+    local wall
+    local function sweep(x1, y1, x2, y2, r) if wall then return wall(x1, y1, x2, y2, r) end return false, 1 end
+    local her, p, step = star_run({ x = 250, y = 0 }, { sweep = sweep })
+    wall = box_sweep({ { p.x + 180, p.y - 20, p.x + 200, p.y + 400 } }, 12)
+    p.gather = { n = 9, go = true, x = p.x + 250, y = p.y, z = 150 }
+    step(0)
+    local a = math.deg(math.atan(her.y - p.y, her.x - p.x))
+    check(near(a, -20, 0.5), string.format("star: a wall there - the nearest free side (%.0f degrees round)", a))
+    wall = box_sweep({ { p.x + 60, p.y - 900, p.x + 80, p.y + 900 } }, 12)
+    p.gather = { n = 10, go = true, x = p.x + 250, y = p.y, z = 150 }
+    local cuts, puffs = her.cuts, her.puffs_in
+    step(0)
+    check(her.cuts == cuts + 1 and her.x < p.x + 60 and her.puffs_in == puffs, "star: behind a wall - elsewhere round him, on his side of it, no puff")
+end)
+
+no_roam(function()
+    -- the floor: a table where it flies is worth a step round; the edge of a drop only when there is nothing else
+    local shape
+    local function ground(x, y, top, bottom)
+        local z = shape and shape(x, y) or 0
+        if z ~= nil and z <= top and z >= bottom then return z end
+        return nil
+    end
+    local function put_at(big, f)
+        shape = nil
+        local her, p, step = star_run({ x = 250 * big, y = 0 }, { ground = ground, scale = big })
+        local px, py = p.x, p.y
+        shape = function(x, y) return f(x - px, y - py) end
+        p.gather = { n = 9, go = true, x = p.x + 250 * big, y = p.y, z = 150 }
+        step(0)
+        return math.deg(math.atan(her.y - p.y, her.x - p.x)), her, p
+    end
+    local a, her = put_at(1, function(x, y) return (x > 200 and math.abs(y) < 60) and 45 or 0 end)
+    check(near(math.abs(a), 20, 0.5) and near(her.z, 0, 0.5), string.format("star: over a table - beside it, on his floor (%.0f degrees)", a))
+    a, her = put_at(1, function(x) return x * 0.2 end)
+    check(near(a, 0, 0.5) and near(her.z, 50, 1), string.format("star: on a slope - under it, on the slope (%.0f degrees, %.0f cm)", a, her.z))
+    a, her = put_at(1, function(x, y) return (x < 280 or math.abs(y) > 400) and 0 or -900 end)
+    check(math.abs(a) >= 30, string.format("star: over the edge of a drop - a step from it (%.0f degrees)", a))
+    a, her = put_at(1, function(x) return x < 270 and x > -270 and 0 or -900 end)
+    check(her.z == 0, "star: never into the drop")
+    local p
+    -- no room on the star's side: elsewhere round him, on the floor; none anywhere: she is left where she was, no cut
+    local p
+    a, her, p = put_at(1, function(x) return x < 80 and 0 or -900 end)
+    check(math.abs(a) >= 90 and her.x < p.x + 80 and her.z == 0 and her.cuts == 2, string.format("star: out over a drop - round him, on the floor (%.0f degrees)", a))
+    a, her, p = put_at(1, function(x, y) return math.abs(x) < 80 and math.abs(y) < 80 and 0 or -900 end)
+    check(her.cuts == 1 and her.gather_left == nil, "star: no floor for her anywhere round him - she is not put, no cut")
+    -- a game whose floors no trace ever finds: at his height, every time
+    local h, q, step = star_run({ x = 200, y = 0 }, { ground = function() return nil end })
+    local first = near(h.x - q.x, 200, 0.5) and near(h.z, q.z, 0.5)
+    q.gather = { n = 5, go = true, x = q.x, y = q.y + 200, z = 150 }
+    step(0)
+    check(first and h.cuts == 2 and near(h.y - q.y, 200, 0.5) and near(h.z, q.z, 0.5), "star: no floor is ever found - under it at his height, the second time too")
+end)
+
+-- He runs up to the edge of a drop and stops there, his middle a little short of it or a little past it (the ray under him
+-- finds no floor then); the star flies on over the drop. She is never past the edge.
+do
+    local worst = ""
+    for _, deep in ipairs({ 300, 800, 3000 }) do for _, over in ipairs({ -60, -30, 0, 10, 25 }) do for _, star in ipairs({ { 100, 170 }, { 200, 0 } }) do
+        local function ground(x, _, top, bottom)
+            local f = x <= 0 and 0 or -deep
+            if top >= f and bottom <= f then return f end
+            return nil
+        end
+        local s, now, x, out = {}, 0, over - 1800, 0
+        local function step(vx, gather)
+            now = now + 0.02
+            M.follow(s, { x = x, y = 0, z = 0, vx = vx, vy = 0, yaw = 0, half_height = 90, standing = 90, falling = false, gather = gather },
+                0.02, now, ground, function() return false, 1 end)
+        end
+        while x < over do x = math.min(over, x + 12); step(600) end
+        for i = 1, 400 do
+            step(0, i <= 75 and { n = 1, go = i < 25, x = over + star[1], y = star[2], z = 150 } or nil)
+            if s.x > 0 or s.z < -1 then out = out + 1 end
+        end
+        if out > 0 or s.cuts ~= 1 then worst = worst .. string.format(" [%d cm deep, he %d past: %d frames out, %s cuts]", deep, over, out, tostring(s.cuts)) end
+    end end end
+    check(worst == "", "star: he stops at the edge of a drop - she is put on his side of it" .. worst)
+end
+
+-- He only slows to a walk: whole again, she goes on with him, wherever the star was.
+do
+    for _, side in ipairs({ 200, -200 }) do
+        local s, now, x = {}, 0, 0
+        local function step(v, gather)
+            now, x = now + 0.02, x + v * 0.02
+            M.follow(s, { x = x, y = 0, z = 0, vx = v, vy = 0, yaw = 0, half_height = 90, standing = 90, falling = false, gather = gather },
+                0.02, now, function() return 0 end, function() return false, 1 end)
+        end
+        for _ = 1, 400 do step(600) end
+        local started, stood, far = nil, true, 0
+        for i = 1, 400 do -- the star touches her body 0.4 s after she is put
+            step(160, i <= 20 and { n = 1, go = true, x = x + side, y = 100, z = 150 } or nil)
+            if i <= 20 and s.speed > 0 then stood = false end
+            if i > 20 and not started and s.v > 20 then started = (i - 20) * 0.02 end
+            far = math.max(far, math.sqrt((s.x - x) ^ 2 + s.y ^ 2))
+        end
+        check(stood and started ~= nil and started < 1 and far < 400, string.format(
+            "star %s: he walks on - she goes with him %.2f s after she is whole (%.1f m from him at most)", side > 0 and "ahead" or "behind", started or -1, far * 0.01))
+    end
+end
+
+do
+    -- the whole frame: the file is made, named once before the first camera, read while she comes along; the cut's line comes
+    -- right before her placement
+    local record, path_said, made, star = "", nil, 0, nil
+    gather_open = function(name, mode)
+        if mode == "wb" then made, path_said = made + 1, name; return { close = function() end } end
+        return { setvbuf = function(_, how) check(how == "no", "star's file: read unbuffered") end, close = function() end, seek = function() return 0 end,
+            read = function(_, n) check(n == M.GATHER_RECORD, "star's file: one whole record"); return record ~= "" and record or nil end }
+    end
+    local _, _, _, written = run_frames({}, 320, function(w)
+        w.pawn_loc = w.pawn_loc or { X = 0, Y = 0, Z = 188 }
+        w.on_frame = function(i)
+            local v = i > 60 and i <= 260 and 600 or 0 -- he runs, and stops
+            w.pawn_loc.X, w.pawn_vel = w.pawn_loc.X + v / 60, { X = v, Y = 0, Z = 0 }
+            if i == 261 then
+                star = { w.pawn_loc.X * 0.01 + 1.2, w.pawn_loc.Y * 0.01 + 1.6 } -- 2 m from him
+                record = string.format("%-95s\n", string.format("3 1 %.3f 3.000 %.3f 3", star[1], star[2]))
+            end
+        end
+    end)
+    gather_open = nil
+    local all = table.concat(written)
+    local s_at, c_at = all:find("\nS [^\n]+astra%-gather%-TestGame%.txt\n"), all:find("\nC ")
+    check(made == 1 and s_at ~= nil and c_at ~= nil and s_at < c_at and select(2, all:gsub("\nS ", "")) == 1, "star's file: made and named once, before the first camera")
+    local _, cuts = all:gsub("\nD\nA ", "")
+    local _, any = all:gsub("\nD\n", "")
+    check(cuts == 1 and any == 1, "star's file: a cut goes right before a placement, once (" .. cuts .. " of " .. any .. ")")
+    local at = {}
+    for w in (all:match("\nD\n(A [^\n]+)") or ""):gmatch("%S+") do at[#at + 1] = tonumber(w) or w end
+    check(at[1] == "A" and near(at[2], star[1], 0.02) and near(at[4], star[2], 0.02),
+        string.format("star's file: that placement is under the star (%s, %s; star %.2f, %.2f)", tostring(at[2]), tostring(at[4]), star[1], star[2]))
+    check(path_said ~= nil and all:find("\nS " .. path_said .. "\n", 1, true) ~= nil, "star's file: the one it names is the one it made")
+end
+
+do
+    -- what another handle writes into the file is what the next look reads (Windows: no buffer in between)
+    if os.getenv("TEMP") then
+        gather_open = disk_open
+        local file = M.make_gather_file("AstraUE test")
+        check(file ~= nil and file:find("astra-gather-AstraUEtest.txt", 1, true) ~= nil, "star's file: made on this disk")
+        local out = assert(disk_open(file, "r+b"))
+        out:setvbuf("no")
+        local stale = M.gather_look() ~= nil and 1 or 0
+        for n = 1, 300 do
+            out:seek("set", 0)
+            out:write(string.format("%-95s\n", string.format("%d 1 %.3f 2.000 3.000 %d", n, n, n)))
+            local g = M.gather_look()
+            if g == nil or g.n ~= n or g.x ~= n * 100 then stale = stale + 1 end
+        end
+        out:close()
+        check(stale == 0, "star's file: every look reads what was just written (" .. stale .. " stale of 300)")
+        M.drop_gather_file()
+        gather_open = nil
+        os.remove(file)
+    end
 end
 
 io.stdout:write(string.format("AstraUE: %d checks, %d failed\n", checks, failed))
