@@ -87,11 +87,15 @@ namespace enginelink
 			float aspect = 1.0f;       // the projection's w/h
 			carry::Seen her;           // where she was when it was sent
 			double origin[3] = {};     // the floating origin then (the engine's world = absolute - origin)
+			double at_s = 0;           // when the provider gave it (Camera::at_s)
+			double game_s = 0;         // the game's own clock then (Camera::game_s)
 		};
 		constexpr unsigned kHistory = 64;
 		History g_history[kHistory];
 		carry::Seen g_shown;        // her in the picture of the camera being presented (or the newest sent)
 		bool g_shownSet = false;
+		double g_shownAt = 0;       // when the provider gave the camera being presented (Camera::at_s)
+		double g_shownGame = 0;     // the game's own clock at it (Camera::game_s)
 		carry::Track g_track;       // (under g_historyLock)
 		ULONGLONG g_nextLeftLog = 0; // (under g_historyLock)
 		std::mutex g_historyLock;
@@ -599,6 +603,8 @@ namespace enginelink
 			h.her = carry::seen(av, newest.at_ms);
 			g_track.next(h.her);
 			std::copy(g_origin, g_origin + 3, h.origin);
+			h.at_s = newest.at_s;
+			h.game_s = newest.game_s;
 		}
 
 		// the provider's animation cues, AFTER this connection's first camera and once her engine has answered
@@ -651,6 +657,8 @@ namespace enginelink
 			const History &at = g_history[(want != 0 ? want : g_camId) % kHistory];
 			g_shownSet = at.id != 0;
 			g_shown = at.her;
+			g_shownAt = shown.at_s;
+			g_shownGame = shown.game_s;
 		}
 		layer::expect_frame(want);
 	}
@@ -682,6 +690,17 @@ namespace enginelink
 				std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), (long long)(g_shown.at_ms - h.her.at_ms),
 				double(std::max(h.her.speed, g_shown.speed)));
 		}
+		return true;
+	}
+
+	bool flown_since(unsigned long long cam_id, const double pos[3], const float vel[3], carry::Carry &out)
+	{
+		std::lock_guard<std::mutex> lock(g_historyLock);
+		const History &h = g_history[cam_id % kHistory];
+		if (h.id != cam_id || !g_shownSet)
+			return false;
+		const double at[3] = {pos[0] + h.origin[0], pos[1] + h.origin[1], pos[2] + h.origin[2]};
+		out = carry::flown(h.her, g_shown, at, vel, carry::between(h.at_s, g_shownAt, h.game_s, g_shownGame));
 		return true;
 	}
 

@@ -1,5 +1,6 @@
 #include "ring.h"
 #include <atomic>
+#include <cmath>
 #include <cstring>
 
 namespace ring
@@ -122,6 +123,24 @@ namespace ring
 						s.near_dist = rd<float>(sh + 72);
 						s.valid = s.half > 0.0f;
 					}
+				}
+			}
+		}
+		// where the star is and how it goes: in plane 3, which holds no sun view then (flag 16)
+		if ((f.flags & kFlagStar) && (f.flags & kFlagNoOverlay) && 2 * plane + kStarBlock <= size_t(h.stride))
+		{
+			uint8_t g[kStarBlock];
+			if (!copy(g, base + 2 * plane, sizeof(g)))
+				return Result::fault;
+			if (rd<uint32_t>(g) == kStarMagic && rd<uint32_t>(g + 4) >= uint32_t(kStarBlock))
+			{
+				Star &s = f.star;
+				s.valid = true;
+				for (int i = 0; i < 3; ++i)
+				{
+					s.pos[i] = rd<double>(g + 8 + 8 * i);
+					s.vel[i] = rd<float>(g + 32 + 4 * i);
+					s.valid = s.valid && std::isfinite(s.pos[i]) && std::isfinite(s.vel[i]);
 				}
 			}
 		}

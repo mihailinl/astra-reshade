@@ -12,6 +12,8 @@ namespace lines
 		/// far_m 0: the line had none (an infinite projection)
 		virtual void camera(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg, int fov_horizontal,
 			float aspect, float near_m, float far_m) = 0;
+		/// The game's own clock (real seconds) at the camera of the call that follows; not called: the line had none
+		virtual void clock(double) {}
 		virtual void avatar(const double pos[3], const float fwd[3], const float up[3], const float vel[3], float speed, int airborne, float scale) = 0;
 		virtual void anchor(const char *point) = 0;
 		virtual void carried(int on) = 0;

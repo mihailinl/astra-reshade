@@ -50,6 +50,8 @@ do
     check(near(tonumber(f[3]), 123.456) and near(tonumber(f[4]), 1.5) and near(tonumber(f[5]), -2), "camera line: position in glTF metres")
     check(f[13] == "h" and near(tonumber(f[15]), 0.1), "camera line: horizontal fov, near 10 cm = 0.1 m")
     check(line:sub(-1) == "\n", "camera line ends the line")
+    line = M.camera_line(77, { X = 0, Y = 0, Z = 0 }, { Pitch = 0, Yaw = 0, Roll = 0 }, 90, true, 0, 10, nil, 12.5)
+    check(line:match("0%.1000 0 12%.50000\n$") ~= nil, "camera line with the game's clock: no far plane, then the clock")
 end
 
 -------------------------------------------------------------------------------- the follow brain
@@ -1171,7 +1173,8 @@ function make_world(opts)
         GetWorldDeltaSeconds = function(_, context)
             if w.delta == nil or context ~= pc then error("GetWorldDeltaSeconds: no answer in this test") end
             return w.delta
-        end })
+        end,
+        GetGlobalTimeDilation = function() return w.rate or error("GetGlobalTimeDilation: no answer in this test") end })
     package.loaded["UEHelpers"] = nil
     package.preload["UEHelpers"] = function()
         return { GetKismetSystemLibrary = function() return kismet end,
@@ -1882,6 +1885,32 @@ do
     end
     check(#hers >= 600 and hi > 3 and jump < 0.1,
         string.format("uneven ticks, even frames: her steps are even (%.2f cm a frame at most, %.3f from one to the next)", hi, jump))
+end
+do
+    -- the camera's clock (the last field of its C line) is the sum of the game's own steps, whenever the ticks run; in
+    -- real seconds, so a slowed world's steps are longer; and none where the game gives no step
+    local function clocks(delta, rate)
+        local _, _, _, written = run_frames({}, 120, function(w)
+            w.delta, w.rate = delta, rate
+            w.clock_step = function(i) return i % 2 == 0 and 0.004 or 2 / 60 - 0.004 end
+        end)
+        local out, lines = {}, 0
+        for line in table.concat(written):gmatch("C [^\n]+") do
+            local f = {}
+            for x in line:gmatch("%S+") do f[#f + 1] = x end
+            lines = lines + 1
+            if #f == 17 then out[#out + 1] = tonumber(f[17]) end
+        end
+        return out, lines
+    end
+    for _, case in ipairs({ { 1 / 60, nil }, { 1 / 60, 1 }, { 1 / 120, 0.5 } }) do
+        local c = clocks(case[1], case[2])
+        local even = #c > 60
+        for k = 2, #c do even = even and near(c[k] - c[k - 1], 1 / 60, 3e-5) end
+        check(even, string.format("the camera's clock goes by the game's steps (rate %s)", tostring(case[2])))
+    end
+    local c, lines = clocks(nil, nil)
+    check(#c == 0 and lines > 60, "no step from the game: the camera line has no clock")
 end
 do
     -- first person (the camera at his head) or third: she is put at the same place, in front of him at a side - in a

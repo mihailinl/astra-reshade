@@ -60,6 +60,8 @@ struct Recorder : lines::Sink
 	unsigned long long frame = 0;
 	int horizontal = -1, airborne = -1;
 	std::string a, b;
+	double clock_s = std::numeric_limits<double>::quiet_NaN();
+	void clock(double s) override { clock_s = s; }
 	void camera(unsigned long long f, const double p[3], const float fw[3], const float u[3], float fv, int h, float asp, float n, float fa) override
 	{
 		calls.push_back("camera");
@@ -167,7 +169,9 @@ static void test_lines()
 		r.horizontal == 1 && near(r.aspect, 1.7778) && near(r.near_m, 0.1) && r.far_m == 0.0f); // no far: an infinite projection
 	CHECK(parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 4000"));
 	CHECK(r.calls.back() == "camera" && near(r.near_m, 0.2) && near(r.far_m, 4000));
-	CHECK(!parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 4000 1")); // a field too many
+	CHECK(std::isnan(r.clock_s));
+	CHECK(parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 0 1234.56789") && near(r.clock_s, 1234.56789)); // the game's clock
+	CHECK(!parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 4000 1 1")); // a field too many
 	CHECK(!parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 far"));
 	CHECK(parse(r, "C 43 0 0 0 0 0 -1 0 1 0 60 v 0 0\r"));
 	CHECK(r.horizontal == 0 && r.frame == 43);
@@ -910,6 +914,112 @@ static void test_ring()
 	fr.put<uint32_t>(b5, ring::kBoneMagic);
 	fr.put<uint32_t>(d5 + 124, uint32_t(fr.stride - 40));
 	CHECK(ring::read_latest(fr.mem.data(), h, 12, plain_copy, f, colour, depth, sun) == ring::Result::ok && !f.bones.valid);
+}
+
+/// Where the star is and how it goes (flag 1024), read from plane 3; anything else there is no star.
+static void test_ring_star()
+{
+	FakeRing fr(256, 128);
+	ring::Header h;
+	CHECK(ring::read_header(fr.mem.data(), fr.mem.size(), h));
+	const size_t desc = ring::kDescBase + ring::kDescStride * 2, p3 = ring::kHeader + size_t(fr.stride) * 2 + 2 * 32 * 32 * 4;
+	std::vector<uint8_t> colour, depth, sun;
+	ring::Frame f;
+	int64_t n = 0;
+	const auto read = [&](uint32_t flags, uint32_t magic, uint32_t bytes, float vx) {
+		fr.publish(2, ++n, 13, 256, 128, true, 10, 10, 32, 32);
+		fr.put<uint32_t>(desc + 44, flags);
+		fr.put<uint32_t>(p3, magic);
+		fr.put<uint32_t>(p3 + 4, bytes);
+		fr.put<double>(p3 + 8, 1.5);
+		fr.put<double>(p3 + 16, 2.5);
+		fr.put<double>(p3 + 24, -3.5);
+		fr.put<float>(p3 + 32, vx);
+		fr.put<float>(p3 + 36, 0.5f);
+		fr.put<float>(p3 + 40, -1.0f);
+		CHECK(ring::read_latest(fr.mem.data(), h, n - 1, plain_copy, f, colour, depth, sun) == ring::Result::ok && !f.sun.valid);
+		return f.star.valid;
+	};
+	const uint32_t star = 8 | 16 | 128 | 512 | 1024;
+	CHECK(read(star, ring::kStarMagic, 64, 8.0f));
+	CHECK(near(f.star.pos[0], 1.5) && near(f.star.pos[1], 2.5) && near(f.star.pos[2], -3.5));
+	CHECK(near(f.star.vel[0], 8) && near(f.star.vel[1], 0.5) && near(f.star.vel[2], -1));
+	CHECK(read(star, ring::kStarMagic, 96, 8.0f));                                    // a longer block of a later engine
+	CHECK(!read(star & ~1024u, ring::kStarMagic, 64, 8.0f));                          // not said: an older engine
+	CHECK(!read(star & ~16u, ring::kStarMagic, 64, 8.0f));                            // plane 3 is a sun view's
+	CHECK(!read(star, ring::kSunMagic, 64, 8.0f) && !read(star, ring::kStarMagic, 32, 8.0f));
+	CHECK(!read(star, ring::kStarMagic, 64, std::numeric_limits<float>::quiet_NaN()));
+}
+
+/// A picture she is a star in goes with the star, whatever her hidden body does.
+static void test_star_carry()
+{
+	provider::Avatar av;
+	av.pos[0] = 100, av.pos[2] = -30;
+	const carry::Seen then = carry::seen(av, 1000);
+	const double star[3] = {103, 1.5, -30};
+	const float vel[3] = {8, 0, -2};
+	double at[3];
+	// her body stood, walked the other way, or was put elsewhere: the star goes at its own speed
+	for (const double body : {0.0, -0.2, 40.0})
+	{
+		provider::Avatar b = av;
+		b.pos[0] += body;
+		const carry::Carry c = carry::flown(then, carry::seen(b, 1016), star, vel, 0.02);
+		c.point(star, at);
+		CHECK(near(at[0], 103.16) && near(at[1], 1.5) && near(at[2], -30.04));
+		const float ahead[3] = {0, 0, 1};
+		float dir[3];
+		c.dir(ahead, dir);
+		CHECK(dir[0] == 0 && dir[1] == 0 && dir[2] == 1);
+	}
+	// the picture of the very camera presented is not moved, one newer than it is moved back, an old one a tenth of a second
+	carry::flown(then, then, star, vel, 0).point(star, at);
+	CHECK(at[0] == 103 && at[2] == -30);
+	carry::flown(then, then, star, vel, -0.01).point(star, at);
+	CHECK(near(at[0], 102.92));
+	carry::flown(then, then, star, vel, 3).point(star, at);
+	CHECK(near(at[0], 103.8));
+	// new coordinates, a quarter turn about up: the star is as far from her feet as it was, and its speed turns too
+	provider::Avatar now = av;
+	now.frame_epoch = av.frame_epoch + 1;
+	now.pos[0] = 590, now.pos[2] = 5;
+	now.turn[1] = now.turn[3] = std::sqrt(0.5f);
+	carry::flown(then, carry::seen(now, 1016), star, vel, 0.02).point(star, at);
+	CHECK(near(at[0], 590 - 0.04, 1e-3) && near(at[1], 1.5, 1e-3) && near(at[2], 5 - 3 - 0.16, 1e-3));
+}
+
+/// How old a star's picture is goes by the game's own steps. A capsule and the star beside it fall at 80 m/s; the camera
+/// comes after each step, 3 ms early or late, and the time between two arrivals is the NEXT step's.
+static void test_star_age()
+{
+	const double none = std::numeric_limits<double>::quiet_NaN();
+	CHECK(carry::between(1.0, 1.02, none, none) == 1.02 - 1.0 && carry::between(1.0, 1.02, 5.0, none) == 1.02 - 1.0);
+	CHECK(near(carry::between(1.0, 1.02, 7.0, 7.013), 0.013));
+	CHECK(near(carry::between(1.0, 1.02, 900.0, 0.5), 0.02) && near(carry::between(1.0, 1.3, 7.0, 7.1), 0.3)); // another world; a cut hitch
+	const float vel[3] = {0, -80, 0};
+	const double late[4] = {0.003, -0.003, -0.002, 0.003};
+	double game = 0, arrives = 0, worst = 0, worst_arrivals = 0;
+	double g[64], a[64];
+	for (int i = 0; i < 64; ++i)
+	{
+		g[i] = game, a[i] = arrives + late[i % 4];
+		const double step = i % 11 == 5 ? 0.033 : 0.0167; // now and then a long frame
+		arrives += i > 0 && (i - 1) % 11 == 5 ? 0.033 : 0.0167;
+		game += step;
+	}
+	const provider::Avatar her;
+	for (int i = 1; i < 64; ++i)
+	{
+		const double star[3] = {2, -80 * g[i - 1], 0};
+		double at[3];
+		const carry::Seen s = carry::seen(her, 1000);
+		carry::flown(s, s, star, vel, carry::between(a[i - 1], a[i], g[i - 1], g[i])).point(star, at);
+		worst = std::max(worst, std::abs(at[1] + 80 * g[i]));
+		carry::flown(s, s, star, vel, a[i] - a[i - 1]).point(star, at);
+		worst_arrivals = std::max(worst_arrivals, std::abs(at[1] + 80 * g[i]));
+	}
+	CHECK(worst < 0.001 && worst_arrivals > 0.25);
 }
 
 /// An older picture of her goes with her (carry.h): at any speed of hers, never over a teleport, and over a change of the
@@ -3237,6 +3347,9 @@ int main(int argc, char **argv)
 	test_frame_lock();
 	test_ring();
 	test_carry();
+	test_ring_star();
+	test_star_carry();
+	test_star_age();
 	test_carry_over_a_hitch();
 	test_feet_rules();
 	test_passfind();

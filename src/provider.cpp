@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <limits>
 
 namespace provider
 {
@@ -22,6 +23,10 @@ namespace provider
 		// (not GetTickCount64: it goes in steps of 16 ms, longer than a frame at 85 frames a second, and the camera "a frame
 		// old" was then another one in two frames out of five: she jerked at every turn of the view)
 		return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+	double now_s()
+	{
+		return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 	}
 
 	unsigned long long refused()
@@ -60,6 +65,12 @@ extern "C" void astra_provider_camera(unsigned long long frame, const double pos
 extern "C" void astra_provider_camera2(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg,
 	int fov_is_horizontal, float aspect, float near_m, float far_m)
 {
+	provider::camera(frame, pos, fwd, up, fov_deg, fov_is_horizontal, aspect, near_m, far_m, std::numeric_limits<double>::quiet_NaN());
+}
+
+void provider::camera(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg, int fov_is_horizontal,
+	float aspect, float near_m, float far_m, double game_s)
+{
 	provider::State &s = provider::state();
 	++s.calls;
 	if (!finite3(pos) || !finite3(fwd) || !finite3(up) || !(fov_deg > 1.0f && fov_deg < 179.0f) || !(aspect >= 0.0f && aspect < 20.0f) ||
@@ -71,6 +82,8 @@ extern "C" void astra_provider_camera2(unsigned long long frame, const double po
 	provider::Camera c;
 	c.frame = frame;
 	c.at_ms = provider::now_ms();
+	c.at_s = provider::now_s();
+	c.game_s = game_s;
 	for (int i = 0; i < 3; ++i)
 	{
 		c.pos[i] = pos[i];

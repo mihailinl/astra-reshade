@@ -26,6 +26,8 @@ namespace enginelink
 	/// From where she was when the camera `cam_id` was sent to where she is in the presented frame: an older picture of her
 	/// moves along (carry.h).
 	bool carried_since(unsigned long long cam_id, carry::Carry &out);
+	/// The same for a picture she is a star in (carry::flown): `pos`, in the engine's world, and `vel` are the star's in it.
+	bool flown_since(unsigned long long cam_id, const double pos[3], const float vel[3], carry::Carry &out);
 	/// Her in the picture of the camera being presented: how far she moved from one frame to the next, for her motion
 	/// vectors into the game's upscaler.
 	bool shown_her(carry::Seen &out);
