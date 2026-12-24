@@ -6,6 +6,7 @@
 #include "provider.h"
 #include <windows.h>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 
 namespace provider
@@ -19,6 +20,10 @@ namespace provider
 	int64_t now_ms()
 	{
 		return int64_t(GetTickCount64());
+	}
+	double now_s()
+	{
+		return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 	}
 
 	unsigned long long refused()
@@ -68,6 +73,7 @@ extern "C" void astra_provider_camera2(unsigned long long frame, const double po
 	provider::Camera c;
 	c.frame = frame;
 	c.at_ms = provider::now_ms();
+	c.at_s = provider::now_s();
 	for (int i = 0; i < 3; ++i)
 	{
 		c.pos[i] = pos[i];
