@@ -143,7 +143,7 @@ RESTS = {"RestLaw." + n for n in (
 
 RUNNERS = [
     Runner("Unreal", unreal, {
-        "GaitLaw.RunTop": (5.2, "many of these games' players run at 6 m/s and more; beside one who does not, she keeps to 4 (JOG)"),
+        "GaitLaw.RunTop": (5.2, "many of these games' players run at 6 m/s and more; beside one who does not, she keeps to 4 (JOG). Not settled: how fast after one who runs on for long"),
     }, SIZE),
     Runner("Cyberpunk 2077", redengine("runners/redengine/cyberpunk/src/core.cpp"), {
         "GaitLaw.RunTop": (5.2, "V sprints at 6.5 m/s; beside V who does not, she keeps to 4 (Jog)"),
