@@ -204,7 +204,7 @@ namespace
 	{
 		using Index = uint32_t (*)(const void *);
 		const void *const *vtable = *static_cast<const void *const *const *>(token);
-		return reinterpret_cast<Index>(vtable[0])(token);
+		return reinterpret_cast<Index>(const_cast<void *>(vtable[0]))(token); // clang 21 refuses casting the const away in one step
 	}
 
 	float float_at(const void *p, size_t offset)

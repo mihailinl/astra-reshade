@@ -1,5 +1,6 @@
 // Native tests of the add-on's portable core: the pipe's line protocol, the provider's seqlocked state, the
 // camera math and the frame-ring reader (crop included). Run: tests/run.sh (any Linux/macOS clang++ or g++).
+#include "carry.h"
 #include "camera_pace.h"
 #include "config_rules.h"
 #include "cue_rules.h"
@@ -55,6 +56,7 @@ struct Recorder : lines::Sink
 	std::vector<std::string> calls;
 	double pos[3] = {};
 	float fwd[3] = {}, up[3] = {}, vel[3] = {}, fov = 0, aspect = 0, near_m = 0, far_m = -1, speed = 0, scale = 0, value = 0;
+	float turn[4] = {};
 	unsigned long long frame = 0;
 	int horizontal = -1, airborne = -1;
 	std::string a, b;
@@ -88,6 +90,18 @@ struct Recorder : lines::Sink
 		a = p;
 	}
 	void carried(int on) override { calls.push_back(on ? "carried1" : "carried0"); }
+	void rebase(const float *t) override
+	{
+		calls.push_back(t ? "rebase_turn" : "rebase");
+		for (int i = 0; t && i < 4; ++i)
+			turn[i] = t[i];
+	}
+	void look(const double *p) override
+	{
+		calls.push_back(p ? "look" : "look-none");
+		for (int i = 0; p && i < 3; ++i)
+			pos[i] = p[i];
+	}
 	void param(const char *n, float v) override
 	{
 		calls.push_back("param");
@@ -170,6 +184,14 @@ static void test_lines()
 	CHECK(parse(r, "B 1") && r.calls.back() == "carried1");
 	CHECK(parse(r, "B 0") && r.calls.back() == "carried0");
 	CHECK(!parse(r, "B") && !parse(r, "B 2") && !parse(r, "B 1 1"));
+	CHECK(parse(r, "F") && r.calls.back() == "rebase");
+	CHECK(!parse(r, "F 1") && !parse(r, "F 0 0 1") && !parse(r, "F 0 0 0 1 0"));
+	CHECK(parse(r, "F 0 0.0261769 0 0.9996573") && r.calls.back() == "rebase_turn" && near(r.turn[1], 0.0261769) && near(r.turn[3], 0.9996573));
+	CHECK(parse(r, "F 0 0 0 1.004") && near(r.turn[3], 1)); // a hair off unit: normalised
+	CHECK(!parse(r, "F 0 0 0 0") && !parse(r, "F 0 0 0 2") && !parse(r, "F 0 0 nan 1")); // no turn at all, or far off one
+	CHECK(parse(r, "G 1.5 2 -3") && r.calls.back() == "look" && near(r.pos[0], 1.5) && near(r.pos[2], -3));
+	CHECK(parse(r, "G") && r.calls.back() == "look-none");
+	CHECK(!parse(r, "G 1 2") && !parse(r, "G 1 2 3 4") && !parse(r, "G 1 nan 3"));
 	CHECK(parse(r, "K seated 1") && r.calls.back() == "param" && r.a == "seated" && near(r.value, 1));
 	CHECK(parse(r, "K vspeed -2.5") && near(r.value, -2.5));
 	CHECK(parse(r, "K vspeed null") && r.value != r.value); // NaN: hand it back to the set's default
@@ -394,6 +416,55 @@ static void test_provider()
 	CHECK(st.present_callback().fn == nullptr && st.present_callback().context == nullptr);
 	const double good[3] = {1, 2, 3}, bad[3] = {1, NAN, 3};
 	CHECK(provider::finite3(good) && !provider::finite3(bad));
+	// an upright up is no "up" for the engine (it reads any up as a tilt and turns off her stepped turns)
+	const float upright[3] = {0, 1, 0}, long_upright[3] = {0, 3, 0}, half_degree[3] = {0.0087f, 1, 0}, leaning[3] = {0.2f, 1, 0},
+				zero[3] = {0, 0, 0}, nan_up[3] = {0, NAN, 0};
+	CHECK(!provider::tilted(upright) && !provider::tilted(long_upright) && !provider::tilted(half_degree));
+	CHECK(provider::tilted(leaning));
+	CHECK(!provider::tilted(zero) && !provider::tilted(nan_up) && !provider::tilted(nullptr));
+
+	// the frames' turn: kept as one from the first frame, the link sends the one since the frame it last sent in
+	{
+		provider::State fs;
+		uint64_t epoch = 0;
+		float now[4], since[4];
+		fs.frame_now(epoch, now);
+		CHECK(epoch == 0 && now[3] == 1 && provider::turn_none(now));
+		const float h = std::sin(0.5f * 3.0f * 3.14159265f / 180.0f), c = std::cos(0.5f * 3.0f * 3.14159265f / 180.0f);
+		const float about_y[4] = {0, h, 0, c}, about_x[4] = {h, 0, 0, c};
+		fs.rebase(about_y);
+		const float then[4] = {now[0], now[1], now[2], now[3]};
+		fs.frame_now(epoch, now);
+		provider::turn_since(now, then, since);
+		CHECK(epoch == 1 && near(since[1], h) && near(since[3], c) && !provider::turn_none(since));
+		fs.rebase(nullptr); // only the origin moved: the same axes, one more epoch
+		fs.frame_now(epoch, since);
+		CHECK(epoch == 2 && near(since[1], now[1]) && near(since[3], now[3]));
+		// two frames between two placements: the turn since is both, the second after the first (about_x * about_y)
+		const float before[4] = {now[0], now[1], now[2], now[3]};
+		fs.rebase(about_y);
+		fs.rebase(about_x);
+		fs.frame_now(epoch, now);
+		provider::turn_since(now, before, since);
+		float both[4];
+		provider::quat_mul(about_x, about_y, both);
+		CHECK(epoch == 4 && near(since[0], both[0]) && near(since[1], both[1]) && near(since[2], both[2]) && near(since[3], both[3]));
+		// the player's head goes with the placements until changed; a new frame forgets it (its numbers are the old one's)
+		double head[3] = {};
+		CHECK(!fs.look_now(head));
+		fs.set_look(good);
+		CHECK(fs.look_now(head) && head[0] == 1 && head[2] == 3);
+		fs.rebase(about_y);
+		CHECK(!fs.look_now(head));
+		fs.set_look(good);
+		fs.set_look(nullptr);
+		CHECK(!fs.look_now(head));
+		// q and -q are one turn: kept with w >= 0
+		const float minus[4] = {0, -h, 0, -c};
+		float back[4];
+		provider::quat_mul(minus, about_x, back);
+		CHECK(back[3] >= 0);
+	}
 }
 
 // ---- camera math -------------------------------------------------------------------------------------------
@@ -428,8 +499,7 @@ static void test_view()
 	const double pb[3] = {9.5, 2.1, -4.0};
 	const float fb[3] = {0.2f, -0.1f, -1}, ub[3] = {0, 1, 0.05f};
 	CHECK(view::make_pose(pb, fb, ub, 0.45f, b));
-	const double none[3] = {0, 0, 0};
-	const view::Warp w = view::warp(a, b, none);
+	const view::Warp w = view::warp(a, b);
 	CHECK(!w.identity);
 	const float local[3] = {0.4f, -0.3f, -6.0f};
 	double world[3];
@@ -440,9 +510,11 @@ static void test_view()
 	double back[3];
 	apply(b, in_b, back);
 	CHECK(near(back[0], world[0], 1e-3) && near(back[1], world[1], 1e-3) && near(back[2], world[2], 1e-3));
-	CHECK(view::warp(a, a, none).identity);
-	const double moved[3] = {0.5, 0, 0};
-	CHECK(!view::warp(a, a, moved).identity);
+	CHECK(view::warp(a, a).identity);
+	carry::Carry moved;
+	CHECK(view::warp(a, moved.pose(a)).identity);
+	moved.to[0] = 0.5;
+	CHECK(!view::warp(a, moved.pose(a)).identity);
 
 	// fov: horizontal 90 at 16:9 -> vertical tan = 1 / 1.7778
 	CHECK(near(view::tan_half_vertical(90.0f, true, 16.0f / 9.0f), 9.0 / 16.0));
@@ -735,6 +807,133 @@ static void test_ring()
 	CHECK(ring::read_latest(fr.mem.data(), h, 12, plain_copy, f, colour, depth, sun) == ring::Result::ok && !f.bones.valid);
 }
 
+/// An older picture of her goes with her (carry.h): at any speed of hers, never over a teleport, and over a change of the
+/// provider's coordinates.
+static void test_carry()
+{
+	provider::Avatar av;
+	av.pos[0] = 100, av.pos[1] = 50, av.pos[2] = -30;
+	av.speed = 4.0f;
+	const carry::Seen then = carry::seen(av, 1000);
+	const double by_her[3] = {101, 51, -30};
+	double at[3];
+	const auto one_frame_on = [&](double dx, float speed) {
+		provider::Avatar b = av;
+		b.pos[0] += dx;
+		b.speed = speed;
+		return carry::seen(b, 1016);
+	};
+	// a walk, and a dive at 450 m/s (7.2 m in a frame): what was beside her still is
+	for (const auto &[dx, speed] : {std::pair<double, float>{0.06, 4.0f}, {7.2, 450.0f}, {16.0, 450.0f}})
+	{
+		carry::since(then, one_frame_on(dx, speed)).point(by_her, at);
+		CHECK(near(at[0], 101 + dx) && near(at[1], 51) && near(at[2], -30));
+	}
+	// a camera held up on its way arrives with the next one, a step of the dive apart: still one step
+	for (const auto &[dx, speed] : {std::pair<double, float>{6.3, 418.0f}, {7.3, 525.0f}, {6.6, 379.0f}})
+		for (const int64_t ms : {1000, 1001, 1003})
+		{
+			carry::Seen now = one_frame_on(dx, speed);
+			now.at_ms = ms;
+			carry::since(then, now).point(by_her, at);
+			CHECK(near(at[0], 101 + dx));
+			now = one_frame_on(dx, 4.0f); // and at a walk it is a teleport, however close they came
+			now.at_ms = ms;
+			CHECK(!carry::went(then, now, carry::kStrideM));
+		}
+	// as far at a walk's pace is a teleport: her picture stays where she vanished; so is a kilometre at any speed
+	carry::since(then, one_frame_on(7.2, 4.0f)).point(by_her, at);
+	CHECK(near(at[0], 101));
+	carry::since(then, one_frame_on(1000, 450.0f)).point(by_her, at);
+	CHECK(near(at[0], 101));
+	// a velocity says how fast as well as a speed does
+	av.has_vel = true;
+	av.vel[1] = -300;
+	CHECK(near(carry::seen(av, 0).speed, 300));
+
+	// new coordinates, 590 m of origin and a quarter turn about up: a camera 2 m before her (-z of then) that looked at
+	// her (+z) is 2 m from her still, on the side the turn takes it to, and looks at her
+	provider::Avatar now = av;
+	now.frame_epoch = av.frame_epoch + 1;
+	now.pos[0] = 590, now.pos[1] = 0, now.pos[2] = 5;
+	const float r = std::sqrt(0.5f);
+	now.turn[1] = r, now.turn[3] = r;
+	const carry::Carry c = carry::since(then, carry::seen(now, 1016));
+	view::Pose cam;
+	const double eye[3] = {100, 51, -32};
+	const float fwd[3] = {0, 0, 1}, up[3] = {0, 1, 0};
+	CHECK(view::make_pose(eye, fwd, up, 0.5f, cam));
+	const view::Pose moved = c.pose(cam);
+	CHECK(near(moved.pos[0], 588, 1e-3) && near(moved.pos[1], 1, 1e-3) && near(moved.pos[2], 5, 1e-3));
+	CHECK(near(-moved.col[2][0], 1) && near(moved.col[2][2], 0) && near(moved.col[1][1], 1));
+	// and her motion between the two is not known
+	CHECK(!carry::went(then, carry::seen(now, 1016), 0.75) && carry::went(then, one_frame_on(7.2, 450.0f), 0.75));
+}
+
+/// A hitch of the game in a fast run is no teleport, a jump at a walk's pace is (carry::Track).
+static void test_carry_over_a_hitch()
+{
+	struct Step { double ms, m; };
+	const auto run = [](std::initializer_list<Step> before, int frames, std::initializer_list<Step> steps, float told) {
+		carry::Track track;
+		provider::Avatar av;
+		av.speed = told;
+		double ms = 1000;
+		std::vector<carry::Seen> out;
+		const auto step = [&](const Step &s) {
+			ms += s.ms, av.pos[1] -= s.m;
+			carry::Seen seen = carry::seen(av, int64_t(ms));
+			track.next(seen);
+			out.push_back(seen);
+		};
+		for (int i = 0; i < frames; ++i)
+			for (const Step &s : before)
+				step(s);
+		for (const Step &s : steps)
+			step(s);
+		return out;
+	};
+	// a dive whose frames were timed, at the speed it had and at a tenth of it told: every picture of it is carried to every
+	// later one
+	for (const float told : {565.0f, 57.0f})
+		for (const auto &steps : {std::initializer_list<Step>{{12.7, 5.9}, {32.3, 20.4}, {6.3, 4.5}, {123.5, 5.6}, {21.7, 76.4}, {18.4, 8.3}, {15.0, 5.3}, {81.8, 57.4}},
+				 std::initializer_list<Step>{{16, 6}, {108.5, 6.1}, {32.5, 43.7}, {16, 6}}})
+		{
+			const auto seen = run({{16, 7.5}}, 40, steps, told);
+			const size_t n = seen.size();
+			for (size_t a = n - steps.size() - 1; a < n; ++a)
+				for (size_t b = a + 1; b < n; ++b)
+					CHECK(carry::went(seen[a], seen[b], carry::kStrideM));
+		}
+	// put elsewhere at a walk, right after a hitch: a teleport
+	auto seen = run({{16, 0.06}}, 40, {{123, 0.06}, {22, 76}}, 4.0f);
+	CHECK(!carry::went(seen[seen.size() - 2], seen.back(), carry::kStrideM));
+	// and in a dive: a kilometre with no hitch before it
+	seen = run({{16, 7.5}}, 40, {{16, 1000}}, 57.0f);
+	CHECK(!carry::went(seen[seen.size() - 2], seen.back(), carry::kStrideM) && seen.back().flight == 0);
+	// she has landed and walks: the run is over, a jump is a teleport again
+	seen = run({{16, 7.5}}, 40, {}, 57.0f);
+	CHECK(seen.back().flight != 0);
+	{
+		carry::Track track;
+		provider::Avatar av;
+		int64_t ms = 1000;
+		carry::Seen s, was;
+		for (int i = 0; i < 200; ++i)
+		{
+			ms += 16, av.pos[1] -= i < 40 ? 7.5 : 0.06, av.speed = 4.0f;
+			if (i < 40)
+				av.speed = 500.0f;
+			s = carry::seen(av, ms);
+			track.next(s);
+		}
+		CHECK(s.flight == 0);
+		was = s, av.pos[0] += 20, s = carry::seen(av, ms + 16);
+		track.next(s);
+		CHECK(!carry::went(was, s, carry::kStrideM));
+	}
+}
+
 /// Her feet out of a frame's bones, and the ground a provider finds under them as her placement says it (feet_rules.h).
 static void test_feet_rules()
 {
@@ -746,7 +945,9 @@ static void test_feet_rules()
 	b.bone[0] = { hello_rules::kRightFoot, true, { 0.1f, 0.08f, 0.2f }, { 0, 0, 0, 1 } };
 	b.bone[1] = { hello_rules::kLeftFoot, true, { -0.1f, 0.09f, -0.2f }, { 0, 0, 0, 1 } };
 	b.bone[2] = { 7, true, { 9, 9, 9 }, { 0, 0, 0, 1 } }; // no foot, no head
-	const double origin[3] = { 1000, 0, -2000 }, moved[3] = { 0.5, 0, 0 };
+	const double origin[3] = { 1000, 0, -2000 };
+	carry::Carry moved;
+	moved.to[0] = 0.5;
 	provider::Feet f;
 	// absolute: the floating origin + the section's origin + the bone, moved along with her as the picture is
 	CHECK(feet_rules::feet_from(b, 3, origin, moved, f) && f.mask == 3);
@@ -846,7 +1047,7 @@ namespace
 
 	passfind::Tex tex(uint64_t id, uint32_t w, uint32_t h, uint32_t dxgi, bool written = false)
 	{
-		return passfind::Tex{id, w, h, passfind::kind_of(dxgi), written};
+		return passfind::Tex{id, w, h, passfind::kind_of(dxgi), written, dxgi};
 	}
 
 	/// A draw as recorded: its targets, its viewport, its vertices and what it reads.
@@ -1011,6 +1212,40 @@ static void test_passfind()
 		CHECK(passfind::compute_scene(cs, 4, kOutW, kOutH).id == scene.id);
 		CHECK(passfind::compute_scene(tsr, 6, kOutW, kOutH).id == 0 && passfind::compute_scene(light, 3, kOutW, kOutH).id == 0);
 		CHECK(passfind::compute_scene(two, 4, kOutW, kOutH).id == 0);
+	}
+	// its bloom: the half-size HDR picture beside the scene colour (Scarlet Skips' tonemapper reads); not the exposure,
+	// not the 1x1, not the scene colour itself
+	{
+		const passfind::Tex reads[] = {white, exposure, bloom, scene};
+		const passfind::Bloom b = passfind::bloom_read(scene, reads, 4);
+		CHECK(b.tex.id == bloom.id && b.div == 2 && b.tex.format == kR11G11B10F);
+		// Astroneer (Unreal 4.27, D3D11): its tonemapper reads a full-size RGBA16F (a translucency layer: alpha) and two
+		// full-size 8-bit pictures beside the half-size R11G11B10 bloom
+		const passfind::Tex as = tex(40, 2560, 1440, kR11G11B10F), as_bloom = tex(41, 1280, 720, kR11G11B10F);
+		const passfind::Tex as_reads[] = {as, as_bloom, tex(42, 1, 1, kRGBA8), tex(43, 2560, 1440, 90), tex(44, 2560, 1440, 90),
+			tex(45, 1, 1, 90), tex(46, 2560, 1440, kRGBA16F)};
+		const passfind::Bloom ab = passfind::bloom_read(as, as_reads, 7);
+		CHECK(ab.tex.id == as_bloom.id && ab.div == 2);
+		// full size: only with no alpha (a convolution bloom), and only when there is no smaller one
+		const passfind::Tex full_alpha[] = {tex(47, 2560, 1440, kRGBA16F)}, full_r11[] = {tex(48, 2560, 1440, kR11G11B10F)};
+		CHECK(passfind::bloom_read(as, full_alpha, 1).tex.id == 0);
+		CHECK(passfind::bloom_read(as, full_r11, 1).tex.id == 48 && passfind::bloom_read(as, full_r11, 1).div == 1);
+		const passfind::Tex full_then_half[] = {tex(48, 2560, 1440, kR11G11B10F), as_bloom};
+		CHECK(passfind::bloom_read(as, full_then_half, 2).tex.id == as_bloom.id);
+		// a quarter-size one, an odd size rounded up per halving (1366x768 / 4 = 342x192), and the larger of two
+		const passfind::Tex odd = tex(20, 1366, 768, kRGBA16F), quarter = tex(21, 342, 192, kRGBA16F), eighth = tex(22, 171, 96, kRGBA16F);
+		const passfind::Tex both[] = {eighth, odd, quarter};
+		const passfind::Bloom q = passfind::bloom_read(odd, both, 3);
+		CHECK(q.tex.id == quarter.id && q.div == 4);
+		// none: a picture of another shape, one written (not read), an LDR one, or no scene colour
+		const passfind::Tex none[] = {tex(23, 640, 540, kR11G11B10F), tex(24, 960, 540, kR11G11B10F, true), tex(25, 960, 540, kRGBA8),
+			tex(26, 1920, 1080, kRGBA16F, true), tex(27, 240, 135, kR11G11B10F)};
+		CHECK(passfind::bloom_read(scene, none, 4).tex.id == 0);
+		CHECK(passfind::bloom_read(scene, none, 5).tex.id == 27 && passfind::bloom_read(scene, none, 5).div == 8);
+		CHECK(passfind::bloom_read(passfind::Tex{}, reads, 4).tex.id == 0);
+		// a smaller texture that is no clean fraction of it (1920 / 7) is not bloom
+		const passfind::Tex seventh[] = {tex(28, 274, 154, kR11G11B10F)};
+		CHECK(passfind::bloom_read(scene, seventh, 1).tex.id == 0);
 	}
 }
 
@@ -2234,8 +2469,7 @@ static void test_upscaler_motion()
 }
 
 /// layer.cpp commits the frame's values with every run (removing the commit drew her with stale values and stayed
-/// green): on_begin_effects packs and commits them; commit uploads the values only when they draw differently, and at
-/// Present on D3D12 from the staging ring - never through ReShade's update_texture_region, which waits for the GPU.
+/// green): on_begin_effects packs and commits them; commit uploads the values only when they draw differently.
 static void test_layer_commits_values()
 {
 	std::ifstream f(std::string(ASTRA_SRC) + "/layer.cpp");
@@ -2252,12 +2486,90 @@ static void test_layer_commits_values()
 	CHECK(pack != std::string::npos && commit != std::string::npos && pack < commit);
 	const std::string c = body("bool commit(effect_runtime *runtime, command_list *cmd, const Fetched &next, const float *values)");
 	const size_t changed = c.find("const bool values_changed = !g_metaKnown || !frame_meta::same_drawing(values, g_metaHeld);");
-	const size_t meta = c.find("planes[n++] = {&g_frameMeta"), staged = c.find("const bool staged = g_hdrPass || dev->get_api() == device_api::d3d12;");
+	const size_t meta = c.find("planes[n++] = {&g_frameMeta");
 	const size_t through = c.find("upload_through(dev, cmd, planes, n)"), held = c.find("std::memcpy(g_metaHeld, values, sizeof(g_metaHeld));");
 	CHECK(changed != std::string::npos && meta != std::string::npos && changed < meta);
-	CHECK(staged != std::string::npos && through != std::string::npos && meta < through && through < held);
+	CHECK(through != std::string::npos && meta < through && through < held);
 	CHECK(body("bool make_frame_meta(").find("g_metaKnown = false;") != std::string::npos);
 	CHECK(body("void destroy_layers(").find("g_metaKnown = false;") != std::string::npos);
+}
+
+/// Where her planes go: never through the staging ring on D3D10/D3D11, where a buffer copy reaches no texture (she was
+/// drawn there from empty textures), and always through it on D3D12, where ReShade's own upload waits for the GPU.
+static void test_upload_path()
+{
+	using pretone_rules::Api;
+	using pretone_rules::Upload;
+	const struct { Api api; Upload before, present; } table[] = {
+		{Api::d3d10, Upload::drawing_list, Upload::immediate},
+		{Api::d3d11, Upload::drawing_list, Upload::immediate},
+		{Api::d3d12, Upload::staging, Upload::staging},
+		{Api::other, Upload::staging, Upload::immediate},
+	};
+	for (const auto &t : table)
+	{
+		CHECK(pretone_rules::upload_path(t.api, true) == t.before);
+		CHECK(pretone_rules::upload_path(t.api, false) == t.present);
+	}
+}
+
+/// D3D12: a texture last seen in a compute shader's read state (0x40) is not in the state this pixel draw reads it in.
+static void test_pixel_read()
+{
+	using pretone_rules::pixel_read;
+	CHECK(pixel_read(0x80) && pixel_read(0xc0) && pixel_read(0xac3));
+	CHECK(!pixel_read(0) && !pixel_read(0x40) && !pixel_read(0x40 | 0x800));
+}
+
+/// Two full-screen draws read the scene colour, the later one with a bloom: the first is taken until that is seen, then
+/// the later one; when it stops coming the first is taken again, and the next look is further off.
+static void test_bloom_pick()
+{
+	pretone_rules::BloomPick p;
+	CHECK(p.take(false) && p.take(true)); // nothing seen yet: the first draw, whatever it reads
+	CHECK(p.look(0) && !p.look(1) && !p.look(31) && p.look(32));
+	CHECK(!p.end(false) && !p.end(false) && !p.end(false) && !p.end(false) && p.take(false)); // no tonemapper at all: not its business
+	CHECK(p.later() && !p.later());
+	CHECK(!p.take(false) && p.take(true) && !p.look(32));
+	for (int i = 0; i < 100; ++i)
+		CHECK(!p.end(true));
+	CHECK(!p.end(false) && !p.end(false) && !p.end(true) && !p.take(false)); // two frames without one, then it is back
+	CHECK(!p.end(false) && !p.end(false) && p.end(false));
+	CHECK(p.take(false) && !p.look(32) && p.look(64));
+	for (int i = 0; i < 20; ++i)
+	{
+		p.later();
+		while (!p.end(false)) {}
+	}
+	CHECK(p.look(uint64_t(32) << 6) && !p.look(32 * 32)); // the wait doubles, up to a point
+
+	// Satisfactory's frame as the add-on traced it, 1920x1080 upscaled to a 2560x1440 present
+	const auto tex = [](uint64_t id, uint32_t format, uint32_t w, uint32_t h) {
+		passfind::Tex t;
+		t.id = id;
+		t.format = format;
+		t.w = w;
+		t.h = h;
+		t.kind = passfind::kind_of(format);
+		return t;
+	};
+	const auto draw = [&](passfind::Tex target) {
+		passfind::Tracker t;
+		t.target = target;
+		t.vp_w = target.w;
+		t.vp_h = target.h;
+		return t;
+	};
+	const passfind::Tracker copy = draw(tex(1, 90, 1920, 1080)), tonemap = draw(tex(2, 24, 2560, 1440));
+	const passfind::Tex copy_reads[] = {tex(3, 10, 1920, 1080)};
+	const passfind::Tex tonemap_reads[] = {tex(4, 70, 2048, 1024), tex(5, 26, 1280, 720), tex(6, 10, 2560, 1440)};
+	CHECK(passfind::tonemapper_shape(copy, 3, 1, 2560, 1440) && passfind::tonemapper_shape(tonemap, 3, 1, 2560, 1440));
+	const passfind::Tex first = passfind::scene_read(copy, copy_reads, 1), last = passfind::scene_read(tonemap, tonemap_reads, 3);
+	CHECK(first.id == 3 && passfind::bloom_read(first, copy_reads, 1).tex.id == 0);
+	CHECK(last.id == 6 && passfind::bloom_read(last, tonemap_reads, 3).tex.id == 5);
+	const uint64_t taken = uint64_t(first.w) << 32 | first.h;
+	CHECK(pretone_rules::BloomPick::upscaled_or_same(taken, last.w, last.h) && pretone_rules::BloomPick::upscaled_or_same(taken, 1920, 1080));
+	CHECK(!pretone_rules::BloomPick::upscaled_or_same(taken, 960, 540) && !pretone_rules::BloomPick::upscaled_or_same(0, 2560, 1440));
 }
 
 /// One version: what the add-on tells the engine is the runner's (astra-gi.toml), so a release cannot carry two.
@@ -2416,7 +2728,7 @@ static void test_frame_meta()
 		{"SunParams", frame_meta::kSunParams}, {"DepthScale", frame_meta::kDepthScale}, {"Jitter", frame_meta::kJitter},
 		{"JitterPrev", frame_meta::kJitterPrev}, {"Input", frame_meta::kInput}, {"PrevClip0", frame_meta::kPrevClip0},
 		{"PrevClip1", frame_meta::kPrevClip1}, {"PrevClip2", frame_meta::kPrevClip2}, {"PrevClip3", frame_meta::kPrevClip3},
-		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}, {"Touch", frame_meta::kTouch}};
+		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}, {"Touch", frame_meta::kTouch}, {"Bloom", frame_meta::kBloom}};
 	for (const auto &x : texels)
 	{
 		std::smatch m;
@@ -2440,7 +2752,7 @@ static void test_frame_meta()
 		{"AstraPrevClip0", "PrevClip0", ""}, {"AstraPrevClip1", "PrevClip1", ""}, {"AstraPrevClip2", "PrevClip2", ""},
 		{"AstraPrevClip3", "PrevClip3", ""}, {"AstraMvecScale", "Motion", "xy"}, {"AstraMotionKnown", "Motion", "z"},
 		{"AstraCameraMotion", "Motion", "w"}, {"AstraHerMoved", "HerMoved", "xyz"}, {"AstraHerMovedKnown", "HerMoved", "w"},
-		{"AstraTouch", "Touch", ""}};
+		{"AstraTouch", "Touch", ""}, {"AstraBloom", "Bloom", "x"}, {"AstraBloomDiv", "Bloom", "y"}, {"AstraBloomSize", "Bloom", "zw"}};
 	for (const auto &r : reads)
 	{
 		const std::string want = std::string(R"(#define )") + r.macro + R"(\s+\(?ASTRA_FRAME\(AstraFrame)" + r.texel + R"(\))" +
@@ -2459,6 +2771,15 @@ static void test_frame_meta()
 	CHECK(at(frame_meta::kPlanes, 0) == 11 && at(frame_meta::kPlanes, 1) == 12 && at(frame_meta::kPlanes, 2) == 13 && at(frame_meta::kPlanes, 3) == 1);
 	CHECK(at(frame_meta::kHost, 0) == 21 && at(frame_meta::kHost, 1) == 22 && at(frame_meta::kHost, 2) == 1 && at(frame_meta::kHost, 3) == 0);
 	CHECK(at(frame_meta::kSunCenter, 3) == 0.25f && at(frame_meta::kSunParams, 2) == 33 && at(frame_meta::kSunParams, 3) == 1);
+	// the bloom: on only before the tonemapper, with its divisor and size
+	CHECK(at(frame_meta::kBloom, 0) == 0.0f);
+	marks.bloom = true, marks.bloom_div = 2, marks.bloom_w = 960, marks.bloom_h = 540;
+	frame_meta::pack(marks, t);
+	CHECK(at(frame_meta::kBloom, 0) == 1.0f && at(frame_meta::kBloom, 1) == 2.0f && at(frame_meta::kBloom, 2) == 960.0f && at(frame_meta::kBloom, 3) == 540.0f);
+	marks.hdr = false; // at presentation the bloom is in the picture already: nothing to dim
+	frame_meta::pack(marks, t);
+	CHECK(at(frame_meta::kBloom, 0) == 0.0f && at(frame_meta::kBloom, 2) == 0.0f);
+	marks.hdr = true, marks.bloom = false;
 
 	// the add-on uploads the values only when they draw differently: the run alone is no change; anything else is
 	float a1[frame_meta::kTexels * 4], a2[frame_meta::kTexels * 4];
@@ -2807,6 +3128,8 @@ int main(int argc, char **argv)
 	test_view();
 	test_camera_pace();
 	test_ring();
+	test_carry();
+	test_carry_over_a_hitch();
 	test_feet_rules();
 	test_passfind();
 	test_pretone_rules();
@@ -2818,6 +3141,9 @@ int main(int argc, char **argv)
 	test_link_waits_for_a_provider_camera_before_opening_the_socket();
 	test_link_backs_off();
 	test_layer_commits_values();
+	test_upload_path();
+	test_pixel_read();
+	test_bloom_pick();
 	test_one_version();
 	test_tone();
 	test_tone_in_effect();

@@ -103,13 +103,43 @@ extern "C" void astra_provider_avatar(const double pos[3], const float fwd[3], c
 		if (vel != nullptr)
 			a.vel[i] = vel[i];
 	}
-	a.has_up = up != nullptr;
+	a.has_up = provider::tilted(up); // an upright up is no up (provider::tilted: sent, it turns off her stepped turns)
 	a.has_vel = vel != nullptr;
 	a.speed = speed < 0.0f ? 0.0f : speed;
 	a.airborne = airborne != 0;
 	a.scale = scale > 0.0f ? scale : 1.0f;
 	a.at_ms = provider::now_ms();
+	s.frame_now(a.frame_epoch, a.turn);
+	a.has_look = s.look_now(a.look);
 	s.avatar.write(a);
+}
+
+extern "C" void astra_provider_rebase(const float turn[4])
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	if (turn != nullptr)
+	{
+		const float len = std::sqrt(turn[0] * turn[0] + turn[1] * turn[1] + turn[2] * turn[2] + turn[3] * turn[3]);
+		if (!(len > 0.99f && len < 1.01f)) // NaN fails too
+		{
+			++s.refused;
+			return;
+		}
+	}
+	s.rebase(turn);
+}
+
+extern "C" void astra_provider_look(const double pos[3])
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	if (pos != nullptr && !provider::finite3(pos))
+	{
+		++s.refused;
+		return;
+	}
+	s.set_look(pos);
 }
 
 extern "C" void astra_provider_visible(int visible)

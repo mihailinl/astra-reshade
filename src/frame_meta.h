@@ -63,6 +63,11 @@ namespace frame_meta
 	// what touches her (astra_provider_touch: the player's hand on her head), in the game camera's space (xyz; metres), and
 	// how far around it she is tested with no depth bias (w; provider::touch_reach; 0: nothing touches her)
 	constexpr int kTouch = 24;
+	// the game's bloom, before its tonemapper (pretone::bloom_read): x = 1, it is bound for this pass (ASTRABLOOM, a copy of
+	// its image) and the effect's dimmed one goes back into the game's; y = scene colour pixels per bloom texel; z, w =
+	// its image (texels). The game adds its bloom over the scene colour IN its tonemapper, after her pass: a bright thing
+	// behind her glowed through her (Astroneer's blue rings) unless its bloom is dimmed where she covers it.
+	constexpr int kBloom = 25;
 
 	struct Values
 	{
@@ -91,6 +96,8 @@ namespace frame_meta
 		float her_moved[3] = {0, 0, 0};
 		bool her_moved_known = false;
 		float touch[3] = {0, 0, 0}, touch_reach = 0.0f;
+		bool bloom = false;                          // the game's bloom is bound for this pass (hdr only)
+		float bloom_div = 0, bloom_w = 0, bloom_h = 0; // scene pixels per bloom texel; its image
 	};
 
 	inline void put(float *out, int texel, float x, float y, float z, float w)
@@ -141,5 +148,7 @@ namespace frame_meta
 		put(out, kMotion, v.mvec_scale[0], v.mvec_scale[1], motion ? 1.0f : 0.0f, motion && v.camera_motion ? 1.0f : 0.0f);
 		put(out, kHerMoved, v.her_moved[0], v.her_moved[1], v.her_moved[2], motion && v.her_moved_known ? 1.0f : 0.0f);
 		put(out, kTouch, v.touch[0], v.touch[1], v.touch[2], v.touch_reach);
+		const bool bloom = v.hdr && v.bloom;
+		put(out, kBloom, bloom ? 1.0f : 0.0f, bloom ? v.bloom_div : 0.0f, bloom ? v.bloom_w : 0.0f, bloom ? v.bloom_h : 0.0f);
 	}
 }

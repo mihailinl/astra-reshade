@@ -99,11 +99,24 @@ in `~/.xwin` (or `XWIN=`).
 AstraUE (the Unreal provider) also traces the ground under her (`LineTraceSingle` down, 4-20 times a second) and
 reads the game's sun (its main `DirectionalLightComponent`), sent as `astra_provider_light`.
 
+"Down" is the player's own: in a game whose player stands on a planet (his up more than 2 degrees off the world's +Z,
+as in Astroneer) AstraUE works in a frame of his up, set at his feet and set again as he walks round the planet; her
+feet, the camera and the sun are all given in that frame, which the add-on draws exactly as before (one rigid change
+of axes for everything it is told). Her capsule sweep and the navmesh hint are off in such a frame: she takes the
+straight step. A game whose player's up stays +Z never leaves the world's axes.
+
+Her size follows the player's when his is far from a person's: a capsule outside 0.7..1.4 of a standard UE character's
+(88 cm half height; Astroneer's astronauts are far taller) scales her by his height against that character's 176 cm,
+within 0.3..3, as the last field of her `A` line. His height is his capsule's, or his skeletal mesh's (local bounds)
+when that stands taller, up to 1.6 times the capsule. Closer to a person's she keeps her own size (her distances to
+him are scaled either way).
+
 ## The provider API
 
 A provider calls these once per game frame, from any thread (the add-on reads them at presentation behind
 seqlocks — a writer never blocks it, it never sees half a write). Coordinates are **glTF's** (right-handed, +Y up,
-metres), the game's absolute world position; the add-on keeps a floating origin near her.
+metres), the game's absolute world position (AstraUE on a planet: its frame of the player's up, above); the add-on
+keeps a floating origin near her.
 
 ```c
 astra_provider_avatar(feet, fwd, up, vel, speed_m_s, airborne, scale);   // where she stands (first)
@@ -166,6 +179,14 @@ Version 10:
 ```c
 astra_provider_head(head);             // her head (the bone `head`) as her picture last showed it: where a hand that
                                        // pets her is held. 1 = written, 0 = not known (no picture of her, a 2D character)
+```
+
+Version 12 (11 is in `include/astra_provider.h`):
+
+```c
+astra_provider_look(head);             // the PLAYER's head, when the camera is not his eyes (third person): she looks at it,
+                                       // and her engine knows where he is. NULL: none, she looks into the camera. Kept until
+                                       // changed; astra_provider_rebase forgets it. On the pipe: G <x> <y> <z>, or G alone
 ```
 
 A game whose integration needs more of the compositor (the game's UI laid back over her, another mod's world in front

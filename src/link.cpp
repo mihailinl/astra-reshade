@@ -23,7 +23,7 @@ namespace enginelink
 {
 	namespace
 	{
-		constexpr const char *kFoundation = "0.3.1";       // this add-on's version, told to the engine
+		constexpr const char *kFoundation = "0.3.3";       // this add-on's version, told to the engine
 		constexpr double kRebase = 1500.0;                 // move the floating origin when she is this far from it
 		constexpr float kFar = 300.0f;                     // she is never far: a short depth range keeps it precise
 		constexpr int64_t kStaleMs = 300;                  // a provider silent this long: she is hidden
@@ -45,7 +45,7 @@ namespace enginelink
 		std::string g_token;
 		int g_generation = -1;
 		bool g_answered = false; // the engine's hello came for this connection
-		bool g_capsLight = false, g_capsCues = false, g_capsTime = false, g_capsGround = false, g_capsTouch = false;
+		bool g_capsLight = false, g_capsCues = false, g_capsTime = false, g_capsGround = false, g_capsTouch = false, g_capsRebase = false, g_capsStance = false;
 		// the revision of the bone list (her feet) the last hello reply streams: 0 - none, or no reply on this connection yet
 		std::atomic<int> g_bonesRev{0};
 		// the world's time scale this connection's engine was told (NaN: its own rate - what a new connection starts at)
@@ -54,6 +54,10 @@ namespace enginelink
 		bool g_touchSaid = false;
 		double g_origin[3] = {};
 		bool g_originSet = false;
+		// the provider's frame epoch the last placement was sent in (astra_provider_rebase); unknown on a new connection
+		uint64_t g_epochSent = 0;
+		bool g_epochKnown = false;
+		float g_turnSent[4] = {0, 0, 0, 1}; // the provider's frames' turn (Avatar::turn) as of that placement
 		hello_rules::Asked g_asked; // this connection's hellos: the ring asked for and the ring made
 		int g_viewW = 1920, g_viewH = 1080;
 		unsigned long long g_camId = 0;
@@ -79,14 +83,15 @@ namespace enginelink
 			uint64_t index = 0;        // the provider camera's ring index
 			view::Pose pose;           // absolute world
 			float aspect = 1.0f;       // the projection's w/h
-			double feet[3] = {};       // hers, absolute world, when it was sent
+			carry::Seen her;           // where she was when it was sent
 			double origin[3] = {};     // the floating origin then (the engine's world = absolute - origin)
 		};
 		constexpr unsigned kHistory = 64;
-		constexpr double kTeleportM = 3.0; // moved_since: past this she was put elsewhere, not carried along
 		History g_history[kHistory];
-		double g_shownFeet[3] = {}; // hers in the picture of the camera being presented (or the newest sent)
-		bool g_shownFeetSet = false;
+		carry::Seen g_shown;        // her in the picture of the camera being presented (or the newest sent)
+		bool g_shownSet = false;
+		carry::Track g_track;       // (under g_historyLock)
+		ULONGLONG g_nextLeftLog = 0; // (under g_historyLock)
 		std::mutex g_historyLock;
 
 		void sendf(const char *fmt, ...)
@@ -205,6 +210,8 @@ namespace enginelink
 			g_capsTime = list.find("\"time\"") != std::string::npos;
 			g_capsGround = list.find("\"ground\"") != std::string::npos;
 			g_capsTouch = list.find("\"touch\"") != std::string::npos;
+			g_capsRebase = list.find("\"rebase\"") != std::string::npos;
+			g_capsStance = list.find("\"stance\"") != std::string::npos;
 			provider::state().touch_taken = g_capsTouch;
 			const hello_rules::Reply reply = hello_rules::read_reply(m);
 			g_bonesRev = reply.bones_rev;
@@ -390,7 +397,8 @@ namespace enginelink
 			// a new connection: say who we are and how large her picture is; her pose follows with the next frame
 			g_generation = g_ws.generation();
 			g_answered = false;
-			g_capsLight = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = false;
+			g_capsLight = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = g_capsRebase = g_capsStance = false;
+			g_epochKnown = false;
 			provider::state().touch_taken = false;
 			g_bonesRev = 0;
 			g_timeSaid = std::numeric_limits<float>::quiet_NaN();
@@ -410,10 +418,22 @@ namespace enginelink
 		if (!live || bw <= 0 || bh <= 0)
 			return;
 
+		// the coordinates changed and nobody moved - the provider's new frame, or the origin's step below: an engine that
+		// takes `rebase` moves her whole state along instead of reading a jump (her hair, her particles)
+		bool rebase = g_epochKnown && av.frame_epoch != g_epochSent;
+		// and the turn of the axes since then (all of them, if more than one frame came between two placements)
+		float turn[4] = {0, 0, 0, 1};
+		if (rebase)
+			provider::turn_since(av.turn, g_turnSent, turn);
+		g_epochSent = av.frame_epoch;
+		g_epochKnown = true;
+		for (int i = 0; i < 4; ++i)
+			g_turnSent[i] = av.turn[i];
 		// the floating origin follows her in big steps
 		if (!g_originSet || std::fabs(av.pos[0] - g_origin[0]) > kRebase || std::fabs(av.pos[1] - g_origin[1]) > kRebase ||
 			std::fabs(av.pos[2] - g_origin[2]) > kRebase)
 		{
+			rebase = rebase || g_originSet;
 			for (int i = 0; i < 3; ++i)
 				g_origin[i] = std::floor(av.pos[i] / 1000.0) * 1000.0;
 			g_originSet = true;
@@ -453,8 +473,21 @@ namespace enginelink
 		provider::Ground found;
 		if (g_capsGround && !av.airborne && anchor[0] == 0 && ps.ground.read(found) && now - found.at_ms <= provider::kFeetStaleMs)
 			ground = feet_rules::ground_json(found, g_origin, av.pos);
-		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
-			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, carried, ground.c_str(), scale, av.speed, av.airborne ? "true" : "false", extra);
+		char rebased[96] = "";
+		if (rebase && g_capsRebase)
+		{
+			if (provider::turn_none(turn))
+				std::snprintf(rebased, sizeof(rebased), ",\"rebase\":true");
+			else
+				std::snprintf(rebased, sizeof(rebased), ",\"rebase\":true,\"turn\":[%.7f,%.7f,%.7f,%.7f]", turn[0], turn[1], turn[2], turn[3]);
+		}
+		// the player's head, to an engine that looks at it (its caps list `stance`), in the same origin as her feet
+		char look[112] = "";
+		if (av.has_look && g_capsStance)
+			std::snprintf(look, sizeof(look), ",\"look\":[%.4f,%.4f,%.4f]", av.look[0] - g_origin[0], av.look[1] - g_origin[1], av.look[2] - g_origin[2]);
+		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s%s%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
+			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, carried, look, rebased, ground.c_str(), scale, av.speed,
+			av.airborne ? "true" : "false", extra);
 
 
 		// the game's sun, a few times a second; and her shadow's strength on the game's ground
@@ -535,7 +568,8 @@ namespace enginelink
 			h.index = newest.index;
 			h.pose = sent;
 			h.aspect = float(g_viewW) / float(g_viewH);
-			std::copy(av.pos, av.pos + 3, h.feet);
+			h.her = carry::seen(av, newest.at_ms);
+			g_track.next(h.her);
 			std::copy(g_origin, g_origin + 3, h.origin);
 		}
 
@@ -582,8 +616,8 @@ namespace enginelink
 					want = h.id;
 			// where she is in the presented frame: an older picture of her is moved by how far she went since
 			const History &at = g_history[(want != 0 ? want : g_camId) % kHistory];
-			g_shownFeetSet = at.id != 0;
-			std::copy(at.feet, at.feet + 3, g_shownFeet);
+			g_shownSet = at.id != 0;
+			g_shown = at.her;
 		}
 		layer::expect_frame(want);
 	}
@@ -600,27 +634,30 @@ namespace enginelink
 		return true;
 	}
 
-	bool moved_since(unsigned long long cam_id, double out[3])
+	bool carried_since(unsigned long long cam_id, carry::Carry &out)
 	{
 		std::lock_guard<std::mutex> lock(g_historyLock);
 		const History &h = g_history[cam_id % kHistory];
-		if (h.id != cam_id || !g_shownFeetSet)
+		if (h.id != cam_id || !g_shownSet)
 			return false;
-		for (int i = 0; i < 3; ++i)
-			out[i] = g_shownFeet[i] - h.feet[i];
-		// further than a stride in a frame or two is no walk but a TELEPORT: her picture is of where she was - and of the
-		// puff of smoke she vanished in (the provider's teleport_out) - so it stays there until one of her new place is in
-		if (out[0] * out[0] + out[1] * out[1] + out[2] * out[2] > kTeleportM * kTeleportM)
-			out[0] = out[1] = out[2] = 0;
+		out = carry::since(h.her, g_shown);
+		if (h.her.epoch == g_shown.epoch && !carry::went(h.her, g_shown, carry::kStrideM) && GetTickCount64() >= g_nextLeftLog)
+		{
+			g_nextLeftLog = GetTickCount64() + 200;
+			const double d[3] = {g_shown.feet[0] - h.her.feet[0], g_shown.feet[1] - h.her.feet[1], g_shown.feet[2] - h.her.feet[2]};
+			logf("link: she was put elsewhere, her older picture stays where it was: %.1f m within %lld ms at %.0f m/s",
+				std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), (long long)(g_shown.at_ms - h.her.at_ms),
+				double(std::max(h.her.speed, g_shown.speed)));
+		}
 		return true;
 	}
 
-	bool shown_feet(double out[3])
+	bool shown_her(carry::Seen &out)
 	{
 		std::lock_guard<std::mutex> lock(g_historyLock);
-		if (!g_shownFeetSet)
+		if (!g_shownSet)
 			return false;
-		std::copy(g_shownFeet, g_shownFeet + 3, out);
+		out = g_shown;
 		return true;
 	}
 

@@ -78,15 +78,24 @@ namespace layer
 		InputCopy g_inDepth{"ASTRAINPUTDEPTH", "depth"};       // she is tested against it
 		InputCopy g_inMv{"ASTRAINPUTMV", "motion vectors"};     // kept where she is not, hers written where she is
 		bool g_motionPass = false;     // the pass about to run makes her motion vectors (write_input_mv copies them back)
+		// the game's bloom before its tonemapper (bloom_in, bloom_out): its image copied for the pass (ASTRABLOOM), the
+		// effect's dimmed one (AstraBloomOut_<w>_<h>) copied back into it
+		InputCopy g_bloom{"ASTRABLOOM", "bloom"};
+		bool g_bloomPass = false;                    // the pass about to run dims it (frame_meta::kBloom)
+		uint32_t g_bloomDiv = 0;                     // ...scene pixels per bloom texel
+		uint32_t g_bloomDefDiv = 2;                  // the effect's ASTRA_BLOOM_DIV / _FORMAT as compiled (its defaults
+		char g_bloomDefFx[16] = "R11G11B10F";        // until the add-on reads or sets them)
+		bool g_bloomDefRead = false, g_bloomSaid = false, g_bloomOutSaid = false;
+		std::atomic<unsigned long long> g_bloomWrites{0};
 		bool g_mvWriteSaid = false;    // (the first write, or why none, logged once)
 		unsigned long long g_mvWrites = 0;
-		// her feet at the last pass into the input (absolute world) and the present it ran in: how far she moved since
-		double g_feet[3] = {};
+		// her at the last pass into the input and the present it ran in: how far she moved since
+		carry::Seen g_her;
 		uint64_t g_feetFrame = 0;
 		bool g_feetKnown = false;
 		// the last touch on her a provider told (its point, absolute world): what touches her hides her exactly
 		provider::Touch g_touch;
-		constexpr double kStepM = 0.75; // further in one frame is no step but a teleport: she is taken as standing still
+		constexpr double kStepM = 0.75; // further than her speed takes her in one frame is no step but a teleport: she is taken as standing still
 		// ... and the game's tone curve measured (ASTRASHOWN, shown_at_present): the picture it presented, copied at the
 		// Present after a pass into the upscaler's input ran - the effect pairs it with the scene colour it sampled in that
 		// pass (AstraToneHdr) at the next one. g_inputRan: a pass into the input ran since the last Present; g_shownPair:
@@ -232,7 +241,7 @@ namespace layer
 			destroy(dev, g_sunMap);
 			destroy(dev, g_toneLut);
 			destroy(dev, g_frameMeta);
-			for (InputCopy *c : {&g_inDepth, &g_inMv})
+			for (InputCopy *c : {&g_inDepth, &g_inMv, &g_bloom})
 			{
 				destroy(dev, c->layer);
 				c->desc = resource_desc();
@@ -240,6 +249,8 @@ namespace layer
 				c->game = {0};
 			}
 			g_motionPass = false;
+			g_bloomPass = false;
+			g_bloomDefRead = false; // a new runtime: read what its effect was compiled with again
 			g_feetKnown = false;
 			destroy(dev, g_shown);
 			g_shownDesc = resource_desc();
@@ -306,6 +317,7 @@ namespace layer
 			runtime->update_texture_bindings("ASTRAFRAME", g_frameMeta.srv, g_frameMeta.srv);
 			runtime->update_texture_bindings(g_inDepth.semantic, g_inDepth.layer.srv, g_inDepth.layer.srv);
 			runtime->update_texture_bindings(g_inMv.semantic, g_inMv.layer.srv, g_inMv.layer.srv);
+			runtime->update_texture_bindings(g_bloom.semantic, g_bloom.layer.srv, g_bloom.layer.srv);
 			runtime->update_texture_bindings("ASTRASHOWN", g_shown.srv, g_shown.srv);
 			g_shownBind = false;
 		}
@@ -328,10 +340,12 @@ namespace layer
 		}
 
 		/// On the present thread: through ReShade's immediate command list (as ReShade uploads its own textures - out of
-		/// the shader-resource state and back around the copy).
-		void upload_plane(effect_runtime *runtime, Layer &l, const void *data, uint32_t w, uint32_t h, uint32_t texel_bytes = 4)
+		/// the shader-resource state and back around the copy). `through`: that list instead - on D3D11/D3D10 the context
+		/// her pass before the game's tonemapper is recorded into, on the game's own thread (commit).
+		void upload_plane(effect_runtime *runtime, Layer &l, const void *data, uint32_t w, uint32_t h, uint32_t texel_bytes = 4,
+			command_list *through = nullptr)
 		{
-			command_list *imm = runtime->get_command_queue()->get_immediate_command_list();
+			command_list *imm = through != nullptr ? through : runtime->get_command_queue()->get_immediate_command_list();
 			if (imm == nullptr)
 				return;
 			subresource_data d;
@@ -520,10 +534,11 @@ namespace layer
 		{
 			view::Pose pose;
 			float aspect = 1.0f;
-			double origin[3] = {}, moved[3] = {0, 0, 0};
+			double origin[3] = {};
+			carry::Carry moved;
 			if (!f.bones.valid || !enginelink::pose_of(f.host_frame, pose, aspect, origin))
 				return;
-			enginelink::moved_since(f.host_frame, moved);
+			enginelink::carried_since(f.host_frame, moved);
 			provider::Feet feet;
 			if (feet_rules::feet_from(f.bones, enginelink::bones_rev(), origin, moved, feet))
 			{
@@ -560,8 +575,13 @@ namespace layer
 			if (values_changed)
 				planes[n++] = {&g_frameMeta, reinterpret_cast<const uint8_t *>(values), frame_meta::kTexels, 1, 16};
 			device *dev = runtime->get_device();
-			const bool staged = g_hdrPass || dev->get_api() == device_api::d3d12;
-			if (n > 0 && staged)
+			// D3D11 before the tonemapper: update_texture_region (UpdateSubresource) of the very context the effects are drawn
+			// in, the game's, on its own thread. Astroneer (UE 4.27) through the staging ring: 0 pictures in a whole session.
+			const device_api a = dev->get_api();
+			const pretone_rules::Upload path = pretone_rules::upload_path(a == device_api::d3d10 ? pretone_rules::Api::d3d10
+				: a == device_api::d3d11 ? pretone_rules::Api::d3d11 : a == device_api::d3d12 ? pretone_rules::Api::d3d12
+				: pretone_rules::Api::other, g_hdrPass);
+			if (n > 0 && path == pretone_rules::Upload::staging)
 			{
 				if (!upload_through(dev, cmd, planes, n))
 					return false;
@@ -569,8 +589,9 @@ namespace layer
 			}
 			else if (n > 0)
 			{
+				command_list *through = path == pretone_rules::Upload::drawing_list ? cmd : nullptr;
 				for (int i = 0; i < n; ++i)
-					upload_plane(runtime, *planes[i].layer, planes[i].data, planes[i].w, planes[i].h, planes[i].texel_bytes);
+					upload_plane(runtime, *planes[i].layer, planes[i].data, planes[i].w, planes[i].h, planes[i].texel_bytes, through);
 				g_upImmediate += unsigned(n);
 			}
 			if (values_changed)
@@ -745,6 +766,10 @@ namespace layer
 			v.input = hdr && g_inputPass;
 			v.input_depth = v.input && g_inDepth.copied;
 			v.tone_pair = v.input && g_shownPair; // the picture shown after the pass before, of the scene it sampled
+			v.bloom = hdr && g_bloomPass && g_bloom.copied;
+			v.bloom_div = float(g_bloomDiv);
+			v.bloom_w = float(g_bloom.w);
+			v.bloom_h = float(g_bloom.h);
 			view::Pose host;
 			float shadow;
 			{
@@ -765,9 +790,9 @@ namespace layer
 					host = from;
 				from.tan_half_v = std::tan(shown.vfov_deg * 3.14159265f / 360.0f); // what it was drawn at
 				// she moved on since her picture (running, riding): as if its camera had moved along with her
-				double moved[3] = {0, 0, 0};
-				enginelink::moved_since(shown.host_frame, moved);
-				const view::Warp w = view::warp(host, from, moved);
+				carry::Carry moved;
+				enginelink::carried_since(shown.host_frame, moved);
+				const view::Warp w = view::warp(host, moved.pose(from));
 
 				v.near_m = shown.near_m;
 				v.far_m = shown.far_m;
@@ -794,12 +819,15 @@ namespace layer
 				{
 					const ring::SunView &s = shown.sun;
 					// the engine's world in that frame is absolute - origin; moved along with her like her picture
-					const float cd[3] = {float(s.center[0] + origin[0] + moved[0] - host.pos[0]), float(s.center[1] + origin[1] + moved[1] - host.pos[1]),
-						float(s.center[2] + origin[2] + moved[2] - host.pos[2])};
+					double center[3] = {s.center[0] + origin[0], s.center[1] + origin[1], s.center[2] + origin[2]};
+					moved.point(center, center);
+					const float cd[3] = {float(center[0] - host.pos[0]), float(center[1] - host.pos[1]), float(center[2] - host.pos[2])};
+					float right[3], up[3], dir[3];
+					moved.dir(s.right, right), moved.dir(s.up, up), moved.dir(s.dir, dir);
 					to_camera(host, cd, v.sun_center);
-					to_camera(host, s.right, v.sun_right);
-					to_camera(host, s.up, v.sun_up);
-					to_camera(host, s.dir, v.sun_dir);
+					to_camera(host, right, v.sun_right);
+					to_camera(host, up, v.sun_up);
+					to_camera(host, dir, v.sun_dir);
 					v.sun_half = s.half;
 					v.sun_near = s.near_dist;
 					v.sun_n = float(g_sunN);
@@ -841,17 +869,17 @@ namespace layer
 				std::memcpy(v.prev_clip, m.prev_clip, sizeof v.prev_clip);
 				v.mvec_scale[0] = m.mvec_scale[0], v.mvec_scale[1] = m.mvec_scale[1];
 				v.camera_motion = m.camera_motion == 1;
-				double feet[3];
-				if (v.active && enginelink::shown_feet(feet))
+				carry::Seen her;
+				if (v.active && enginelink::shown_her(her))
 				{
 					const uint64_t frame = g_passFrame;
-					const float d[3] = {float(feet[0] - g_feet[0]), float(feet[1] - g_feet[1]), float(feet[2] - g_feet[2])};
-					if (g_feetKnown && g_feetFrame + 1 == frame && double(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) < kStepM * kStepM)
+					const float d[3] = {float(her.feet[0] - g_her.feet[0]), float(her.feet[1] - g_her.feet[1]), float(her.feet[2] - g_her.feet[2])};
+					if (g_feetKnown && g_feetFrame + 1 == frame && carry::went(g_her, her, kStepM))
 					{
 						to_camera(host, d, v.her_moved);
 						v.her_moved_known = true;
 					}
-					std::copy(feet, feet + 3, g_feet);
+					g_her = her;
 					g_feetFrame = frame;
 					g_feetKnown = true;
 				}
@@ -941,6 +969,8 @@ namespace layer
 			g_inDepth.copied = g_inMv.copied = false; // copied for one pass only
 			g_motionPass = false;
 		}
+		if (!hdr)
+			g_bloom.copied = g_bloomPass = false; // the bloom too: one pass
 	}
 
 	namespace
@@ -1078,6 +1108,182 @@ namespace layer
 		++g_mvWrites;
 		say_mv_once("layer: her motion vectors are written into the game's (%ux%u, format %u) before its upscaler", w, h, uint32_t(g.texture.format));
 		return true;
+	}
+
+	namespace
+	{
+		/// ReShade FX's name of a bloom format the effect can write back exactly (the copy back needs the same format).
+		const char *fx_format(format f)
+		{
+			switch (format_to_typeless(f))
+			{
+			case format::r11g11b10_float: return "R11G11B10F";
+			case format::r16g16b16a16_typeless: return "RGBA16F";
+			case format::r32g32b32a32_typeless: return "RGBA32F";
+			default: return nullptr;
+			}
+		}
+
+		void say_bloom_once(bool &said, const char *fmt, ...)
+		{
+			if (said)
+				return;
+			said = true;
+			char line[320];
+			va_list args;
+			va_start(args, fmt);
+			std::vsnprintf(line, sizeof line, fmt, args);
+			va_end(args);
+			logf("%s", line);
+		}
+	}
+
+	bool bloom_in(effect_runtime *runtime, command_list *cmd, uint64_t native, uint32_t state, uint32_t w, uint32_t h, uint32_t div)
+	{
+		g_bloomPass = false;
+		g_bloom.copied = false;
+		if (runtime == nullptr || cmd == nullptr || native == 0 || w == 0 || h == 0 || div == 0)
+			return false;
+		device *dev = cmd->get_device();
+		if (runtime->get_device() != dev)
+			return false;
+		const resource game = {native};
+		const resource_desc d = dev->get_resource_desc(game);
+		const format typeless = format_to_typeless(d.texture.format);
+		const format typed = format_to_default_typed(typeless);
+		const char *fx = fx_format(d.texture.format);
+		if (d.type != resource_type::texture_2d || d.texture.samples != 1 || d.texture.depth_or_layers != 1 || fx == nullptr ||
+			w > d.texture.width || h > d.texture.height)
+		{
+			say_bloom_once(g_bloomSaid, "layer: the game's bloom (format %u, %ux%u) is no texture her effect can write back: it is not dimmed "
+				"under her", uint32_t(d.texture.format), d.texture.width, d.texture.height);
+			return false;
+		}
+		// D3D12: the barriers here are for the whole texture, and one with mips may have each in a state of its own
+		if (dev->get_api() == device_api::d3d12 && d.texture.levels != 1)
+		{
+			say_bloom_once(g_bloomSaid, "layer: the game's bloom (format %u, %ux%u) has %u mip levels: it is not dimmed under her",
+				uint32_t(d.texture.format), d.texture.width, d.texture.height, uint32_t(d.texture.levels));
+			return false;
+		}
+		// the effect's own bloom texture is made for one divisor and one format: read what it was compiled with once (a
+		// preset keeps them), and a new pair compiles it once more - nothing is dimmed until it has
+		if (!g_bloomDefRead)
+		{
+			g_bloomDefRead = true;
+			char v[16] = "";
+			if (runtime->get_preprocessor_definition_for_effect(kEffect, "ASTRA_BLOOM_DIV", v))
+				g_bloomDefDiv = uint32_t(std::strtoul(v, nullptr, 10));
+			char f[16] = "";
+			if (runtime->get_preprocessor_definition_for_effect(kEffect, "ASTRA_BLOOM_FORMAT", f) && f[0] != 0)
+				std::snprintf(g_bloomDefFx, sizeof g_bloomDefFx, "%s", f);
+		}
+		if (div != g_bloomDefDiv || std::strcmp(fx, g_bloomDefFx) != 0)
+		{
+			char v[16];
+			std::snprintf(v, sizeof v, "%u", div);
+			runtime->set_preprocessor_definition_for_effect(kEffect, "ASTRA_BLOOM_DIV", v);
+			runtime->set_preprocessor_definition_for_effect(kEffect, "ASTRA_BLOOM_FORMAT", fx);
+			runtime->reload_effect_next_frame(kEffect);
+			g_bloomDefDiv = div;
+			std::snprintf(g_bloomDefFx, sizeof g_bloomDefFx, "%s", fx);
+			logf("layer: the game's bloom is %ux%u (1/%u of the scene colour, format %u): her effect compiles once more for it", w, h, div,
+				uint32_t(d.texture.format));
+			return false;
+		}
+		InputCopy &c = g_bloom;
+		if (c.layer.tex.handle == 0 || c.desc.texture.width != w || c.desc.texture.height != h || c.desc.texture.format != typeless)
+		{
+			retire(c.layer); // a frame in flight may still read it
+			c.desc = resource_desc(w, h, 1, 1, typeless, 1, memory_heap::default_, resource_usage::shader_resource | resource_usage::copy_dest);
+			if (!dev->create_resource(c.desc, nullptr, resource_usage::shader_resource, &c.layer.tex))
+			{
+				c.layer = Layer();
+				c.desc = resource_desc();
+				return false;
+			}
+			dev->set_resource_name(c.layer.tex, "Astra: the game's bloom, for her pass to dim");
+			if (!dev->create_resource_view(c.layer.tex, resource_usage::shader_resource, resource_view_desc(typed), &c.layer.srv))
+			{
+				dev->destroy_resource(c.layer.tex); // never used by the GPU
+				c.layer = Layer();
+				c.desc = resource_desc();
+				return false;
+			}
+			runtime->update_texture_bindings(c.semantic, c.layer.srv, c.layer.srv);
+			logf("layer: the game's bloom (%ux%u of %ux%u, 1/%u of the scene colour, format %u) is dimmed under her before its tonemapper", w, h,
+				d.texture.width, d.texture.height, div, uint32_t(d.texture.format));
+		}
+		const bool d3d12 = dev->get_api() == device_api::d3d12; // D3D11 has no transitions
+		const resource_usage was = resource_usage(state);
+		const subresource_box box{0, 0, 0, w, h, 1};
+		if (d3d12)
+		{
+			const resource r[2] = {game, c.layer.tex};
+			const resource_usage from[2] = {was, resource_usage::shader_resource}, to[2] = {resource_usage::copy_source, resource_usage::copy_dest};
+			cmd->barrier(2, r, from, to);
+		}
+		cmd->copy_texture_region(game, 0, &box, c.layer.tex, 0, nullptr);
+		if (d3d12)
+		{
+			const resource r[2] = {game, c.layer.tex};
+			const resource_usage from[2] = {resource_usage::copy_source, resource_usage::copy_dest}, to[2] = {was, resource_usage::shader_resource};
+			cmd->barrier(2, r, from, to);
+		}
+		c.game = game;
+		c.state = was;
+		c.w = w;
+		c.h = h;
+		c.copied = true;
+		g_bloomDiv = div;
+		g_bloomPass = true;
+		return true;
+	}
+
+	bool bloom_out(effect_runtime *runtime, command_list *cmd, uint32_t vp_w, uint32_t vp_h)
+	{
+		const bool was_on = g_bloomPass && g_bloom.copied;
+		g_bloomPass = false;
+		if (!was_on || runtime == nullptr || cmd == nullptr)
+			return false;
+		// the effect's AstraBloomOut of this pass's target size (ASTRA_SIZED: ReShade makes a permutation per size)
+		char name[48];
+		std::snprintf(name, sizeof name, "AstraBloomOut_%u_%u", vp_w, vp_h);
+		resource_view srv = {0};
+		if (const effect_texture_variable t = runtime->find_texture_variable(kEffect, name); t.handle != 0)
+			runtime->get_texture_binding(t, &srv, nullptr);
+		device *dev = cmd->get_device();
+		const resource ours = srv.handle != 0 ? dev->get_resource_from_view(srv) : resource{0};
+		if (ours.handle == 0)
+		{
+			say_bloom_once(g_bloomOutSaid, "layer: the effect's %s is not found: the game's bloom is not dimmed under her", name);
+			return false;
+		}
+		const resource_desc o = dev->get_resource_desc(ours), g = dev->get_resource_desc(g_bloom.game);
+		if (format_to_typeless(o.texture.format) != format_to_typeless(g.texture.format) || o.texture.width < g_bloom.w ||
+			o.texture.height < g_bloom.h || g.texture.width < g_bloom.w || g.texture.height < g_bloom.h)
+		{
+			say_bloom_once(g_bloomOutSaid, "layer: the effect's %s (%ux%u, format %u) does not fit the game's bloom (%ux%u, format %u): it is not "
+				"dimmed under her", name, o.texture.width, o.texture.height, uint32_t(o.texture.format), g_bloom.w, g_bloom.h,
+				uint32_t(g.texture.format));
+			return false;
+		}
+		const bool d3d12 = dev->get_api() == device_api::d3d12;
+		const subresource_box box{0, 0, 0, g_bloom.w, g_bloom.h, 1};
+		const resource r[2] = {ours, g_bloom.game};
+		const resource_usage from[2] = {resource_usage::shader_resource, g_bloom.state}, to[2] = {resource_usage::copy_source, resource_usage::copy_dest};
+		if (d3d12)
+			cmd->barrier(2, r, from, to);
+		cmd->copy_texture_region(ours, 0, &box, g_bloom.game, 0, &box);
+		if (d3d12)
+			cmd->barrier(2, r, to, from);
+		++g_bloomWrites;
+		return true;
+	}
+
+	unsigned long long bloom_writes()
+	{
+		return g_bloomWrites;
 	}
 
 	void shown_at_present(command_queue *queue, swapchain *swap)

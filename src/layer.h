@@ -43,6 +43,17 @@ namespace layer
 	/// the game's, through `cmd`, before the upscaler reads them - when copy_input_mv copied them for this pass, the frame's
 	/// matrices were known and the effect's HerMotion is on. False: the game's are left as they are.
 	bool write_input_mv(reshade::api::effect_runtime *runtime, reshade::api::command_list *cmd, uint32_t vp_w, uint32_t vp_h);
+	/// Her pass before the tonemapper, right before set_hdr_pass(true, ...): the game's bloom (`bloom`, in `state` - a
+	/// D3D12_RESOURCE_STATES; ignored on D3D11), its image w x h at the corner, `div` scene pixels per texel, copied through
+	/// `cmd` for the effect (ASTRABLOOM) - the tonemapper adds it over her, so a bright thing behind her glowed through her.
+	/// False: not this pass (no format the effect writes back, or the effect compiles once more for a new size or format).
+	bool bloom_in(reshade::api::effect_runtime *runtime, reshade::api::command_list *cmd, uint64_t bloom, uint32_t state, uint32_t w, uint32_t h,
+		uint32_t div);
+	/// After that pass ran (its effects' size vp_w x vp_h): the effect's dimmed bloom copied back into the game's, through
+	/// `cmd`, before the tonemapper reads it. False: the game's is left as it is.
+	bool bloom_out(reshade::api::effect_runtime *runtime, reshade::api::command_list *cmd, uint32_t vp_w, uint32_t vp_h);
+	/// How many times bloom_out wrote the game's bloom (pretone's 30-s line).
+	unsigned long long bloom_writes();
 	/// At every Present (after pretone::present_begins: no pass of hers is recorded meanwhile), before ReShade's own work
 	/// there: when a pass into the upscaler's input ran this frame, the picture the game presents is copied (ASTRASHOWN)
 	/// through the queue's immediate command list - the next such pass pairs it with the scene colour this one sampled,
