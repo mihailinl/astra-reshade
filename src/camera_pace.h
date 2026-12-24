@@ -32,6 +32,9 @@
 // with how rarely it pushes): the per-push age it lands on is however stale that single push already is,
 // capped at kAgeCeilingMs so a very sparse provider is never asked to wait longer than the ~100 ms a live
 // capture has already shown is enough to settle.
+//
+// Where the provider pushes one camera per frame of the game and numbers it (AstraUE does), the age is not used at all:
+// FrameLock below names the frame.
 #include <algorithm>
 #include <cstdint>
 
@@ -93,6 +96,51 @@ namespace camera_pace
 		{
 			const float g = gap_ms_ema < 0.0f ? float(kDefaultTargetAgeMs) : gap_ms_ema;
 			return int(std::clamp(g, 0.0f, float(kAgeCeilingMs)) + 0.5f);
+		}
+	};
+
+	/// Which of the provider's frames is being presented, by COUNT. The game presents each of its frames once, so the
+	/// newest camera's frame number less the number of presents stays the same as long as the pushes keep their place in
+	/// the frame; a push that comes a little early or late, or a long frame, moves it for that one present only. The usual
+	/// difference is what counts, and the frame shown is the one before it (kDefaultTargetAgeMs's one frame back).
+	/// No usual difference (a provider that pushes rarely, a game that presents more often than it ticks): the age decides.
+	struct FrameLock
+	{
+		static constexpr int kWindow = 24;
+		int64_t diffs[kWindow] = {};
+		int64_t presents = 0, usual = 0;
+		bool locked = false;
+
+		int share(int64_t d) const
+		{
+			const int n = int(std::min<int64_t>(presents, kWindow));
+			return int(std::count(diffs, diffs + n, d));
+		}
+
+		/// Once per presented frame; newest: the newest camera's frame number.
+		void tick(uint64_t newest)
+		{
+			const int64_t d = int64_t(newest) - presents;
+			diffs[presents % kWindow] = d;
+			++presents;
+			if (presents < kWindow)
+				return;
+			if (locked && share(usual) * 3 >= kWindow)
+				return; // (two differences by turns: the one it has is kept, never the one and the other)
+			int best = 0;
+			for (const int64_t c : diffs)
+				if (const int n = share(c); n > best || (n == best && c < usual))
+					best = n, usual = c;
+			locked = best * 5 >= kWindow * 2;
+		}
+
+		/// The frame number to show at this present (after its tick). False: not known.
+		bool shown(uint64_t &frame) const
+		{
+			if (!locked || presents - 1 + usual < 1)
+				return false;
+			frame = uint64_t(presents - 1 + usual - 1);
+			return true;
 		}
 	};
 }
