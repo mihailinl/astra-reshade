@@ -139,7 +139,7 @@ ASTRA_PROVIDER_API void astra_provider_cut(void);
  * On a number you have not seen, not older than 500 ms (then her engine has given up waiting): put her body ONCE on the floor
  * under it along her up - as far from him as the star is, but outside her personal space and no farther than she would set
  * off after him from; no wall between them; the point's own direction from him first, then 20, 40 and 60 degrees to
- * either side; no such place: her usual one beside him. Either way astra_provider_cut and the placement, facing him, no
+ * either side, the edge of a drop last of all; no such place: her usual one beside him. Either way astra_provider_cut and the placement, facing him, no
  * teleport_out or teleport_in. She stands there while the number stays, 3 s at most.
  * The first call also tells her engine that the provider does this (it asks no other): call it before your first camera.
  * Version 13. */
