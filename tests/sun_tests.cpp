@@ -87,6 +87,18 @@ int main()
 		expect(step < 0.02, "the sky's colour never steps");
 	}
 	{
+		// a roof over her takes the warm sky away, but a beam passed under does not blink it
+		OpenSky s;
+		expect(!s.open(), "not asked: no sky");
+		expect(!s.say(0, 0.0) && s.say(0, 5.0) == false, "in a house from the start: none");
+		s.forget();
+		expect(s.say(1, 10.0), "the open sky counts at once");
+		expect(s.say(0, 10.25) && s.say(0, 10.5) && s.say(1, 10.75) && s.open(), "a beam for half a second changes nothing");
+		expect(s.say(0, 11.0) && s.say(0, 11.5) && !s.say(0, 11.75), "a roof that stays takes it away");
+		expect(!s.say(1, 12.0) && !s.say(0, 12.25) && !s.say(1, 12.5) && !s.say(1, 13.0) && s.say(1, 13.25), "back outside, once it holds");
+		expect(!s.say(-1, 14.0) && !s.open(), "no answer: no sky");
+	}
+	{
 		// Cyberpunk's own path (latitude 35, summer, the high sun turned south) meets its sun's disc as seen over the day
 		const Path city{ 35, 23.44, 0, 12, 10.4 };
 		const double disc[][3] = { { 8.533, 92.5, 43.9 }, { 9.0, 98.54, 49.31 }, { 10.0, 116.52, 59.33 }, { 11.0, 144.03, 66.47 }, { 12.0, -179.71, 68.75 }, { 13.0, -143.82, 66.12 }, { 14.0, -116.64, 59.09 }, { 15.0, -98.36, 49.18 }, { 17.033, -77.7, 24.7 } };

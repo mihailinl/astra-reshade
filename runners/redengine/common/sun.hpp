@@ -199,6 +199,36 @@ private:
 	int m_next = 0, m_said = 0;
 };
 
+/// Is the sky above her, out of rays straight up: the first answer counts at once, a change of it once it has held for
+/// `kHold` seconds - a beam, a lamp post or a bridge's edge passed under does not blink her colour. Not asked yet, or the
+/// ray gave no answer: no sky.
+class OpenSky
+{
+public:
+	static constexpr double kHold = 0.75;
+	/// `lit`: 1 nothing above her, 0 a roof, < 0 no answer; `now` in seconds.
+	bool say(double lit, double now)
+	{
+		if (lit < 0)
+			return forget(), false;
+		const bool open = lit > 0.5;
+		if (!m_known || open == m_open)
+			m_open = open, m_known = true, m_other = -1;
+		else if (m_other < 0)
+			m_other = now;
+		else if (now - m_other >= kHold)
+			m_open = open, m_other = -1;
+		return m_open;
+	}
+	bool open() const { return m_known && m_open; }
+	/// She is somewhere else: what the ray said is of another place.
+	void forget() { m_known = m_open = false, m_other = -1; }
+
+private:
+	bool m_known = false, m_open = false;
+	double m_other = -1; // since when the ray says the other
+};
+
 /// The sky a low sun colours: full at the horizon, none from ~30 degrees up and from ~6 below, and none in a weather or
 /// at an hour the game's sun does not come through. No script of either game reads its sky's colour, so it is made here.
 inline void low_sky(double up, double given, double clear, Light &l)

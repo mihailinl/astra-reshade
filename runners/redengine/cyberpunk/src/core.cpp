@@ -1100,12 +1100,12 @@ double sky_clear()
 
 // Is (x, y, z) in the light from `toward` (Z up)? A ray 300 m toward it (a low sun is hidden by what is far) through
 // the Static and Terrain groups (a building, an overpass, a hill) and, with `cars`, the Vehicle group. -1: no raycast to ask.
-double in_light(IScriptable *sq, double x, double y, double z, const double toward[3], bool cars)
+double in_light(IScriptable *sq, double x, double y, double z, const double toward[3], bool cars, double far_m = 300)
 {
 	if (!sq || !g_b.raycast)
 		return -1;
 	Vector4 a{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z), 1.0f };
-	Vector4 b{ static_cast<float>(x + toward[0] * 300), static_cast<float>(y + toward[1] * 300), static_cast<float>(z + toward[2] * 300),
+	Vector4 b{ static_cast<float>(x + toward[0] * far_m), static_cast<float>(y + toward[1] * far_m), static_cast<float>(z + toward[2] * far_m),
 		1.0f };
 	static const struct
 	{
@@ -1146,13 +1146,14 @@ void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z,
 		const bool ok = set && set->params.size() == 1 && invoke(times, set, nullptr, { &to });
 		logf("the game's clock set to %.2f h (%d s): %s", g_set.set_hour, to, ok ? "done" : "FAILED");
 	}
-	static ULONGLONG ray_at = 0, said = 0;
+	static ULONGLONG ray_at = 0, up_at = 0, said = 0;
 	static astra::sun::Reach reach;
+	static astra::sun::OpenSky open_sky;
 	static double at[3] = {}, in_sun = -1;
 	const ULONGLONG now = GetTickCount64();
 	astra::sun::Light l = astra::sun::light_at(g_set.sun_path, hour, sky_clear(), -1, g_set.moon_shadow != 0);
 	if (std::hypot(x - at[0], y - at[1], z - at[2]) > 2.0) // she was put somewhere else, not walked there
-		reach.forget();
+		reach.forget(), open_sky.forget(), up_at = 0;
 	at[0] = x, at[1] = y, at[2] = z;
 	if (g_set.sun_lit)
 		in_sun = 1.0;
@@ -1175,14 +1176,26 @@ void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z,
 	float toward[3];
 	to_gl({ l.toward[0], l.toward[1], l.toward[2] }, toward);
 	g_addon.light(toward, l.color, l.intensity, l.visible);
+	// the sky a low sun colours lights her only under the open sky: in a flat or a bar at sunset it would turn her orange.
+	// The game does not say she is indoors, so a ray goes 30 m up from her head, four times a second
+	if (l.sky_low && now >= up_at)
+	{
+		static const double kUp[3] = { 0, 0, 1 };
+		up_at = now + 250;
+		open_sky.say(in_light(sq, x, y, z + 1.6 * g_set.scale, kUp, false, 30), now / 1000.0);
+	}
+	else if (!l.sky_low)
+		open_sky.forget(), up_at = 0;
+	const bool sky = l.sky_low && open_sky.open();
 	if (g_addon.sky)
-		g_addon.sky(l.sky_low ? l.sky : nullptr);
+		g_addon.sky(sky ? l.sky : nullptr);
 	if (now >= said)
 	{
 		said = now + 2000;
-		logf("  %s at %.2f h: azimuth %.1f (from +y, toward +x), %.1f up | in its light %.2f -> intensity %.2f, shadow %.2f",
+		logf("  %s at %.2f h: azimuth %.1f (from +y, toward +x), %.1f up | in its light %.2f -> intensity %.2f, shadow %.2f, the sky %s",
 			l.moon ? "the moon" : "the sun", hour, std::atan2(l.toward[0], l.toward[1]) * 180.0 / astra::sun::PI,
-			std::asin(std::clamp(l.toward[2], -1.0, 1.0)) * 180.0 / astra::sun::PI, in_sun, l.intensity, l.visible);
+			std::asin(std::clamp(l.toward[2], -1.0, 1.0)) * 180.0 / astra::sun::PI, in_sun, l.intensity, l.visible,
+			!l.sky_low ? "neutral" : sky ? "warm" : "neutral (a roof over her)");
 	}
 }
 
