@@ -556,7 +556,7 @@ inline bool stroll_in_picture(const Her &s, const Player &p, double x, double y)
 	const double dx = x - p.lens_x, dy = y - p.lens_y, d = std::hypot(dx, dy);
 	if (d < LENS_NEAR || (dx * lx + dy * ly) / (d * l) < std::cos(LENS_IN * PI / 180.0))
 		return false;
-	// (measured at his depth; she often stood where he hid her, The Witcher 3, 2026-12-24)
+	// (measured at his depth; she often stood where he hid her, The Witcher 3)
 	const double along = (dx * lx + dy * ly) / l;
 	if (along > l && std::fabs(dx * ly - dy * lx) / along < LENS_HIDES)
 		return false;
