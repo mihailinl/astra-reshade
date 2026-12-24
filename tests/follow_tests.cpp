@@ -42,6 +42,7 @@ struct World
 		for (double left = seconds; left > 1e-9; left -= dt)
 		{
 			p.x += speed * dt, t += dt;
+			p.lens_x = p.x - 2.8, p.lens_y = p.y; // the camera behind him (read only with has_lens)
 			const double was = s.speed;
 			step(s, p, m, dt);
 			const double apart = std::hypot(p.x - s.x, p.y - s.y);
@@ -172,6 +173,48 @@ int main()
 				CHECK(std::hypot(w.p.x - w.s.x, w.p.y - w.s.y) < 4.5, "he sneaks: she fell behind");
 			}
 		}
+	// The Witcher 3's camera hangs behind him: he stops, and she stops at his side in the picture, never at the camera
+	{
+		Player filmed = w3;
+		filmed.has_lens = true;
+		for (double hz : { 30.0, 60.0, 144.0 })
+			for (uint32_t seed = 1; seed <= 40; ++seed)
+				for (double seconds : { 1.0, 3.0, 8.0, 25.0 })
+				{
+					World w(filmed, hz, seed * 7919);
+					w.run(6.7, seconds);
+					const int puts = w.s.teleports;
+					const bool far_off = w.s.put_running && std::hypot(w.p.x - w.s.x, w.p.y - w.s.y) > LENS_FAR + 1;
+					w.clear();
+					double took = 0;
+					do
+						w.run(0, w.dt), took += w.dt;
+					while (took < 14 && (w.s.mode != Mode::Idle || w.s.speed > 0));
+					const double lens = std::hypot(w.s.x - w.p.lens_x, w.s.y - w.p.lens_y);
+					CHECK(took < 14, "he ran %.0f s and stopped: she never stands", seconds);
+					CHECK(lens >= LENS_CLEAR, "he ran %.0f s and stopped: she stands %.2f m from the camera", seconds, lens);
+					CHECK(w.nearest >= w3.keep - SPACE_GIVE - 0.05, "he ran %.0f s and stopped: she came within %.2f m", seconds, w.nearest);
+					CHECK(w.s.teleports - puts == (far_off ? 1 : 0), "he ran %.0f s and stopped: put %d times", seconds, w.s.teleports - puts);
+					CHECK(!far_off || took < 1, "he ran %.0f s and stopped: at his side after %.1f s", seconds, took);
+				}
+	}
+	// he runs up a hill and leaves her behind: put beside him once, though the game's word on her ground comes late
+	{
+		World w(w3, 60, 7919);
+		const double kSlope = 0.2;
+		double late[4] = {}, last_out = -9, t = 0;
+		int out = 0, twice = 0;
+		for (int i = 0; i < 60 * 60; ++i, t += w.dt)
+		{
+			w.p.x += 7.5 * w.dt, w.p.z = w.p.x * kSlope;
+			step(w.s, w.p, w.m, w.dt, late[i % 8 / 2] );
+			late[i % 8 / 2] = w.s.x * kSlope;
+			if (w.s.puffs_out != out)
+				out = w.s.puffs_out, twice += t - last_out < 1, last_out = t;
+		}
+		CHECK(out > 1, "the hill never left her behind");
+		CHECK(!twice, "put twice within a second, %d times", twice);
+	}
 	// a stair, up and down, he at his ordinary pace: she walks after him, never put beside him in a puff; carried a floor
 	// up in a lift, she is
 	for (double hz : { 30.0, 60.0, 144.0 })

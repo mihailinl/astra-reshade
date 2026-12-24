@@ -74,6 +74,12 @@ constexpr double STROLL_CLEAR = 0.2;       // m: a stroll's way keeps this far o
 constexpr double LOOK_BEFORE_STROLL = 1.2; // s: turned to him, she looks at him this long before she strolls off
 constexpr double HARD_BRAKE = 9.0; // m/s²: braking at most this hard, and only to stand short of him
 constexpr double SPACE_GIVE = 0.4; // m: a stop that has to be hard may carry her this far into his personal space
+// A game filmed from behind the player (Player::has_lens): where she stops when he does.
+constexpr double LENS_CLEAR = 1.1;    // m: a stop this near the camera is no stop: she goes on to his side
+constexpr double LENS_SIDE = 75;      // degrees off the camera's line to him: beside him, a little further on, in the picture
+constexpr double LENS_FAR = 5.0;      // m: put beside him as he ran (her set may carry her as a stream, which gathers
+                                      // within 5 m of him), still further off when he stops: put at his side at once
+constexpr double LENS_SETTLE = 0.2;   // s: ...once the game has said whether that place is free
 constexpr double PI = 3.14159265358979323846;
 
 /// What the game says about the player this frame (Z-up metres, degrees: yaw 0 = +X, 90 = +Y).
@@ -82,6 +88,10 @@ struct Player
 	double x = 0, y = 0, z = 0;
 	double yaw = 0;          // where he looks (his body, or his camera in first person): her strolls favour it
 	double camera_dist = -1; // the camera's distance from his centre; < 0: unknown (kept for the callers' logs)
+	// where the camera hangs, in a game filmed from behind him. Following him she comes from behind and stopped where it
+	// hangs: her head filled the picture, or she stood out of it (The Witcher 3, 2.3-2.9 m behind him)
+	bool has_lens = false;
+	double lens_x = 0, lens_y = 0;
 	// where she is put when she appears (the first time, too far, a floor apart): this far behind him (negative:
 	// ahead) and this far to his side, on the side she was on (first person: in front at a side, or she appeared in his
 	// back - PEAK, 2026-12-02)
@@ -166,6 +176,10 @@ struct Her
 	double vanish_left = 0, done_left = 0; // > 0: under way
 	bool tele_appear = false;              // put at the appear spot, worked out again at the moment she is put
 	double tele_x = 0, tele_y = 0, tele_z = 0;
+	bool put_running = false; // the last time she was put beside him he ran
+	// Follow, he stands: the place at his side she goes to instead of stopping at the camera, kept while he stands there
+	bool beside = false;
+	double beside_x = 0, beside_y = 0, beside_him_x = 0, beside_him_y = 0, beside_for = 0;
 };
 
 /// His trail: where he walked, a point every TRAIL_STEP metres, the newest TRAIL_MAX of them. He got through there, so
@@ -446,6 +460,11 @@ inline void nominal_spot(const Her &s, const Player &p, double &x, double &y)
 			y = s.hy + (dx * sn + dy * c) * s.trip_dist;
 			return;
 		}
+		if (s.beside)
+		{
+			x = s.beside_x, y = s.beside_y;
+			return;
+		}
 		const double ox = s.x - p.x, oy = s.y - p.y, d = std::hypot(ox, oy);
 		if (d < 1e-3)
 		{
@@ -672,6 +691,31 @@ inline double halt_distance(double speed, double acc)
 	return d;
 }
 
+/// He stands and she comes up to him to stop at (x, y): too near the camera, or he ran till now with her far behind, and
+/// she has a place at his side instead (Her::beside), on the side she is on. A camera nearer him than LENS_CLEAR is his own
+/// eyes: nothing changes.
+inline void clear_of_lens(Her &s, const Player &p, double x, double y, double dt)
+{
+	if (s.beside && std::hypot(p.x - s.beside_him_x, p.y - s.beside_him_y) < 1.0)
+	{
+		s.beside_for += dt;
+		return;
+	}
+	s.beside = false;
+	const double lx = p.x - p.lens_x, ly = p.y - p.lens_y, l = std::hypot(lx, ly);
+	const bool far_off = s.put_running && std::hypot(p.x - s.x, p.y - s.y) > LENS_FAR;
+	if (!p.has_lens || l < LENS_CLEAR || (!far_off && std::hypot(x - p.lens_x, y - p.lens_y) >= LENS_CLEAR))
+		return;
+	const double fx = lx / l, fy = ly / l, rx = fy, ry = -fx;
+	const double off = (s.x - p.x) * rx + (s.y - p.y) * ry;
+	const double side = std::fabs(off) > 0.3 ? (off < 0 ? -1.0 : 1.0) : (s.side < 0 ? -1.0 : 1.0);
+	const double a = LENS_SIDE * PI / 180.0, d = std::max(p.keep * 1.15, 1.0);
+	s.beside_x = p.x + (fx * std::cos(a) + rx * side * std::sin(a)) * d;
+	s.beside_y = p.y + (fy * std::cos(a) + ry * side * std::sin(a)) * d;
+	s.beside_him_x = p.x, s.beside_him_y = p.y, s.beside_for = 0;
+	s.beside = true;
+}
+
 /// Her line (vx, vy) and his personal space, he at (tx, ty) from her: how fast she closes on it and the room left along
 /// her line. Passing by outside it, or going away: closing 0.
 inline void line_ahead(double tx, double ty, double vx, double vy, double keep, double &closing, double &room)
@@ -808,8 +852,13 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	// too far, a floor apart: beside him again
 	const double up = std::fabs(p.z - s.z);
 	s.floor_apart = up > FLOOR_APART && flat < up ? s.floor_apart + dt : 0;
-	if (flat > TELEPORT || std::fabs(gz - s.z) > FLOOR_APART || up > FLOORS_APART || s.floor_apart > FLOOR_FOR)
+	// (the ground under her may still be the one she left for the frames the game takes to answer: read so on a slope, it
+	// put her a second time 0.13 s after the first)
+	const bool sunk = std::fabs(gz - s.z) > FLOOR_APART && s.done_left <= 0;
+	const bool ran = std::hypot(s.rvx, s.rvy) > p.run_off;
+	if (flat > TELEPORT || sunk || up > FLOORS_APART || s.floor_apart > FLOOR_FOR)
 	{
+		s.put_running = ran;
 		begin_teleport(s, true, 0, 0, 0);
 		return;
 	}
@@ -823,6 +872,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			begin_idle(s, false);
 		else if (s.mode != Mode::Idle || p.her_blocked)
 		{
+			s.put_running = ran;
 			if (p.has_free_spot)
 				begin_teleport(s, false, p.free_x, p.free_y, p.z);
 			else
@@ -870,7 +920,39 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			// he stopped: she walks up to about where she would walk beside him and stops there, wherever around him
 			// that is - no place that turns with his look
 			const double at = stop_at(s);
-			if (flat <= at)
+			clear_of_lens(s, p, flat <= at ? s.x : nx, flat <= at ? s.y : ny, dt);
+			if (s.beside)
+			{
+				// out of the camera's way: on to his side, round his personal space - or put there, when he ran till now
+				gx = p.has_free_spot ? p.free_x : s.beside_x, gy = p.has_free_spot ? p.free_y : s.beside_y;
+				const double dx = gx - s.x, dy = gy - s.y, left = std::hypot(dx, dy);
+				if (left < 0.3)
+				{
+					begin_idle(s, false);
+					s.beside = s.put_running = false;
+				}
+				else if (s.put_running && flat > LENS_FAR)
+				{
+					if (s.beside_for > LENS_SETTLE)
+					{
+						s.put_running = false;
+						begin_teleport(s, false, gx, gy, p.z);
+						return;
+					}
+				}
+				else
+				{
+					double sp = std::min({WALK_UP_TOP, WALK_UP + std::max(0.0, left - 1.0) * WALK_UP_PER_M, p.max_speed});
+					sp = std::min(sp, arrive_speed(s, left) + 0.2);
+					const double to_him = std::atan2(uy, ux);
+					double turned = std::remainder(std::atan2(dy, dx) - to_him, 2 * PI);
+					const double round = flat > p.keep + 0.1 ? std::asin((p.keep + 0.1) / flat) : PI / 2;
+					if (std::fabs(turned) < round)
+						turned = turned < 0 ? -round : round;
+					wx = std::cos(to_him + turned) * sp, wy = std::sin(to_him + turned) * sp;
+				}
+			}
+			else if (flat <= at)
 				begin_idle(s, false);
 			else
 			{
@@ -883,6 +965,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 		}
 		else
 		{
+			s.beside = false;
 			// he walks: she keeps her place beside him, on the side she is on (switching only once she is clearly on
 			// the other - he turned round), pacing him and closing the gap
 			double dx, dy;

@@ -624,6 +624,7 @@ void frame()
 	p.x = s[kPos], p.y = s[kPos + 1], p.z = s[kPos + 2];
 	p.yaw = std::atan2(s[kFwd + 1], s[kFwd]) * 180.0 / astra::follow::PI;
 	p.camera_dist = std::hypot(s[kCamPos] - p.x, s[kCamPos + 1] - p.y);
+	p.has_lens = true, p.lens_x = s[kCamPos], p.lens_y = s[kCamPos + 1];
 	p.back = g_set.back, p.side = g_set.side;
 	p.keep = g_set.keep, p.follow_start = g_set.follow_start, p.roam_radius = g_set.roam_radius, p.max_speed = g_set.max_speed, p.over = 1.0;
 	p.run_off = g_set.run_off, p.calm = g_set.calm, p.jog = g_set.jog;
