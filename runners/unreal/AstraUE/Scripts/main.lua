@@ -137,6 +137,7 @@ M.FLY_STILL = 100.0             -- ...or no ground found, and he is slower than 
 M.PUFF_DONE = 1.0               -- s: after her second puff, its effect is let go (teleport_done)
 M.GATHER_SIDES = { 0, 20, -20, 40, -40, 60, -60 } -- where her star comes back to a body she stands on its side of him, or this
                                  -- many degrees round from it, the nearest first
+M.GATHER_ROUND = { 90, -90, 120, -120, 150, -150, 180 } -- ...and with no room on that side, all the way round him
 M.GATHER_LEVEL = 30.0           -- cm (these five times his size): a floor within this of his feet is level with him...
 M.GATHER_OFF = 100.0            -- ...and one this far off them is none for her
 M.EDGE_ROOM, M.EDGE_STEP = 50.0, 60.0 -- the edge of a drop: no ground this far from the spot on one of its four sides, or this much
@@ -1374,7 +1375,7 @@ end
 --- "stay put" either - in a tight room that froze her for the whole session). Fix B: a placement that moved her less
 --- than 1 cm counts no teleport (it was no rescue); her walk's bookkeeping starts over all the same - she did vanish
 --- in a puff, and a stuck rule re-armed at once would puff her again every VANISH.
-local function put(s, p, now, ground, sweep, ds, quiet)
+local function put(s, p, now, ground, sweep, ds)
     local yr = math.rad(p.yaw)
     local fx, fy = math.cos(yr), math.sin(yr)
     local rx, ry = -fy, fx -- UE: +Y is to the right of +X
@@ -1416,7 +1417,7 @@ local function put(s, p, now, ground, sweep, ds, quiet)
     if s.trace then s.trace.z = nil end
     M.update_ground(s, p, now, ground, true)
     M.stand_at(s, p, px2, py2, s.ground or p.z, x0, y0, z0)
-    if not quiet then s.puffs_in, s.done_left = s.puffs_in + 1, M.PUFF_DONE end -- her puff in, where she is put
+    s.puffs_in, s.done_left = s.puffs_in + 1, M.PUFF_DONE -- her puff in, where she is put
 end
 
 --- Her state where she is put (from x0, y0, z0): standing at (x, y, z), facing him, her way there no walk.
@@ -1450,14 +1451,13 @@ function M.gather_cost(side, firm, level) return math.abs(side) / 20 + (level an
 --- would set off after him from.
 function M.gather_distance(flies, keep, start) return math.max(keep, math.min(flies, start)) end
 
---- The spot `distance` from him toward (ux, uy), or a little round from it, where she can stand: no wall on the way from
---- him, a floor near his feet's height. Returns x, y, z, or nil. Her height is his by now (the sweeps are cast at hers).
-local function gather_spot(p, ux, uy, distance, ground, sweep, big)
+--- The spot `distance` from him toward (ux, uy), or one of `sides` round from it, where she can stand: no wall on the way
+--- from him, a floor near his feet's height. Returns x, y, z, or nil. Her height is his by now (the sweeps are cast at
+--- hers). ground nil: no floor can be looked for, his height is hers.
+local function gather_spot(p, ux, uy, distance, sides, ground, sweep, big)
     local best, x, y, z = math.huge, nil, nil, nil
     local room, step = M.EDGE_ROOM * big, M.EDGE_STEP * big
-    -- a game whose floors no trace finds, not even his own under him: she stands at his height there, as she walks
-    if ground and not p.falling and ground(p.x, p.y, p.z + 150 * big, p.z - 150 * big) == nil then ground = nil end
-    for _, side in ipairs(M.GATHER_SIDES) do
+    for _, side in ipairs(sides) do
         if M.gather_cost(side, true, true) >= best then break end -- no better one farther round
         local a = math.rad(side)
         local dx, dy = ux * math.cos(a) - uy * math.sin(a), ux * math.sin(a) + uy * math.cos(a)
@@ -1482,36 +1482,50 @@ local function gather_spot(p, ux, uy, distance, ground, sweep, big)
     return x, y, z
 end
 
---- Puts her where her star gathers, or, with no room there, at her usual spot near him: a cut (M.cut_line), no puff.
+--- Puts her where her star gathers, or, with no room there, elsewhere round him: a cut (M.cut_line), no puff. False, and
+--- she is left where she is, when there is no floor for her anywhere round him: the star lands at her body as it did.
 local function gather_put(s, p, now, ground, sweep, ds)
     local at, big = p.gather, math.max(1, ds)
     local x0, y0, z0 = s.x, s.y, s.z
     local dx, dy = at.x - p.x, at.y - p.y
     local flies = hypot(dx, dy)
-    if s.mode == "rest" and s.rest_phase == "down" then s.rest_said = (s.rest_said or "") .. "T rest_end\n" end
-    local vanishing = s.vanish_left > 0
+    local said = string.format("her star gathers %.1f m from him: ", flies * 0.01)
+    -- right over him it has no side: hers then
+    local off, side_of_star = flies, flies > 10
+    if not side_of_star then dx, dy = x0 - p.x, y0 - p.y; off = hypot(dx, dy) end
+    if off < 1 then dx, dy, off = 1, 0, 1 end
+    -- a game whose floors no trace has found yet, wherever she went: she stands at his height, as she walks there. (None
+    -- under him now is no such game: he stands on the edge of a drop, his middle past it.)
+    local floors = ground
+    if s.trace == nil or s.trace.hit_at == nil then floors = nil end
+    local distance = M.gather_distance(flies, M.KEEP * ds, M.FOLLOW_START * ds)
     local x, y, z
-    if flies > 10 then -- right over him it has no side
-        s.z = p.z
-        local distance = M.gather_distance(flies, M.KEEP * ds, M.FOLLOW_START * ds)
-        x, y, z = gather_spot(p, dx / flies, dy / flies, distance, ground, sweep, big)
-        if x == nil and big > 1 then x, y, z = gather_spot(p, dx / flies, dy / flies, distance / big, ground, sweep, big) end
-        s.z = z0
+    s.z = p.z
+    for _, sides in ipairs({ M.GATHER_SIDES, M.GATHER_ROUND }) do
+        x, y, z = gather_spot(p, dx / off, dy / off, distance, sides, floors, sweep, big)
+        if x == nil and big > 1 then x, y, z = gather_spot(p, dx / off, dy / off, distance / big, sides, floors, sweep, big) end
+        if x ~= nil then break end
+        side_of_star = false
     end
-    if x ~= nil then
-        M.stand_at(s, p, x, y, z, x0, y0, z0)
-        s.ground, s.trace = z, s.trace or {}
-        s.trace.z, s.trace.hit_at, s.trace.at, s.trace.x, s.trace.y = z, now, now, x, y
-    else
-        put(s, p, now, ground, sweep, ds, true)
+    s.z = z0
+    if x == nil then
+        s.put_said = said .. "nowhere to stand round him, she stays where she is"
+        return false
     end
+    if s.mode == "rest" and s.rest_phase == "down" then s.rest_said = (s.rest_said or "") .. "T rest_end\n" end
+    local vanishing, sampled = s.vanish_left > 0, s.has_sample
+    M.stand_at(s, p, x, y, z, x0, y0, z0)
+    s.has_sample = sampled -- he went on as he did: his pace is known when she is whole
+    s.ground, s.trace = z, s.trace or {}
+    if floors then s.trace.z, s.trace.hit_at, s.trace.at, s.trace.x, s.trace.y = z, now, now, x, y end
     s.airborne, s.trail_to, s.behind_for, s.from_rest = false, nil, 0, nil
     s.fly_px, s.fly_py, s.fly_pz = p.x, p.y, p.z
     s.cuts, s.gather_left = (s.cuts or 0) + 1, M.GATHER_HOLD
     if vanishing then s.puffs_in, s.done_left = s.puffs_in + 1, M.PUFF_DONE end -- her puff's first half was out: the other
-    s.put_said = string.format("her star gathers %.1f m from him: her body put %s, %.1f m from him, %.1f m from under the star (it was %.1f m from him)",
-        flies * 0.01, x ~= nil and "on its side" or "at her usual spot (no room on its side)", hypot(s.x - p.x, s.y - p.y) * 0.01,
+    s.put_said = string.format("%sher body put %s, %.1f m from him, %.1f m from under the star (it was %.1f m from him)", said,
+        side_of_star and "on its side" or "elsewhere round him (no room on its side)", hypot(s.x - p.x, s.y - p.y) * 0.01,
         hypot(s.x - at.x, s.y - at.y) * 0.01, hypot(x0 - p.x, y0 - p.y) * 0.01)
+    return true
 end
 
 --- The line before her placement that says she was put there, not walked: "D\n", or "". `seen`: the glue's memory.
@@ -2079,16 +2093,14 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     -- her star comes back to a body: she is put where it is, once, and stands there until her engine says she is whole
     if p.gather ~= nil and p.gather.go and p.gather.n ~= s.gather_n and not s.flying and not landed then
         s.gather_n = p.gather.n
-        gather_put(s, p, now, ground, sweep, ds)
-        return s
+        if gather_put(s, p, now, ground, sweep, ds) then return s end
+        if s.gather_left ~= nil then s.gather_left = 0 end -- (nowhere to put her: nor does she stand on for the one before)
     end
+    local gathering, whole = false, false
     if s.gather_left ~= nil then
         s.gather_left = s.gather_left - dt
-        if p.gather ~= nil and p.gather.n == s.gather_n and s.gather_left > 0 and not s.flying then
-            s.vx, s.vy, s.speed, s.v, s.acc = 0, 0, 0, 0, 0
-            return s
-        end
-        s.gather_left = nil
+        gathering = p.gather ~= nil and p.gather.n == s.gather_n and s.gather_left > 0 and not s.flying and not landed
+        if not gathering then s.gather_left, whole = nil, true end
     end
     if s.vanish_left > 0 then
         -- vanishing in her puff: she stands in it, then is put near him
@@ -2148,6 +2160,15 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     s.stood = v <= walking and (s.stood or 0) + dt or 0
 
     M.trail_note(s, p, ds)
+    if gathering then
+        s.vx, s.vy, s.speed, s.v, s.acc = 0, 0, 0, 0, 0
+        return s
+    end
+    if whole and s.mode == "idle" and v > walking then
+        -- whole, and he only slowed to a walk: she goes on with him at once, not when he is a leash away
+        s.mode = "follow"
+        pick_trip(s, keep, follow_start, ds)
+    end
     -- away from the keyboard: he stands, and his view with him
     local view = p.view or p.yaw -- (the camera's: a third-person body does not turn with it)
     local tilt = p.lens and p.lens.pitch or 0

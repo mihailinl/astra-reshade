@@ -3431,7 +3431,7 @@ no_roam(function()
     local h3, p3 = star_run({ x = 1500, y = 0 })
     check(near(dist(h3, p3), M.FOLLOW_START, 0.5), "star: far off - no farther than she comes along from")
     local h4, p4, _, b4 = star_run({ x = 0, y = 0 })
-    check(h4.cuts == b4.cuts + 1 and dist(h4, p4) >= M.KEEP - 1, "star: over his head - her usual spot, a cut all the same")
+    check(h4.cuts == b4.cuts + 1 and dist(h4, p4) >= M.KEEP - 1, "star: over his head - on her own side of him, a cut all the same")
     local h5, _, _, b5 = star_run({ x = 200, y = 0 }, { vanishing = true })
     check(h5.puffs_in == b5.puffs_in + 1 and h5.vanish_left == 0, "star: caught in her puff - it gets its other half")
 end)
@@ -3450,7 +3450,7 @@ no_roam(function()
     p.gather = { n = 10, go = true, x = p.x + 250, y = p.y, z = 150 }
     local cuts, puffs = her.cuts, her.puffs_in
     step(0)
-    check(her.cuts == cuts + 1 and her.x < p.x + 60 and her.puffs_in == puffs, "star: behind a wall - her usual spot on his side of it, no puff")
+    check(her.cuts == cuts + 1 and her.x < p.x + 60 and her.puffs_in == puffs, "star: behind a wall - elsewhere round him, on his side of it, no puff")
 end)
 
 no_roam(function()
@@ -3479,9 +3479,67 @@ no_roam(function()
     a, her = put_at(1, function(x) return x < 270 and x > -270 and 0 or -900 end)
     check(her.z == 0, "star: never into the drop")
     local p
-    a, her, p = put_at(1, function() return -5000 end)
-    check(near(a, 0, 0.5) and near(her.z, p.z, 0.5), string.format("star: no floor found even under him - under the star at his height (%.0f degrees)", a))
+    -- no room on the star's side: elsewhere round him, on the floor; none anywhere: she is left where she was, no cut
+    local p
+    a, her, p = put_at(1, function(x) return x < 80 and 0 or -900 end)
+    check(math.abs(a) >= 90 and her.x < p.x + 80 and her.z == 0 and her.cuts == 2, string.format("star: out over a drop - round him, on the floor (%.0f degrees)", a))
+    a, her, p = put_at(1, function(x, y) return math.abs(x) < 80 and math.abs(y) < 80 and 0 or -900 end)
+    check(her.cuts == 1 and her.gather_left == nil, "star: no floor for her anywhere round him - she is not put, no cut")
+    -- a game whose floors no trace ever finds: at his height, every time
+    local h, q, step = star_run({ x = 200, y = 0 }, { ground = function() return nil end })
+    local first = near(h.x - q.x, 200, 0.5) and near(h.z, q.z, 0.5)
+    q.gather = { n = 5, go = true, x = q.x, y = q.y + 200, z = 150 }
+    step(0)
+    check(first and h.cuts == 2 and near(h.y - q.y, 200, 0.5) and near(h.z, q.z, 0.5), "star: no floor is ever found - under it at his height, the second time too")
 end)
+
+-- He runs up to the edge of a drop and stops there, his middle a little short of it or a little past it (the ray under him
+-- finds no floor then); the star flies on over the drop. She is never past the edge.
+do
+    local worst = ""
+    for _, deep in ipairs({ 300, 800, 3000 }) do for _, over in ipairs({ -60, -30, 0, 10, 25 }) do for _, star in ipairs({ { 100, 170 }, { 200, 0 } }) do
+        local function ground(x, _, top, bottom)
+            local f = x <= 0 and 0 or -deep
+            if top >= f and bottom <= f then return f end
+            return nil
+        end
+        local s, now, x, out = {}, 0, over - 1800, 0
+        local function step(vx, gather)
+            now = now + 0.02
+            M.follow(s, { x = x, y = 0, z = 0, vx = vx, vy = 0, yaw = 0, half_height = 90, standing = 90, falling = false, gather = gather },
+                0.02, now, ground, function() return false, 1 end)
+        end
+        while x < over do x = math.min(over, x + 12); step(600) end
+        for i = 1, 400 do
+            step(0, i <= 75 and { n = 1, go = i < 25, x = over + star[1], y = star[2], z = 150 } or nil)
+            if s.x > 0 or s.z < -1 then out = out + 1 end
+        end
+        if out > 0 or s.cuts ~= 1 then worst = worst .. string.format(" [%d cm deep, he %d past: %d frames out, %s cuts]", deep, over, out, tostring(s.cuts)) end
+    end end end
+    check(worst == "", "star: he stops at the edge of a drop - she is put on his side of it" .. worst)
+end
+
+-- He only slows to a walk: whole again, she goes on with him, wherever the star was.
+do
+    for _, side in ipairs({ 200, -200 }) do
+        local s, now, x = {}, 0, 0
+        local function step(v, gather)
+            now, x = now + 0.02, x + v * 0.02
+            M.follow(s, { x = x, y = 0, z = 0, vx = v, vy = 0, yaw = 0, half_height = 90, standing = 90, falling = false, gather = gather },
+                0.02, now, function() return 0 end, function() return false, 1 end)
+        end
+        for _ = 1, 400 do step(600) end
+        local started, stood, far = nil, true, 0
+        for i = 1, 400 do -- the star touches her body 0.4 s after she is put
+            step(160, i <= 20 and { n = 1, go = true, x = x + side, y = 100, z = 150 } or nil)
+            if i <= 20 and s.speed > 0 then stood = false end
+            if i > 20 and not started and s.v > 20 then started = (i - 20) * 0.02 end
+            far = math.max(far, math.sqrt((s.x - x) ^ 2 + s.y ^ 2))
+        end
+        check(stood and started ~= nil and started < 1 and far < 400, string.format(
+            "star %s: he walks on - she goes with him %.2f s after she is whole (%.1f m from him at most)", side > 0 and "ahead" or "behind", started or -1, far * 0.01))
+    end
+end
 
 do
     -- the whole frame: the file is made, named once before the first camera, read while she comes along; the cut's line comes
