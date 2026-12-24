@@ -12,7 +12,15 @@ author. It finds the game's depth buffer and gives it to effects as `DEPTH`; ReS
    view; the code then sees that the backup texture is the same, makes no new view, and binds none. The next frame makes
    one again. So effects had no depth on every other frame, and what stands in front of her hid her on half of them only.
    Now the view that shows that texture is used again.
-2. **Its name is `Astra Generic Depth`**, so ReShade can tell it from the built-in `Generic Depth`.
+2. **The depth is this frame's, not the last one's.** Upstream picks the buffer by the statistics of the last presented
+   frame. That is right for effects drawn at Present, and hers are drawn in the middle of a frame, before the tonemapper.
+   Unreal 5 on Direct3D 12 takes another buffer every frame (Satisfactory: three of the scene's size, two sets by turns),
+   so she always got the depth of the frame before: right while the camera stands; as it turns, the grass before her was
+   where it had been, and flickered; and once that memory was used again, nothing hid her for a frame. Now what the
+   command lists have drawn into each buffer since the last run is counted as they are recorded, and the one of the same
+   size and format drawn into the most is taken. Only on Direct3D 12, in the middle of a frame, without
+   `DepthCopyBeforeClears`. Every 3000 frames ReShade.log says in how many the pick was the frame's own.
+3. **Its name is `Astra Generic Depth`**, so ReShade can tell it from the built-in `Generic Depth`.
 
 `diff` against the upstream file shows both, and a note at the top that says so.
 
