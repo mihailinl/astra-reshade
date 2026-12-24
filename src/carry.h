@@ -186,6 +186,17 @@ namespace carry
 	}
 
 	constexpr double kFlownMostS = 0.1;
+	constexpr double kClocksApartS = 0.05;
+
+	/// How long the world went on between two cameras (seconds; `at`: when each arrived, `game`: the game's own clock at
+	/// each, NaN: not told). By the game's clock where it gives one: a camera shows the world after the LAST step, and the
+	/// time between two arrivals is already the next one's - after a long frame the two differ by milliseconds, a hand's
+	/// breadth for a star beside a falling capsule. Clocks too far apart (a new world, a hitch the game cut short): arrivals.
+	inline double between(double at_then, double at_now, double game_then, double game_now)
+	{
+		const double arrived = at_now - at_then, game = game_now - game_then;
+		return std::abs(game - arrived) <= kClocksApartS ? game : arrived; // (a NaN is not)
+	}
 
 	/// The same for a picture she is a STAR in: her body is hidden and goes its own way, so the picture goes with the star,
 	/// at the star's own speed. `at` (absolute) and `vel` (m/s) are the star's in the picture, in the coordinates of `then`;

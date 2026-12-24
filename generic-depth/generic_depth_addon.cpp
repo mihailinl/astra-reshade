@@ -1,9 +1,13 @@
-// Astra's build of ReShade 6.9.1's examples/09-depth/generic_depth_addon.cpp (BSD-3-Clause, LICENSE.md; README.md beside it), two changes:
+// Astra's build of ReShade 6.9.1's examples/09-depth/generic_depth_addon.cpp (BSD-3-Clause, LICENSE.md; README.md beside it), three changes:
 // - When the pick moves to another depth-stencil but the backup texture stays the same, the view onto it is kept, as
 //   the code meant to ("Avoid recreating shader resource view when the backup texture did not change"). Upstream
 //   fc8ce90cb zeroes data.selected_shader_resource on that move, and nothing put the kept view back: none was bound,
 //   the old one was destroyed, and only the next frame made one again. A game handing it a different depth-stencil
 //   every frame (Unreal 5 on Direct3D 12) left effects without depth on every other frame.
+// - On Direct3D 12 the pick is THIS frame's buffer ('recorded_draws'). Upstream picks by the statistics of
+//   the last presented frame, which is right for effects drawn at Present. Astra draws hers in the middle of a frame,
+//   before its tonemapper, and a game that takes another buffer every frame (Unreal 5) then got the depth of the frame
+//   before: right while the camera stands, a frame behind as it turns, and nothing at all once that memory was used again.
 // - NAME is "Astra Generic Depth", so that it registers beside the built-in one, which is disabled
 //   ([ADDON] DisabledAddons=Generic Depth).
 /*
@@ -15,6 +19,7 @@
 #include <reshade.hpp>
 #include <mutex>
 #include <shared_mutex>
+#include <atomic>
 #include <vector>
 #include <unordered_map>
 #include <cmath> // std::abs, std::modf
@@ -107,11 +112,45 @@ struct resource_hash
 	}
 };
 
+// Astra: what every command list being recorded has drawn into each depth-stencil since the effects ran last. The queues know
+// it only once the lists are executed, and the lists of the frame an effect runs in the middle of are not yet.
+struct recorded_draws
+{
+	std::atomic<uint64_t> depth_stencil { 0 };
+	std::atomic<uint32_t> vertices { 0 };
+	std::atomic<uint32_t> drawcalls { 0 };
+	std::atomic<uint32_t> drawcalls_indirect { 0 };
+
+	void add(uint32_t new_vertices, uint32_t new_drawcalls, uint32_t new_drawcalls_indirect)
+	{
+		vertices.fetch_add(new_vertices, std::memory_order_relaxed);
+		drawcalls.fetch_add(new_drawcalls, std::memory_order_relaxed);
+		drawcalls_indirect.fetch_add(new_drawcalls_indirect, std::memory_order_relaxed);
+	}
+};
+static recorded_draws s_recorded[64];
+
+// The entry of a depth-stencil, a new one when it has none; null when all are taken (it is then not counted this frame)
+static recorded_draws *find_recorded(resource depth_stencil)
+{
+	for (recorded_draws &entry : s_recorded)
+		if (entry.depth_stencil.load(std::memory_order_relaxed) == depth_stencil.handle)
+			return &entry;
+	for (recorded_draws &entry : s_recorded)
+	{
+		uint64_t handle = 0;
+		if (entry.depth_stencil.compare_exchange_strong(handle, depth_stencil.handle, std::memory_order_relaxed) || handle == depth_stencil.handle)
+			return &entry;
+	}
+	return nullptr;
+}
+
 struct __declspec(uuid("43319e83-387c-448e-881c-7e68fc2e52c4")) state_tracking
 {
 	const bool is_queue;
 	viewport current_viewport = {};
 	resource current_depth_stencil = { 0 };
+	recorded_draws *recorded = nullptr; // Astra: the entry of 'current_depth_stencil'
 	std::unordered_map<resource, depth_stencil_frame_stats, resource_hash> stats_per_used_depth_stencil;
 	draw_stats best_copy_stats;
 	bool first_draw_since_bind = true;
@@ -126,6 +165,7 @@ struct __declspec(uuid("43319e83-387c-448e-881c-7e68fc2e52c4")) state_tracking
 	{
 		current_viewport = {};
 		current_depth_stencil = { 0 };
+		recorded = nullptr;
 		stats_per_used_depth_stencil.clear();
 		best_copy_stats = { 0, 0 };
 		first_draw_since_bind = true;
@@ -230,6 +270,11 @@ struct depth_stencil_resource
 struct __declspec(uuid("e006e162-33ac-4b9f-b10f-0e15335c7bdb")) generic_depth_device_data
 {
 	uint64_t frame_index = 0;
+
+	// Astra: the depth-stencil of the middle of the frame being made, and how often it was the one the frame then turned out to have
+	resource picked_this_frame = { 0 };
+	uint32_t frames_right = 0, frames_wrong = 0, frames_by_last = 0;
+	bool picked_by_last = false;
 
 	// List of queues created for this device
 	std::vector<command_queue *> queues;
@@ -712,6 +757,10 @@ static void on_destroy_resource(device *device, resource resource)
 	{
 		device_data->depth_stencil_resources.erase(it);
 
+		for (recorded_draws &entry : s_recorded)
+			if (entry.depth_stencil.load(std::memory_order_relaxed) == resource.handle)
+				entry.depth_stencil.store(0, std::memory_order_relaxed);
+
 		// A backup resource is always created in D3D12 and Vulkan, so to find out if an effect runtime references this depth-stencil resource, can simply check if a backup resource was created for it
 		if (device_data->find_depth_stencil_backup(resource) != nullptr)
 		{
@@ -753,6 +802,8 @@ static bool on_draw(command_list *cmd_list, uint32_t vertices, uint32_t instance
 	stats.total.drawcalls += 1;
 	stats.current.vertices += vertices * instances;
 	stats.current.drawcalls += 1;
+	if (state.recorded != nullptr)
+		state.recorded->add(vertices * instances, 1, 0);
 
 	// Skip updating last viewport for fullscreen draw calls, to prevent a clear operation in Prince of Persia: The Sands of Time from getting filtered out
 	if (!fullscreen_draw)
@@ -783,6 +834,8 @@ static bool on_draw_indirect(command_list *cmd_list, indirect_command type, reso
 	stats.total.drawcalls_indirect += draw_count;
 	stats.current.drawcalls += draw_count;
 	stats.current.drawcalls_indirect += draw_count;
+	if (state.recorded != nullptr)
+		state.recorded->add(0, draw_count, draw_count);
 	stats.current.last_viewport = state.current_viewport;
 
 	return false;
@@ -818,6 +871,8 @@ static void on_bind_depth_stencil(command_list *cmd_list, uint32_t, const resour
 			on_clear_depth_impl(cmd_list, state, state.current_depth_stencil, clear_op::unbind_depth_stencil_view);
 	}
 
+	if (depth_stencil != state.current_depth_stencil || state.recorded == nullptr)
+		state.recorded = depth_stencil != 0 && cmd_list->get_device()->get_api() == device_api::d3d12 ? find_recorded(depth_stencil) : nullptr;
 	state.current_depth_stencil = depth_stencil;
 }
 static bool on_clear_depth_stencil(command_list *cmd_list, resource_view dsv, const float *depth, const uint8_t *, uint32_t, const rect *)
@@ -905,6 +960,12 @@ static void on_execute_secondary(command_list *cmd_list, command_list *secondary
 	}
 }
 
+// Astra: the same size, format and samples: the frame's main depth and those that take turns with it
+static bool same_kind(const resource_desc &a, const resource_desc &b)
+{
+	return a.texture.width == b.texture.width && a.texture.height == b.texture.height && a.texture.format == b.texture.format && a.texture.samples == b.texture.samples;
+}
+
 static void on_present(command_queue *, swapchain *swapchain, const rect *, const rect *, uint32_t, const rect *)
 {
 	device *const device = swapchain->get_device();
@@ -931,6 +992,36 @@ static void on_present(command_queue *, swapchain *swapchain, const rect *, cons
 		return;
 
 	device_data->frame_index++;
+
+	// Astra: was the pick this frame's? The one drawn into the most of all of its size and format says
+	if (const auto picked = device_data->depth_stencil_resources.find(device_data->picked_this_frame);
+		picked != device_data->depth_stencil_resources.end())
+	{
+		const depth_stencil_frame_stats *best = nullptr;
+		resource best_depth_stencil = { 0 };
+		for (const auto &[depth_stencil, frame_stats] : queue_state.stats_per_used_depth_stencil)
+		{
+			const auto it = device_data->depth_stencil_resources.find(depth_stencil);
+			if (it == device_data->depth_stencil_resources.end() || !same_kind(it->second.desc, picked->second.desc))
+				continue;
+			if (best == nullptr || frame_stats.total > best->total)
+				best = &frame_stats, best_depth_stencil = depth_stencil;
+		}
+		if (best != nullptr)
+		{
+			++(best_depth_stencil == device_data->picked_this_frame ? device_data->frames_right : device_data->frames_wrong);
+			device_data->frames_by_last += device_data->picked_by_last;
+		}
+		if (device_data->frames_right + device_data->frames_wrong >= 3000)
+		{
+			char line[200];
+			std::snprintf(line, std::size(line), "Astra: the depth effects got was the frame's own in %u of the last %u frames, another one's in %u (picked by the frame before in %u).",
+				device_data->frames_right, device_data->frames_right + device_data->frames_wrong, device_data->frames_wrong, device_data->frames_by_last);
+			reshade::log::message(reshade::log::level::info, line);
+			device_data->frames_right = device_data->frames_wrong = device_data->frames_by_last = 0;
+		}
+	}
+	device_data->picked_this_frame = { 0 };
 
 	for (auto &[depth_stencil, frame_stats] : queue_state.stats_per_used_depth_stencil)
 	{
@@ -1009,6 +1100,59 @@ static void on_begin_render_effects(effect_runtime *runtime, command_list *cmd_l
 		{
 			selected_depth_stencil = depth_stencil;
 			selected_depth_stencil_info = &info;
+		}
+	}
+
+	// Astra: the pick above is the last presented frame's. When the lists recorded since the last run have drawn into another
+	// one of its kind, and into it the most, that is this frame's (a quarter of the last frame's draw calls at least: a list
+	// may still be being recorded, and a pass of a few draws into a buffer of that size is not the scene)
+	// Not for effects drawn at Present (the queue's own list): the last presented frame is theirs. Nor with copies before
+	// clears: those are made as the game draws, of the depth-stencil that is tracked already.
+	if (device->get_api() == device_api::d3d12)
+	{
+		if (selected_depth_stencil != 0 && !s_preserve_depth_buffers && cmd_list != runtime->get_command_queue()->get_immediate_command_list())
+		{
+			draw_stats best;
+			resource best_depth_stencil = { 0 };
+			for (const recorded_draws &entry : s_recorded)
+			{
+				const resource depth_stencil = { entry.depth_stencil.load(std::memory_order_relaxed) };
+				if (depth_stencil == 0)
+					continue;
+				const auto it = current_depth_stencil_resources.find(depth_stencil);
+				if (it == current_depth_stencil_resources.end() || !same_kind(it->second.desc, selected_depth_stencil_info->desc))
+					continue;
+				draw_stats recorded;
+				recorded.vertices = entry.vertices.load(std::memory_order_relaxed);
+				recorded.drawcalls = entry.drawcalls.load(std::memory_order_relaxed);
+				recorded.drawcalls_indirect = entry.drawcalls_indirect.load(std::memory_order_relaxed);
+				if (best_depth_stencil == 0 || recorded > best)
+					best = recorded, best_depth_stencil = depth_stencil;
+			}
+			device_data->picked_by_last = true;
+			if (best_depth_stencil != 0 && best.drawcalls >= std::max(1u, selected_depth_stencil_info->last_frame_stats.total.drawcalls / 4))
+			{
+				selected_depth_stencil = best_depth_stencil;
+				selected_depth_stencil_info = &current_depth_stencil_resources.find(best_depth_stencil)->second;
+				device_data->picked_by_last = false;
+			}
+			else if (device_data->picked_this_frame != 0)
+			{
+				// Another run in the same frame, nothing drawn since: the same depth
+				if (const auto it = current_depth_stencil_resources.find(device_data->picked_this_frame); it != current_depth_stencil_resources.end())
+				{
+					selected_depth_stencil = it->first;
+					selected_depth_stencil_info = &it->second;
+					device_data->picked_by_last = false;
+				}
+			}
+			device_data->picked_this_frame = selected_depth_stencil;
+		}
+		for (recorded_draws &entry : s_recorded)
+		{
+			entry.vertices.store(0, std::memory_order_relaxed);
+			entry.drawcalls.store(0, std::memory_order_relaxed);
+			entry.drawcalls_indirect.store(0, std::memory_order_relaxed);
 		}
 	}
 
