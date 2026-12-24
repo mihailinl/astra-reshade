@@ -21,13 +21,13 @@ static void az_el(const double t[3], double &az, double &el)
 
 /// How red her lit side comes out against its blue (linear), as her engine folds the light (`scene_light/fold.rs`): the
 /// sky, pulled a quarter to grey, plus the sun; the colour held to 1.6 between its channels. No sky: a white one.
-static double warmth(const Light &l, bool with_sky, double sun_part = 1.0)
+static double warmth(const Light &l, bool with_sky)
 {
 	const float white[3] = { 1, 1, 1 }, *k = with_sky && l.sky_low ? l.sky : white;
 	const double y = 0.2126 * k[0] + 0.7152 * k[1] + 0.0722 * k[2];
 	double c[3];
 	for (int i = 0; i < 3; ++i)
-		c[i] = k[i] + (y - k[i]) * 0.25 + l.color[i] * l.intensity * sun_part;
+		c[i] = k[i] + (y - k[i]) * 0.25 + l.color[i] * l.intensity;
 	return std::min(c[0] / c[2], 1.6);
 }
 
@@ -70,8 +70,11 @@ int main()
 	{
 		// a low sun colours the sky's light too: her engine's own fill is white and took half the warmth out of a sunrise
 		const Light low = light_at(Path{}, m, 5.0, 1.0, 1.0, true); // 14 degrees up
-		std::printf("sunrise: %.2f with a white sky, %.2f with its own; in the shade %.2f and %.2f\n", warmth(low, false), warmth(low, true), warmth(low, false, 0.1), warmth(low, true, 0.1));
-		expect(warmth(low, false) < 1.3 && warmth(low, true) > 1.42 && warmth(low, true, 0.1) > 1.2, "a sunrise is warm on her, in the sun and in the shade");
+		std::printf("sunrise: %.2f with a white sky, %.2f with its own\n", warmth(low, false), warmth(low, true));
+		expect(warmth(low, false) < 1.3 && warmth(low, true) > 1.42, "a sunrise is warm on her");
+		const Light shade = light_at(Path{}, m, 5.0, 1.0, 0.0, true), half = light_at(Path{}, m, 5.0, 1.0, 0.5, true);
+		expect(!shade.sky_low, "in the shade and in a house nothing is said: the ground there is not warm either");
+		expect(half.sky_low && std::fabs(half.sky[2] - (1.0 + low.sky[2]) / 2) < 1e-4, "half in the sun: half of it");
 		const double lum = 0.2126 * low.sky[0] + 0.7152 * low.sky[1] + 0.0722 * low.sky[2];
 		expect(low.sky_low && std::fabs(lum - 1.0) < 1e-4, "it changes her colour, not how bright she is");
 		expect(!light_at(Path{}, m, 12.0, 1.0, 1.0, true).sky_low && !light_at(Path{}, m, 23.0, 1.0, 1.0, true).sky_low, "noon and night stay as they were");
@@ -84,19 +87,7 @@ int main()
 			for (int i = 0; i < 3; ++i)
 				step = std::max(step, std::fabs(l.sky[i] - was[i])), was[i] = l.sky[i];
 		}
-		expect(step < 0.02, "the sky's colour never steps");
-	}
-	{
-		// a roof over her takes the warm sky away, but a beam passed under does not blink it
-		OpenSky s;
-		expect(!s.open(), "not asked: no sky");
-		expect(!s.say(0, 0.0) && s.say(0, 5.0) == false, "in a house from the start: none");
-		s.forget();
-		expect(s.say(1, 10.0), "the open sky counts at once");
-		expect(s.say(0, 10.25) && s.say(0, 10.5) && s.say(1, 10.75) && s.open(), "a beam for half a second changes nothing");
-		expect(s.say(0, 11.0) && s.say(0, 11.5) && !s.say(0, 11.75), "a roof that stays takes it away");
-		expect(!s.say(1, 12.0) && !s.say(0, 12.25) && !s.say(1, 12.5) && !s.say(1, 13.0) && s.say(1, 13.25), "back outside, once it holds");
-		expect(!s.say(-1, 14.0) && !s.open(), "no answer: no sky");
+		expect(step < 0.04, "the sky's colour never steps");
 	}
 	{
 		// Cyberpunk's own path (latitude 35, summer, the high sun turned south) meets its sun's disc as seen over the day

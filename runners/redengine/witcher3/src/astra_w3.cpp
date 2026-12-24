@@ -748,7 +748,7 @@ void frame()
 		to_gl(l.toward[0], l.toward[1], l.toward[2], toward);
 		g_addon.light(toward, l.color, l.intensity, l.visible);
 		if (g_addon.sky)
-			g_addon.sky(l.sky_low && !indoors ? l.sky : nullptr);
+			g_addon.sky(l.sky_low && in_sun >= 0 ? l.sky : nullptr);
 		const float d[4] = { static_cast<float>(l.toward[0]), static_cast<float>(l.toward[1]), static_cast<float>(l.toward[2]), 1.0f };
 		safe_write(b + kSunDir, d, sizeof d);
 		static ULONGLONG said = 0;
