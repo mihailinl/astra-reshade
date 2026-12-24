@@ -25,6 +25,9 @@
 //  [54..56] toward the sun or the moon (written by the provider), [57] 1 if it is   the answer: [58] 1 if nothing
 //           stands between her chest and it (a house, a cliff, a tree's trunk), [59] 1 if answered
 //  [60]     the navmesh's height where she stands (for the log)   [61] 1 if found
+//  [62..63] a place she may gather at, where her star flies (written by the provider), then [91] the question's number
+//  the answer: [93] the floor's height there, [94] 0 not free (as [40]) or no floor / 1 free, but a drop beside it / 2 free
+//           with ground on every side, then [92] the question's number
 //  [64..67] her left foot (written by the provider): x, y, z, 1 if known   [68..71] her right foot
 //  the answer, every 3rd frame: [72..78] left: the x, y it is about, the ground's height under it, its up (x, y, z), 1 if
 //           found (the static world's collision by a ray down, as her own ground)   [79..85] right
@@ -273,6 +276,10 @@ var astraPrevLooks : int;
 		}
 	}
 	astraWades = 6;
+	if (astraOut[91] != astraOut[92])
+	{
+		AstraGatherSpot(p);
+	}
 	if (astraOut[36] != 0.0 || astraOut[37] != 0.0)
 	{
 		spot = Vector(astraOut[36], astraOut[37], p.Z, 1.0);
@@ -444,6 +451,59 @@ var astraPrevLooks : int;
 			astraPrevActive = false;
 		}
 	}
+}
+
+// A place she may gather at: free as her spots are, the floor within 1.5 m of Geralt's height, and ground half a metre off
+// on every side no more than 0.6 m lower or higher (a roof's edge, a pier). One question a tick, seven rays at most.
+@addMethod(CR4Player) function AstraGatherSpot(p : Vector)
+{
+	var w : CWorld;
+	var spot, at, q, v, hit, nrm : Vector;
+	var i : int;
+	var n, said : float;
+
+	n = astraOut[91];
+	said = 0.0;
+	w = theGame.GetWorld();
+	spot = Vector(astraOut[62], astraOut[63], p.Z, 1.0);
+	if (AstraSpotFree(p, spot))
+	{
+		q = Vector(spot.X, spot.Y, p.Z + 1.5, 1.0);
+		v = Vector(spot.X, spot.Y, p.Z - 1.5, 1.0);
+		if (w.StaticTrace(q, v, at, nrm, astraGroundGroups))
+		{
+			astraOut[93] = at.Z;
+			said = 2.0;
+			for (i = 0; i < 4 && said > 1.5; i += 1)
+			{
+				q = Vector(at.X, at.Y, at.Z + 0.6, 1.0);
+				if (i == 0)
+				{
+					q.X += 0.5;
+				}
+				else if (i == 1)
+				{
+					q.X -= 0.5;
+				}
+				else if (i == 2)
+				{
+					q.Y += 0.5;
+				}
+				else
+				{
+					q.Y -= 0.5;
+				}
+				v = q;
+				v.Z = at.Z - 0.6;
+				if (!w.StaticTrace(q, v, hit, nrm, astraGroundGroups))
+				{
+					said = 1.0;
+				}
+			}
+		}
+	}
+	astraOut[94] = said;
+	astraOut[92] = n;
 }
 
 // The ground under one of her feet: the provider wrote the foot at [f..f+2], [f+3] 1 if it knows it. The answer at [a..]:

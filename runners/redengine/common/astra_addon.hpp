@@ -50,6 +50,9 @@ struct Addon
 	int (*head)(double[3]) = nullptr;
 	// the PLAYER's head (provider API 12), for a camera that is not his eyes: her engine takes his place and pace from it
 	void (*look)(const double[3]) = nullptr;
+	// (provider API 13) the next avatar PUTS her there, she did not walk; where her star flies as she comes back to a body
+	void (*cut)(void) = nullptr;
+	unsigned (*gather)(double pos[3], int *age_ms) = nullptr;
 	ULONGLONG next_try = 0;
 
 	/// True once the add-on is loaded and its two required functions are found.
@@ -83,6 +86,8 @@ struct Addon
 		get(touch, "astra_provider_touch");
 		get(head, "astra_provider_head");
 		get(look, "astra_provider_look");
+		get(cut, "astra_provider_cut");
+		get(gather, "astra_provider_gather");
 		get(log, "astra_provider_log");
 		get(on_present, "astra_provider_on_present");
 		get(link_context, "astra_provider_link_context");

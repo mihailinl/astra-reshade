@@ -180,6 +180,8 @@ struct Her
 	// Follow, he stands: the place at his side she goes to instead of stopping at the camera, kept while he stands there
 	bool beside = false;
 	double beside_x = 0, beside_y = 0, beside_him_x = 0, beside_him_y = 0, beside_for = 0;
+	bool held = false; // she stands where she was put to gather (Gather): no walk of hers until her engine is done
+	bool let_go = false; // ...and it is, this frame: he walks on already, so she comes along at once
 };
 
 /// His trail: where he walked, a point every TRAIL_STEP metres, the newest TRAIL_MAX of them. He got through there, so
@@ -570,8 +572,8 @@ inline bool pick_roam(Her &s, const Player &p)
 	return false;
 }
 
-/// Put her at (x, y) on height z, facing him.
-inline void put(Her &s, const Player &p, double x, double y, double z)
+/// She is at (x, y) on height z now, facing him, standing.
+inline void place(Her &s, const Player &p, double x, double y, double z)
 {
 	if (s.placed)
 		s.teleports++;
@@ -584,6 +586,12 @@ inline void put(Her &s, const Player &p, double x, double y, double z)
 	s.floor_apart = 0;
 	s.vx = s.vy = s.speed = 0;
 	s.acc = 0, s.heading = s.yaw * PI / 180.0;
+}
+
+/// Put her there in her arriving puff.
+inline void put(Her &s, const Player &p, double x, double y, double z)
+{
+	place(s, p, x, y, z);
 	s.vanish_left = 0;
 	s.puffs_in++, s.done_left = PUFF_DONE;
 }
@@ -607,6 +615,121 @@ inline void count_puffs(Her &s, double dt)
 {
 	if (s.done_left > 0 && (s.done_left -= dt) <= 0)
 		s.puffs_done++;
+}
+
+// She gathers where her star flies: left behind by a running player she goes as a star beside him, her unseen body comes
+// after on foot - and when he slowed, the star crossed over to that body, behind him. So her engine says where the star
+// is (astra_provider_gather), and her body is put there at once. The numbers are astra-bepinex's GatherLaw.
+constexpr double GATHER_SIDES[] = { 0, 20, -20, 40, -40, 60, -60 }; // degrees off the star's own direction from him
+constexpr int GATHER_SPOTS = 8, GATHER_USUAL = 7; // ...and last of all her usual place beside him
+constexpr int GATHER_LATE = 500;     // ms: her engine has given up waiting: her star went to her body as it stood
+constexpr int GATHER_CHOOSE = 450;   // ms: what the game has answered by now is all there is to choose from
+constexpr double GATHER_HOLD = 3.0;  // s: she stands there at most this long, should her engine never say she is whole
+constexpr double GATHER_FLOOR = 1.0; // m: a floor this far over or under his feet is another floor
+constexpr double GATHER_LEVEL = 0.3; // m: ...and up to this it is his own (past it a table, a step)
+constexpr double GATHER_OFF = 2.0;   // m: further from the star her landing is seen as one more flight
+
+/// One gathering, for a game that answers about one spot at a time. Each frame: gather_step(); while gather_spot()
+/// names a place, the game is asked about it and gather_answer() hands its word over.
+struct Gather
+{
+	unsigned seen = 0;    // the number of the last gathering she dealt with, or let pass
+	bool looking = false; // for a place
+	double left = 0;      // s she still stands where she was put
+	double x[GATHER_SPOTS] = {}, y[GATHER_SPOTS] = {}, him_z = 0; // the places in question, the star's own direction first
+	bool in_question[GATHER_SPOTS] = {};
+	int next = 0;            // the one asked about
+	double best = 1e9, best_x = 0, best_y = 0, best_z = 0;
+	int chosen = -1;         // which place she was put at: GATHER_SIDES, GATHER_USUAL; -1: none was free
+};
+
+/// What a place is worth, the least taken: the farther round from the star the more, another height than his as two steps
+/// round, the edge of a drop worse than anything.
+inline double gather_cost(int i, bool firm, bool level)
+{
+	return (i == GATHER_USUAL ? 1000 : std::fabs(GATHER_SIDES[i]) / 20) + (level ? 0 : 2) + (firm ? 0 : 100);
+}
+
+/// The place the game is asked about now; false: none.
+inline bool gather_spot(Gather &g, double &x, double &y)
+{
+	while (g.looking && g.next < GATHER_SPOTS && !g.in_question[g.next])
+		++g.next;
+	if (!g.looking || g.next >= GATHER_SPOTS || gather_cost(g.next, true, true) >= g.best)
+		return false; // all asked, or no better one farther round
+	x = g.x[g.next], y = g.y[g.next];
+	return true;
+}
+
+/// The game's word on that place: free (no wall there nor between him and it, a floor found), the floor's height, and
+/// whether there is ground a step off it on every side.
+inline void gather_answer(Gather &g, bool free, double z, bool firm)
+{
+	double x, y;
+	if (!gather_spot(g, x, y))
+		return;
+	const double off = std::fabs(z - g.him_z);
+	if (free && off < GATHER_FLOOR)
+	{
+		const double cost = gather_cost(g.next, firm, off <= GATHER_LEVEL);
+		if (cost < g.best)
+			g.best = cost, g.best_x = x, g.best_y = y, g.best_z = z, g.chosen = g.next;
+	}
+	++g.next;
+}
+
+/// One frame, before step(). `n`, `age_ms`: her engine's gathering (0: none) and how long ago it was said; (sx, sy): her
+/// star. `can`: false while he rides or sits - her star then goes to her as before, as it does when the game finds no
+/// place with a floor at all. True: she was put this frame: the
+/// caller says it is a cut, and does not step her in this frame.
+inline bool gather_step(Gather &g, Her &s, const Player &p, unsigned n, int age_ms, double sx, double sy, bool can, double dt)
+{
+	if (n != g.seen)
+	{
+		g.seen = n;
+		s.let_go = s.held && n == 0;
+		g.left = 0, g.looking = false, s.held = false;
+		if (n != 0 && can && s.placed && age_ms <= GATHER_LATE)
+		{
+			g.looking = true, g.next = 0, g.best = 1e9, g.chosen = -1, g.him_z = p.z;
+			const double dx = sx - p.x, dy = sy - p.y, d = std::hypot(dx, dy);
+			const double away = std::clamp(d, p.keep, std::max(p.keep, p.follow_start));
+			for (int i = 0; i < GATHER_USUAL; ++i)
+			{
+				g.in_question[i] = d > 0.1;
+				if (d <= 0.1)
+					continue; // he stands in her star: no direction
+				const double a = GATHER_SIDES[i] * PI / 180.0, c = std::cos(a), sn = std::sin(a);
+				g.x[i] = p.x + (dx * c - dy * sn) / d * away, g.y[i] = p.y + (dx * sn + dy * c) / d * away;
+				g.in_question[i] = std::hypot(g.x[i] - g.x[0], g.y[i] - g.y[0]) <= GATHER_OFF &&
+					!(p.has_lens && std::hypot(p.x - p.lens_x, p.y - p.lens_y) >= LENS_CLEAR &&
+						std::hypot(g.x[i] - p.lens_x, g.y[i] - p.lens_y) < LENS_CLEAR); // not into the camera
+			}
+			g.in_question[GATHER_USUAL] = true;
+			appear_spot(s, p, g.x[GATHER_USUAL], g.y[GATHER_USUAL]);
+			if (p.has_free_spot)
+				g.x[GATHER_USUAL] = p.free_x, g.y[GATHER_USUAL] = p.free_y;
+		}
+	}
+	else if (g.left > 0 && (!can || (g.left -= dt) <= 0))
+		g.left = 0, s.held = false, s.let_go = true;
+	if (!g.looking)
+		return false;
+	if (!can || age_ms > GATHER_LATE)
+	{
+		g.looking = false;
+		return false;
+	}
+	double x, y;
+	if ((age_ms < GATHER_CHOOSE && gather_spot(g, x, y)) || s.vanish_left > 0)
+		return false; // the game has not said yet; or she is vanishing in a puff: put when that is over
+	g.looking = false;
+	if (g.chosen < 0)
+		return false; // no floor for her anywhere: never into the air
+	place(s, p, g.best_x, g.best_y, g.best_z);
+	s.beside = s.put_running = s.bracing = false;
+	s.held = true, g.left = GATHER_HOLD;
+	return true;
 }
 
 /// The puff counts a caller has raised tokens for.
@@ -890,11 +1013,20 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	const bool going_away = s.walking > WALKING_FOR && (s.pvx * tx + s.pvy * ty) > 0;
 	const double leash = std::max(p.follow_start, p.roam_radius + 1);
 	const bool runs_off = going_away && std::hypot(s.rvx, s.rvy) > p.run_off;
-	if (s.mode != Mode::Follow && !p.her_blocked && (runs_off || flat > (going_away ? p.follow_start : leash)))
+	if (s.held)
+	{
+		// gathering: she stands and turns to him, whatever he does
+		if (s.mode != Mode::Idle)
+			begin_idle(s, false);
+		s.idle_left = std::max(s.idle_left, 1.0);
+	}
+	else if (s.mode != Mode::Follow && !p.her_blocked &&
+		(runs_off || (s.let_go && s.walking > WALKING_FOR) || flat > (going_away ? p.follow_start : leash)))
 	{
 		s.mode = Mode::Follow;
 		pick_trip(s, p);
 	}
+	s.let_go = false;
 
 	double wx = 0, wy = 0; // the velocity she wants
 	double gx = s.x, gy = s.y; // where she heads (s.goal_x/y for the caller's way search)

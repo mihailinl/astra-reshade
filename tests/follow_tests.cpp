@@ -114,6 +114,141 @@ struct Yard
 	}
 };
 
+/// She gathers where her star flies: he ran along +x and slows, her body 6 m behind him, her star ahead at his side.
+struct Gathering
+{
+	World w;
+	Gather g;
+	double star_x, star_y;
+	bool cut = false, can = true;
+	int asked = 0, age = 0;
+
+	static Player him()
+	{
+		Player p;
+		p.has_lens = true, p.back = 0.2, p.side = 1.1;
+		return p;
+	}
+	Gathering(double ahead, double aside) : w(him(), 60, 7)
+	{
+		w.run(5, 4);
+		star_x = w.p.x + ahead, star_y = w.p.y + aside;
+	}
+	/// Up to `seconds` of number `n`, the game answering each question at the next frame by `game(x, y, z, firm)` -> free.
+	template <class Game>
+	void go(unsigned n, double seconds, Game game, bool silent = false)
+	{
+		for (double t = 0; t < seconds && !cut; t += w.dt, age += 16)
+		{
+			double x, y, z = 0;
+			bool firm = true;
+			if (!silent && gather_spot(g, x, y))
+			{
+				const bool free = game(x, y, z, firm);
+				gather_answer(g, free, z, firm), ++asked;
+			}
+			cut = gather_step(g, w.s, w.p, n, age, star_x, star_y, can, w.dt);
+			if (!cut)
+				step(w.s, w.p, w.m, w.dt);
+		}
+	}
+	double off_star() const { return std::hypot(w.s.x - star_x, w.s.y - star_y); }
+	double apart() const { return std::hypot(w.s.x - w.p.x, w.s.y - w.p.y); }
+	bool faces_him() const
+	{
+		return std::fabs(wrap180(std::atan2(w.p.y - w.s.y, w.p.x - w.s.x) * 180 / PI - w.s.yaw)) < 1;
+	}
+};
+
+static void gathers()
+{
+	const auto open = [](double, double, double &, bool &) { return true; };
+	{
+		Gathering a(1.5, 2.0);
+		const int out = a.w.s.puffs_out, in = a.w.s.puffs_in;
+		a.go(1, 1, open);
+		CHECK(a.cut && a.off_star() < 0.01 && a.faces_him() && a.asked == 1, "%.2f m off her star, %d asked", a.off_star(), a.asked);
+		CHECK(a.w.s.puffs_out == out && a.w.s.puffs_in == in && a.w.s.speed == 0, "a cut throws no puff");
+		// she stands there while the number stays, he walking off; let go, she comes along
+		const double x = a.w.s.x, y = a.w.s.y;
+		for (int i = 0; i < 90; ++i)
+			a.w.p.x += 2 * a.w.dt, gather_step(a.g, a.w.s, a.w.p, 1, 2000, a.star_x, a.star_y, true, a.w.dt), step(a.w.s, a.w.p, a.w.m, a.w.dt);
+		CHECK(std::hypot(a.w.s.x - x, a.w.s.y - y) < 1e-6, "held, she went %.2f m", std::hypot(a.w.s.x - x, a.w.s.y - y));
+		for (int i = 0; i < 180; ++i)
+			a.w.p.x += 2 * a.w.dt, gather_step(a.g, a.w.s, a.w.p, 0, 0, 0, 0, true, a.w.dt), step(a.w.s, a.w.p, a.w.m, a.w.dt);
+		CHECK(std::hypot(a.w.s.x - x, a.w.s.y - y) > 1, "let go, she stayed behind");
+		// ...at once, though he has gone no farther than 1.7 m from her
+		Gathering b(0, 1.65);
+		b.go(1, 1, open);
+		for (int i = 0; i < 60; ++i)
+			b.w.p.x += 1.4 * b.w.dt, gather_step(b.g, b.w.s, b.w.p, i < 40 ? 1 : 0, 2000, 0, 0, true, b.w.dt), step(b.w.s, b.w.p, b.w.m, b.w.dt);
+		CHECK(b.apart() < b.w.p.follow_start && b.w.s.mode == Mode::Follow, "let go %.2f m off, he walking: she stood on", b.apart());
+	}
+	{
+		// her engine never says it is over: 3 s and she goes about again
+		Gathering a(1.5, 2.0);
+		a.go(1, 1, open);
+		double t = 0;
+		for (; a.w.s.held && t < 5; t += a.w.dt)
+			gather_step(a.g, a.w.s, a.w.p, 1, 2000, a.star_x, a.star_y, true, a.w.dt), step(a.w.s, a.w.p, a.w.m, a.w.dt);
+		CHECK(std::fabs(t - GATHER_HOLD) < 0.05, "held %.2f s", t);
+	}
+	for (double far_off : { 0.4, 2.5, 8.0 })
+	{
+		Gathering a(0, far_off);
+		a.go(1, 1, open);
+		const double want = std::clamp(far_off, a.w.p.keep, a.w.p.follow_start);
+		CHECK(a.cut && std::fabs(a.apart() - want) < 0.01, "her star %.1f m from him: put %.2f m from him", far_off, a.apart());
+	}
+	{
+		// a wall on the star's side: the nearest free place to a side, by the star still
+		Gathering a(0, 2.0);
+		const double mx = a.w.p.x;
+		a.go(1, 1, [&](double x, double, double &, bool &) { return x < mx - 0.5; });
+		CHECK(a.cut && a.g.chosen >= 0 && std::fabs(GATHER_SIDES[a.g.chosen]) == 20 && a.off_star() < 0.8, "place %d, %.2f m off", a.g.chosen, a.off_star());
+	}
+	{
+		// the edge of a drop only when there is nothing else; another floor never; a table after the floor beside it
+		Gathering a(0, 2.0), b(0, 2.0), c(0, 2.0), d(0, 2.0);
+		const double mx = a.w.p.x;
+		a.go(1, 1, [&](double x, double, double &, bool &firm) { return firm = x > mx + 1.0, true; });
+		CHECK(a.g.chosen >= 0 && std::fabs(GATHER_SIDES[a.g.chosen]) == 40, "by a drop: place %d", a.g.chosen);
+		b.go(1, 1, [&](double, double, double &, bool &firm) { return firm = false, true; });
+		CHECK(b.cut && b.g.chosen == 0, "drops all round: place %d", b.g.chosen);
+		c.go(1, 1, [&](double, double, double &z, bool &) { return z = 1.2, true; });
+		CHECK(!c.cut && !c.w.s.held && c.w.s.z == 0, "another floor all round: put at place %d", c.g.chosen);
+		d.go(1, 1, [&](double x, double, double &z, bool &) { return z = std::fabs(x - mx) < 0.1 ? 0.8 : 0, true; });
+		CHECK(d.g.chosen == 1 && d.w.s.z == 0, "a table: place %d at %.1f", d.g.chosen, d.w.s.z);
+	}
+	{
+		// he stands on the brink, no floor on her star's side: her usual place, where there is one; the game silent: nothing
+		Gathering e(0, 2.0);
+		const double my = e.w.p.y;
+		e.w.s.side = 1;
+		e.go(1, 1, [&](double, double y, double &, bool &) { return y < my; });
+		CHECK(e.cut && e.g.chosen == GATHER_USUAL && e.w.s.y < my && e.faces_him(), "on the brink: place %d", e.g.chosen);
+		// said too long ago, or on a horse: nothing
+		Gathering a(0, 2.0), b(0, 2.0), c(0, 2.0), d(-2.8, 0.2);
+		a.go(1, 1, open, true);
+		CHECK(!a.cut && !a.g.looking && !a.w.s.held, "a silent game: she was put");
+		b.age = 600, b.go(1, 1, open);
+		CHECK(!b.cut && !b.w.s.held, "a late point was acted on");
+		c.can = false, c.go(1, 1, open);
+		CHECK(!c.cut, "put on a horse");
+		// her star at the camera: not into the lens
+		d.go(1, 1, open);
+		CHECK(d.cut && std::hypot(d.w.s.x - d.w.p.lens_x, d.w.s.y - d.w.p.lens_y) >= LENS_CLEAR, "into the camera");
+	}
+	{
+		// vanishing in a puff as it comes: put once the puff has brought her, and that arrival's end is still said
+		Gathering a(1.5, 2.0);
+		begin_teleport(a.w.s, true, 0, 0, 0);
+		const int in = a.w.s.puffs_in;
+		a.go(1, 1, open);
+		CHECK(a.cut && a.off_star() < 0.01 && a.w.s.puffs_in == in + 1 && a.w.s.done_left > 0, "a puff under way");
+	}
+}
+
 int main()
 {
 	Player cp; // Cyberpunk's numbers (core.cpp)
@@ -325,6 +460,7 @@ int main()
 			trail.at(trail.n - 1, fx, fy, fz);
 			CHECK((fx < 1) == (what == 0), "pace %.1f, case %d: the trail begins at %.1f of %.1f m", pace, what, fx, x);
 		}
+	gathers();
 	std::printf(g_fail ? "follow tests: %d bad\n" : "follow tests: ok, %d bad\n", g_fail);
 	return g_fail ? 1 : 0;
 }
