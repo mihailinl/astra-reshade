@@ -164,6 +164,28 @@ namespace lines
 			sink.look(v);
 			return true;
 		}
+		case 'D':
+			// D: the next A is a cut
+			if (f.n != 1)
+				return false;
+			sink.cut();
+			return true;
+		case 'S':
+		{
+			// S <file ...>: the rest of the line, spaces kept
+			if (f.n < 2)
+				return false;
+			size_t n = length - size_t(f.rest[1] - line);
+			if (n > 0 && f.rest[1][n - 1] == '\r')
+				--n;
+			char path[512];
+			if (n >= sizeof(path))
+				return false;
+			std::memcpy(path, f.rest[1], n);
+			path[n] = 0;
+			sink.gather_file(path);
+			return true;
+		}
 		case 'K':
 		{
 			// K <name> <value|null>

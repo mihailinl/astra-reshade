@@ -102,6 +102,12 @@ struct Recorder : lines::Sink
 		for (int i = 0; p && i < 3; ++i)
 			pos[i] = p[i];
 	}
+	void cut() override { calls.push_back("cut"); }
+	void gather_file(const char *p) override
+	{
+		calls.push_back("gather_file");
+		a = p;
+	}
 	void param(const char *n, float v) override
 	{
 		calls.push_back("param");
@@ -159,6 +165,32 @@ static bool parse(Recorder &r, const char *line)
 	return lines::parse(line, std::strlen(line), r);
 }
 
+/// Where she comes back to a body: the engine's message, the record a provider on the pipe reads, the file it may name.
+static void test_gather()
+{
+	using namespace gather_rules;
+	double at[3] = {9, 9, 9};
+	CHECK(read("{\"t\":\"gather\",\"pos\":[1.5,-2,3e1]}", at) == Said::at && at[0] == 1.5 && at[1] == -2 && at[2] == 30);
+	CHECK(read("{\"t\":\"gather\",\"pos\":null}", at) == Said::over);
+	for (const char *no : {"{\"t\":\"gather\"}", "{\"t\":\"gather\",\"pos\":[1,2]}", "{\"t\":\"gather\",\"pos\":[1,2,3,4]}",
+			 "{\"t\":\"gather\",\"pos\":[1,x,3]}", "{\"t\":\"gather\",\"pos\":[1,2,nan]}", "{\"t\":\"gather\",\"pos\":[", "{\"t\":\"hello\",\"pos\":[1,2,3]}", ""})
+		CHECK(read(no, at) == Said::not_gather && at[0] == 1.5);
+
+	Point p;
+	CHECK(record(p).rfind("0 0 ", 0) == 0 && record(p).size() == kRecord && record(p).back() == '\n');
+	p = {7, {-1234.5, 2, 30.25}, 499};
+	CHECK(record(p).rfind("7 1 -1234.500 2.000 30.250 7 ", 0) == 0 && record(p).size() == kRecord);
+	p.age_ms = kLateMs;
+	CHECK(record(p).rfind("7 2 ", 0) == 0);
+	p.pos[0] = p.pos[1] = p.pos[2] = 1e300; // no world has it: no place, and never a longer record
+	CHECK(record(p).rfind("0 0 ", 0) == 0 && record(p).size() == kRecord);
+
+	CHECK(file_ok("C:\\Temp\\astra-gather-Game.txt") && file_ok("Z:/tmp/astra-gather-1.txt"));
+	for (const char *no : {"astra-gather-1.txt", "C:\\Temp\\notes.txt", "C:\\Temp\\astra-gather-1.exe", "\\\\host\\share\\astra-gather-1.txt",
+			 "C:\\Temp\\astra-gather-1.txt\\x", "C:\\Temp\\astra-gather-1:s.txt", ""})
+		CHECK(!file_ok(no));
+}
+
 static void test_lines()
 {
 	Recorder r;
@@ -191,6 +223,10 @@ static void test_lines()
 	CHECK(!parse(r, "F 0 0 0 0") && !parse(r, "F 0 0 0 2") && !parse(r, "F 0 0 nan 1")); // no turn at all, or far off one
 	CHECK(parse(r, "G 1.5 2 -3") && r.calls.back() == "look" && near(r.pos[0], 1.5) && near(r.pos[2], -3));
 	CHECK(parse(r, "G") && r.calls.back() == "look-none");
+	CHECK(parse(r, "D") && r.calls.back() == "cut" && !parse(r, "D 1"));
+	CHECK(parse(r, "S C:\\Users\\a b\\Temp\\astra-gather-Some Game.txt\r") && r.calls.back() == "gather_file" &&
+		r.a == "C:\\Users\\a b\\Temp\\astra-gather-Some Game.txt"); // spaces kept
+	CHECK(!parse(r, "S") && !parse(r, ("S " + std::string(600, 'a')).c_str()));
 	CHECK(!parse(r, "G 1 2") && !parse(r, "G 1 2 3 4") && !parse(r, "G 1 nan 3"));
 	CHECK(parse(r, "K seated 1") && r.calls.back() == "param" && r.a == "seated" && near(r.value, 1));
 	CHECK(parse(r, "K vspeed -2.5") && near(r.value, -2.5));
@@ -459,6 +495,19 @@ static void test_provider()
 		fs.set_look(good);
 		fs.set_look(nullptr);
 		CHECK(!fs.look_now(head));
+		// where she gathers: one number for each, gone with the end of it and with a new frame
+		CHECK(fs.gather_now(0).n == 0);
+		fs.set_gather(good, fs.frame_epoch, 1000);
+		const gather_rules::Point at = fs.gather_now(1400);
+		CHECK(at.n == 1 && at.pos[0] == 1 && at.pos[2] == 3 && at.age_ms == 400 && gather_rules::state_of(at) == gather_rules::kGo);
+		CHECK(gather_rules::state_of(fs.gather_now(1500)) == gather_rules::kLate && fs.gather_now(9000).n == 1);
+		fs.set_gather(good, fs.frame_epoch, 9000); // no end between them: a new one all the same
+		CHECK(fs.gather_now(9000).n == 2 && gather_rules::state_of(fs.gather_now(9000)) == gather_rules::kGo);
+		fs.rebase(nullptr);
+		CHECK(fs.gather_now(9000).n == 0);
+		fs.set_gather(good, fs.frame_epoch, 9000);
+		fs.set_gather(nullptr, 0, 9001);
+		CHECK(fs.gather_now(9001).n == 0);
 		// q and -q are one turn: kept with w >= 0
 		const float minus[4] = {0, -h, 0, -c};
 		float back[4];
@@ -1630,6 +1679,10 @@ static void test_hello_rules()
 			CHECK(p.w >= 16 && p.h >= 16 && p.w <= hello_rules::kMaxW && p.h <= hello_rules::kMaxH && p.w <= std::max(w, 16) && p.h <= std::max(h, 16));
 		}
 
+	// a provider that puts her where her star is says so, before the token; any other's hello is as it was
+	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "t0k", Size{}, true) ==
+		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"caps\":[\"gather\"],\"token\":\"t0k\"}");
 	// the hello's bytes: her feet's and head's bones and `want` after `crop`, the token last; no `want` before the back buffer
 	// is known
 	CHECK(hello_rules::hello("ScarletSkips", "0.2.0", "astra.unreal", "", Size{ 2560, 1440 }) ==
@@ -3126,6 +3179,7 @@ static void test_reshade_keys()
 int main(int argc, char **argv)
 {
 	test_lines();
+	test_gather();
 	test_provider();
 	test_view();
 	test_camera_pace();
