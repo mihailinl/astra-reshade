@@ -69,6 +69,8 @@ namespace enginelink
 		bool g_delayAuto = true;                       // measure camera_delay instead of asking the user to guess it (ReShade.ini "CameraDelayAuto")
 		camera_pace::PushPace g_pace;
 		uint64_t g_lastPushIdx = ~uint64_t(0); // the provider camera ring index last seen, to detect a new push
+		camera_pace::FrameLock g_frameLock;
+		unsigned long long g_byFrame = 0, g_byAge = 0; // how the presented camera was chosen, since the last line about it
 		ULONGLONG g_nextDelayLog = 0;           // throttled: the measured delay (ms) and the picked camera's age
 		float g_size = 1.0f;
 		bool g_enabled = true;
@@ -362,6 +364,7 @@ namespace enginelink
 		{
 			g_pace.tick(newest.index != g_lastPushIdx, now);
 			g_lastPushIdx = newest.index;
+			g_frameLock.tick(newest.frame);
 		}
 
 		if (!g_opened)
@@ -620,13 +623,18 @@ namespace enginelink
 		// least `delay_ms` OLD - MEASURED in wall-clock time (camera_pace.h) unless the user pinned a value (also
 		// ms) on the overlay's slider; never several pushes of lag just because the provider pushes rarely
 		const int delay_ms = g_delayAuto ? g_pace.target_age_ms() : std::clamp(g_delay, 0, camera_pace::kAgeCeilingMs);
-		if (presented_now || !ps.cameras.get_by_age(now, delay_ms, shown))
+		uint64_t frame_shown = 0;
+		const bool by_frame = !presented_now && g_delayAuto && g_frameLock.shown(frame_shown) && ps.cameras.get_by_frame(frame_shown, shown);
+		if (!by_frame && (presented_now || !ps.cameras.get_by_age(now, delay_ms, shown)))
 			shown = newest;
+		if (!presented_now)
+			++(by_frame ? g_byFrame : g_byAge);
 		if (!presented_now && GetTickCount64() >= g_nextDelayLog)
 		{
 			g_nextDelayLog = GetTickCount64() + 10000;
-			logf("link: camera delay %d ms (auto %s), the picture's camera is %lld ms old", delay_ms, g_delayAuto ? "on" : "off",
-				(long long)(now - shown.at_ms));
+			logf("link: camera delay %d ms (auto %s), the picture's camera is %lld ms old, %lld frames back; by its frame %llu times, by its age %llu",
+				delay_ms, g_delayAuto ? "on" : "off", (long long)(now - shown.at_ms), (long long)(newest.index - shown.index), g_byFrame, g_byAge);
+			g_byFrame = g_byAge = 0;
 		}
 		const float tan_shown = view::tan_half_vertical(shown.fov_deg, shown.fov_horizontal != 0, shown.aspect > 0.0f ? shown.aspect : bb_aspect);
 		view::Pose host;

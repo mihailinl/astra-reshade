@@ -259,6 +259,24 @@ namespace provider
 			return false;
 		}
 
+		/// The camera of the provider's frame `frame`, or the newest one before it (a frame it sent none for). False: that
+		/// frame is over, or older than every camera held.
+		bool get_by_frame(uint64_t frame, Camera &out) const
+		{
+			for (uint64_t back = 0; back < kSlots - 2; ++back)
+			{
+				Camera c;
+				if (!get(back, c))
+					return false;
+				if (c.frame <= frame)
+				{
+					out = c;
+					return frame - c.frame < kSlots;
+				}
+			}
+			return false;
+		}
+
 	private:
 		std::mutex m_push;
 		std::atomic<uint64_t> m_count{0};

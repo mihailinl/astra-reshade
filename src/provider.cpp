@@ -6,6 +6,7 @@
 #include "provider.h"
 #include <windows.h>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 
 namespace provider
@@ -18,7 +19,9 @@ namespace provider
 
 	int64_t now_ms()
 	{
-		return int64_t(GetTickCount64());
+		// (not GetTickCount64: it goes in steps of 16 ms, longer than a frame at 85 frames a second, and the camera "a frame
+		// old" was then another one in two frames out of five: she jerked at every turn of the view)
+		return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 	}
 
 	unsigned long long refused()

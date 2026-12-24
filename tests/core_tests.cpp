@@ -593,6 +593,111 @@ static bool faulting_copy(void *, const void *, size_t)
 	return false;
 }
 
+/// camera_pace::FrameLock: at 100 frames a second, with uneven frames, long ones, and pushes now and then on the other side
+/// of her pass, the camera shown is the same one frame back at every present. By its age it is not, on the fine clock either.
+static void test_frame_lock()
+{
+	const auto play = [](int64_t clock_step, double after, int &by_frame_wrong, int &by_age_wrong) {
+		provider::CameraRing ring;
+		camera_pace::FrameLock lock;
+		camera_pace::PushPace pace;
+		double t = 5000;
+		const auto clock = [&](double at) { return int64_t(at) / clock_step * clock_step; };
+		uint64_t seen = ~uint64_t(0);
+		by_frame_wrong = by_age_wrong = 0;
+		for (int i = 0; i < 3000; ++i)
+		{
+			const double step = i % 97 == 50 ? 34 : 10 + (i * 7 % 5 - 2) * 1.5; // 7..13 ms, now and then a long one
+			const bool late = i % 40 == 7;                                     // this frame's push comes after her pass
+			provider::Camera c;
+			c.frame = 1000 + i;
+			c.at_ms = clock(t);
+			if (!late)
+				ring.push(c);
+			provider::Camera newest, shown;
+			const int64_t now = clock(t + after);
+			if (ring.get(0, newest))
+			{
+				pace.tick(newest.index != seen, now);
+				seen = newest.index;
+				lock.tick(newest.frame);
+				uint64_t frame = 0;
+				if (i > 100)
+				{
+					const uint64_t right = 1000 + i - 1;
+					by_frame_wrong += !(lock.shown(frame) && ring.get_by_frame(frame, shown) && shown.frame == right);
+					by_age_wrong += !(ring.get_by_age(now, pace.target_age_ms(), shown) && shown.frame == right);
+				}
+			}
+			if (late)
+				ring.push(c);
+			t += step;
+		}
+	};
+	int by_frame = 0, by_age = 0;
+	play(16, 4, by_frame, by_age);
+	CHECK(by_frame == 0 && by_age > 800); // of 2899: GetTickCount64
+	play(1, 1, by_frame, by_age);
+	CHECK(by_frame == 0 && by_age > 200); // ...a fine clock, and the pushes come right before her pass
+
+	// a provider that pushes every third present, and a game that presents each frame twice: no usual difference, the age decides
+	for (const bool twice : {false, true})
+	{
+		camera_pace::FrameLock lock;
+		int known = 0;
+		for (int i = 0; i < 600; ++i)
+		{
+			lock.tick(uint64_t(1000 + (twice ? i / 2 : i / 3)));
+			uint64_t frame;
+			known += lock.shown(frame);
+		}
+		CHECK(known == 0);
+	}
+	// one present more than frames (a loading screen): the new difference within a quarter of a second, and never none
+	{
+		camera_pace::FrameLock lock;
+		int wrong = 0;
+		for (int i = 0; i < 200; ++i)
+		{
+			const uint64_t newest = uint64_t(1000 + i - (i >= 100 ? 1 : 0));
+			lock.tick(newest);
+			uint64_t frame = 0;
+			wrong += i >= 24 && !(lock.shown(frame) && frame == newest - 1);
+		}
+		CHECK(wrong > 0 && wrong <= 25);
+	}
+	// frames the game made and never presented (a hitch): never more than two frames back, and the usual one again soon
+	for (const int lost : {1, 2, 5, 12})
+	{
+		camera_pace::FrameLock lock;
+		int by_age = 0, two_back = 0, further = 0;
+		for (int i = 0; i < 300; ++i)
+		{
+			const uint64_t newest = uint64_t(1000 + i + (i >= 200 ? lost : 0));
+			lock.tick(newest);
+			uint64_t frame = 0;
+			if (i < 24)
+				continue;
+			if (!lock.shown(frame))
+				++by_age;
+			else if (frame != newest - 1)
+				++(frame == newest - 2 ? two_back : further);
+		}
+		CHECK(further == 0 && by_age + two_back > 0 && by_age + two_back <= 24);
+		CHECK((lost == 1) == (two_back > 0));
+	}
+	// a frame with no camera of its own takes the one before it; one long gone takes none
+	{
+		provider::CameraRing ring;
+		provider::Camera c, out;
+		for (const uint64_t f : {10, 11, 13, 14})
+			c.frame = f, ring.push(c);
+		CHECK(ring.get_by_frame(12, out) && out.frame == 11);
+		CHECK(ring.get_by_frame(14, out) && out.frame == 14);
+		CHECK(!ring.get_by_frame(9, out) && !ring.get_by_frame(90, out));
+	}
+}
+
 /// camera_pace::PushPace: the measured camera_delay, in MILLISECONDS (0.2.5's fix of a 0.2.4 bug - "she
 /// trails a camera turn by ~500 ms" in Poppy Playtime). 0.2.4's PushPace measured a RATE (presented frames
 /// per push) but link.cpp fed it straight into CameraRing::get() as a push-COUNT index, so the wall-clock
@@ -3129,6 +3234,7 @@ int main(int argc, char **argv)
 	test_provider();
 	test_view();
 	test_camera_pace();
+	test_frame_lock();
 	test_ring();
 	test_carry();
 	test_carry_over_a_hitch();
