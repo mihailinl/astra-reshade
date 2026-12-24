@@ -295,6 +295,18 @@ bool rect_uv(float2 uv, out float2 r)
 	return all(r >= 0.0) && all(r <= 1.0);
 }
 
+/// Her picture ends where the screen did when it was drawn; the camera has moved a few pixels since, and past that edge
+/// there is nothing of her: her legs ended in a straight line above the bottom of the screen while the camera settled (The
+/// Witcher 3, 9 to 23 px of 1440). Past it by up to kPastEdge the edge's own row or column is her still. False: further off.
+static const float kPastEdge = 0.04; // ndc: 29 px of 1440, 51 of 2560
+bool on_her_picture(inout float2 ndc)
+{
+	if (any(abs(ndc) > 1.0 + kPastEdge))
+		return false;
+	ndc = clamp(ndc, -0.9995, 0.9995);
+	return true;
+}
+
 /// Her depth (metres) at a point of the whole picture; 1e9 where she isn't.
 float her_depth(float2 uv)
 {
@@ -362,8 +374,8 @@ bool reproject(float2 uv, float zFar, out float2 suv, out float zs)
 		const float3 pm = warp_point(ray * z);
 		if (pm.z > -1e-3)
 			continue;
-		const float2 n = pm.xy / -pm.z / scale;
-		if (any(abs(n) > 1.0))
+		float2 n = pm.xy / -pm.z / scale;
+		if (!on_her_picture(n))
 			continue;
 		const float zmv = her_depth(src_uv(n, planes));
 		if (zmv > -pm.z + 0.03)
@@ -377,8 +389,9 @@ bool reproject(float2 uv, float zFar, out float2 suv, out float zs)
 		{
 			const float mid = 0.5 * (lo + hi);
 			const float3 mb = warp_point(ray * mid);
-			const float2 nb = mb.xy / -mb.z / scale;
-			const float zb = mb.z < -1e-3 && all(abs(nb) <= 1.0) ? her_depth(src_uv(nb, planes)) : 1e9;
+			float2 nb = mb.xy / -mb.z / scale;
+			const bool on = on_her_picture(nb);
+			const float zb = mb.z < -1e-3 && on ? her_depth(src_uv(nb, planes)) : 1e9;
 			if (zb > -mb.z + 0.03)
 				lo = mid;
 			else
@@ -386,8 +399,9 @@ bool reproject(float2 uv, float zFar, out float2 suv, out float zs)
 		}
 		{
 			const float3 mh = warp_point(ray * hi);
-			const float2 nh = mh.xy / -mh.z / scale;
-			const float zh2 = mh.z < -1e-3 && all(abs(nh) <= 1.0) ? her_depth(src_uv(nh, planes)) : 1e9;
+			float2 nh = mh.xy / -mh.z / scale;
+			const bool on = on_her_picture(nh);
+			const float zh2 = mh.z < -1e-3 && on ? her_depth(src_uv(nh, planes)) : 1e9;
 			if (zh2 > 1e8 || -mh.z - zh2 > ReprojectThickness)
 			{
 				zprev = z;
@@ -400,14 +414,15 @@ bool reproject(float2 uv, float zFar, out float2 suv, out float zs)
 		{
 			const float3 mh = warp_point(ray * hi);
 			ndc = mh.xy / -mh.z / scale;
+			on_her_picture(ndc);
 		}
 		for (int k = 0; k < AstraLoops.z; ++k)
 		{
 			const float3 mk = warp_point(ray * zg);
 			if (mk.z > -1e-3)
 				break;
-			const float2 nk = mk.xy / -mk.z / scale;
-			if (any(abs(nk) > 1.0))
+			float2 nk = mk.xy / -mk.z / scale;
+			if (!on_her_picture(nk))
 				break;
 			const float zk = her_depth(src_uv(nk, planes));
 			if (zk > 1e8)
