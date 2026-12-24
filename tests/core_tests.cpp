@@ -2,6 +2,7 @@
 // camera math and the frame-ring reader (crop included). Run: tests/run.sh (any Linux/macOS clang++ or g++).
 #include "carry.h"
 #include "camera_pace.h"
+#include "config.h"
 #include "config_rules.h"
 #include "cue_rules.h"
 #include "feet_rules.h"
@@ -3228,6 +3229,13 @@ static void test_config_rules()
 	CHECK(config_rules::pick_bridge({ src(L"a", true, L"65535", L"") }).port == 65535);
 	CHECK(config_rules::clean_token(L" a\"b\\c\x01" L"d\x7f" L"e ") == "abcde");
 	CHECK(config_rules::clean_token(std::wstring(400, L'z')).size() == 256);
+	// [tone] Path's word: present and upscaler in any case, anything else is the default
+	for (const wchar_t *word : { L"present", L"Present", L"PRESENT" })
+		CHECK(config::tone_path_of(word) == 1);
+	CHECK(config::tone_path_of(L"upscaler") == 2 && config::tone_path_of(L"Upscaler") == 2);
+	for (const wchar_t *word : { L"", L"auto", L"presents", L"presen", L"1", L"\x43f\x440\x435" })
+		CHECK(config::tone_path_of(word) == 0);
+	CHECK(config::Settings().tone_path == 0);
 
 	// ReShade.ini's lists through its API: elements each ended by '\0'
 	const char raw[] = ".\\a\\**\0.\\b\0";
