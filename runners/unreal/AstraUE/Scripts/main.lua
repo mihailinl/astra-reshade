@@ -1225,21 +1225,43 @@ function M.keeps_clear(nearest, apart, keep, ds)
     return nearest >= math.min(apart, keep + M.STROLL_CLEAR * ds) - 5
 end
 
+--- Filmed from behind him (p.lens off him), a stroll ends where he sees her: within PICTURE_IN degrees of the camera's
+--- line to him, no nearer the camera than PICTURE_NEAR, its straight way no nearer it than PICTURE_CLEAR (or than she
+--- stands). A camera nearer him than that is his own eyes, or pressed to his back by a wall: he turns his head, any
+--- place will do. Without it she strolled off behind the camera and stood there, out of sight (The Witcher 3: every
+--- sixth moment of his standing).
+M.PICTURE_IN, M.PICTURE_NEAR, M.PICTURE_CLEAR = 35.0, 200.0, 110.0
+function M.filmed(p, ds)
+    return p.lens ~= nil and hypot(p.x - p.lens.x, p.y - p.lens.y) >= M.PICTURE_CLEAR * ds
+end
+function M.stroll_in_picture(s, p, x, y, ds)
+    if not M.filmed(p, ds) then return true end
+    local cx, cy = p.lens.x, p.lens.y
+    local lx, ly, dx, dy = p.x - cx, p.y - cy, x - cx, y - cy
+    local d = hypot(dx, dy)
+    if not (d >= M.PICTURE_NEAR * ds and (dx * lx + dy * ly) / (d * hypot(lx, ly)) >= math.cos(math.rad(M.PICTURE_IN))) then return false end
+    local sx, sy = x - s.x, y - s.y
+    local u = clamp(((cx - s.x) * sx + (cy - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
+    return hypot(s.x + sx * u - cx, s.y + sy * u - cy) >= math.min(hypot(s.x - cx, s.y - cy), M.PICTURE_CLEAR * ds) - 5
+end
+
 --- A spot to stroll to: around him, out of his personal space, within roam_radius, more often where he looks (60 %:
 --- within 75 degrees of it), at least 1.5 m from where she stands, and never one whose straight way passes inside his
 --- personal space (round him, not through him: Unity's capsule slid round his collider, here nothing stands for him).
---- A wall on the way is the sweep's (and the stuck rule's: the stroll just ends).
+--- In the picture, when he is filmed from behind (M.stroll_in_picture; most spots are not, so more are drawn). A wall on
+--- the way is the sweep's (and the stuck rule's: the stroll just ends).
 local function pick_roam(s, p, keep, roam_radius, ds)
     local nearer = math.max(keep * 1.2, 100 * ds)
     if roam_radius <= nearer then return false end
-    for _ = 1, 12 do
+    for _ = 1, M.filmed(p, ds) and 40 or 12 do
         local a = math.rad(p.yaw + (rand01(s) < 0.6 and range(s, -75, 75) or range(s, -180, 180)))
         local r = range(s, nearer, roam_radius)
         local x, y = p.x + math.cos(a) * r, p.y + math.sin(a) * r
         local sx, sy = x - s.x, y - s.y
         if hypot(sx, sy) >= 150 * ds then
             local u = clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
-            if M.keeps_clear(hypot(s.x + sx * u - p.x, s.y + sy * u - p.y), hypot(s.x - p.x, s.y - p.y), keep, ds) then
+            if M.keeps_clear(hypot(s.x + sx * u - p.x, s.y + sy * u - p.y), hypot(s.x - p.x, s.y - p.y), keep, ds)
+                and M.stroll_in_picture(s, p, x, y, ds) then
                 s.roam_x, s.roam_y = x, y
                 s.roam_speed = stroll_pace(s)
                 s.roam_left = 10
