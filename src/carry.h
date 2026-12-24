@@ -184,4 +184,24 @@ namespace carry
 		}
 		return c;
 	}
+
+	constexpr double kFlownMostS = 0.1;
+
+	/// The same for a picture she is a STAR in: her body is hidden and goes its own way, so the picture goes with the star,
+	/// at the star's own speed. `at` (absolute) and `vel` (m/s) are the star's in the picture, in the coordinates of `then`;
+	/// `age_s` is from the picture's camera to the presented one (below 0: the picture is the newer of the two).
+	inline Carry flown(const Seen &then, const Seen &now, const double at[3], const float vel[3], double age_s)
+	{
+		// (new coordinates: renamed as her feet are)
+		const Carry renamed = then.epoch == now.epoch ? Carry{} : since(then, now);
+		Carry c = renamed;
+		std::copy(at, at + 3, c.from);
+		renamed.point(at, c.to);
+		float v[3];
+		renamed.dir(vel, v);
+		const double age = std::clamp(age_s, -kFlownMostS, kFlownMostS);
+		for (int i = 0; i < 3; ++i)
+			c.to[i] += double(v[i]) * age;
+		return c;
+	}
 }
