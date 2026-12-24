@@ -3341,6 +3341,23 @@ do
         end
         check(seen >= 10 and out == 0, string.format("away: filmed, each rest is in the picture (%d rests, %d out of it)", seen, out))
         check(hidden == 0, string.format("away: a wall behind his camera is no place to rest at (%d of 8)", hidden))
+        -- she stands behind his camera: her way to the place does not brush past it
+        local went, past = 0, 0
+        for seed = 1, 400 do
+            local h = { scale = 1, x = -640, y = 60, z = 0, ground = 0, rng = seed * 7919 }
+            local p = { x = 0, y = 0, z = 0 }
+            filmed(p)
+            local to = M.find_floor(h, p, nil, function() return 0 end, M.KEEP, 500, false, 1)
+            if to ~= nil then
+                went = went + 1
+                local near = math.huge
+                for i = 0, 200 do
+                    near = math.min(near, math.sqrt((h.x + (to.x - h.x) * i / 200 + 400) ^ 2 + (h.y + (to.y - h.y) * i / 200) ^ 2))
+                end
+                if near < M.PICTURE_CLEAR - 6 then past = past + 1 end
+            end
+        end
+        check(went >= 20 and past == 0, string.format("away: her way to a rest keeps off his camera (%d ways, %d past it)", went, past))
     end
     -- on the lid of a box: no room to sit, and she does not choose it; on the floor she does
     local lid = function(x, y) return math.max(math.abs(x - 200), math.abs(y)) < 15 and 18 or 0 end
