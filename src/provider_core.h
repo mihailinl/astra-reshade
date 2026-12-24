@@ -24,6 +24,7 @@ namespace provider
 		uint64_t index = 0;      // the add-on's: the how-many-th camera written (ring position)
 		int64_t at_ms = 0;       // when it arrived (the add-on's clock)
 		double at_s = 0;         // the same, seconds of a clock without at_ms's 16 ms steps (now_s): for a speed over a time
+		double game_s = std::numeric_limits<double>::quiet_NaN(); // the game's own clock at this camera, real seconds (NaN: not told)
 		double pos[3] = {};      // glTF world, metres
 		float fwd[3] = {0, 0, -1}, up[3] = {0, 1, 0};
 		float fov_deg = 60.0f;
@@ -258,6 +259,24 @@ namespace provider
 					continue;
 				out = c;
 				return true;
+			}
+			return false;
+		}
+
+		/// The camera of the provider's frame `frame`, or the newest one before it (a frame it sent none for). False: that
+		/// frame is over, or older than every camera held.
+		bool get_by_frame(uint64_t frame, Camera &out) const
+		{
+			for (uint64_t back = 0; back < kSlots - 2; ++back)
+			{
+				Camera c;
+				if (!get(back, c))
+					return false;
+				if (c.frame <= frame)
+				{
+					out = c;
+					return frame - c.frame < kSlots;
+				}
 			}
 			return false;
 		}

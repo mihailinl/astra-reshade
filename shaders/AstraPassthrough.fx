@@ -106,6 +106,7 @@ uniform bool AstraOccluderActive = false; // set by the integration: the other c
 // and it unrolls every loop it can count - minutes for the march below. A count read from a uniform keeps each a real
 // loop on every compiler (tools/winecheck.sh compiles this effect with Wine's).
 uniform int3 AstraLoops < hidden = true; > = int3(24, 7, 3); // march steps, halvings, settling steps
+uniform int3 AstraCounts < hidden = true; > = int3(48, 64, 36); // PS_FogParams' blocks; PS_HerDepth's points across, down
 
 // [tone] Exposure: her brightness in the game's scene, before its tone curve (1: as her engine drew her)
 uniform float ToneExposure < hidden = true; > = 1.0;
@@ -1010,7 +1011,7 @@ float4 PS_FogParams(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	{
 		float least = 1e4;
 		int at = 0;
-		for (int i = 0; i < 48; ++i)
+		for (int i = 0; i < AstraCounts.x; ++i)
 			if (bound[i] < least)
 			{
 				least = bound[i];
@@ -1118,8 +1119,8 @@ float bias_share(float2 uv, float z)
 float4 PS_HerDepth(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
 	float sum = 0.0, n = 0.0;
-	for (int y = 0; y < 36; ++y)
-		for (int x = 0; x < 64; ++x)
+	for (int y = 0; y < AstraCounts.z; ++y)
+		for (int x = 0; x < AstraCounts.y; ++x)
 		{
 			const float4 at = tex2Dlod(sAstraHerAt, float4((float2(x, y) + 0.5) / float2(64.0, 36.0), 0, 0));
 			if (at.w > 0.5 && at.z > HER_DEPTH_NEAR && at.z < 1e8)

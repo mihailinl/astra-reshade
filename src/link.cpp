@@ -7,6 +7,7 @@
 #include "layer.h"
 #include "log.h"
 #include "outbox.h"
+#include "pipe.h"
 #include "provider.h"
 #include "ws.h"
 #include <windows.h>
@@ -24,7 +25,7 @@ namespace enginelink
 {
 	namespace
 	{
-		constexpr const char *kFoundation = "0.3.3";       // this add-on's version, told to the engine
+		constexpr const char *kFoundation = "0.3.4";       // this add-on's version, told to the engine
 		constexpr double kRebase = 1500.0;                 // move the floating origin when she is this far from it
 		constexpr float kFar = 300.0f;                     // she is never far: a short depth range keeps it precise
 		constexpr int64_t kStaleMs = 300;                  // a provider silent this long: she is hidden
@@ -73,6 +74,8 @@ namespace enginelink
 		bool g_delayAuto = true;                       // measure camera_delay instead of asking the user to guess it (ReShade.ini "CameraDelayAuto")
 		camera_pace::PushPace g_pace;
 		uint64_t g_lastPushIdx = ~uint64_t(0); // the provider camera ring index last seen, to detect a new push
+		camera_pace::FrameLock g_frameLock;
+		unsigned long long g_byFrame = 0, g_byAge = 0; // how the presented camera was chosen, since the last line about it
 		ULONGLONG g_nextDelayLog = 0;           // throttled: the measured delay (ms) and the picked camera's age
 		float g_size = 1.0f;
 		bool g_enabled = true;
@@ -90,12 +93,14 @@ namespace enginelink
 			carry::Seen her;           // where she was when it was sent
 			double origin[3] = {};     // the floating origin then (the engine's world = absolute - origin)
 			double at_s = 0;           // when the provider gave it (Camera::at_s)
+			double game_s = 0;         // the game's own clock then (Camera::game_s)
 		};
 		constexpr unsigned kHistory = 64;
 		History g_history[kHistory];
 		carry::Seen g_shown;        // her in the picture of the camera being presented (or the newest sent)
 		bool g_shownSet = false;
 		double g_shownAt = 0;       // when the provider gave the camera being presented (Camera::at_s)
+		double g_shownGame = 0;     // the game's own clock at it (Camera::game_s)
 		carry::Track g_track;       // (under g_historyLock)
 		ULONGLONG g_nextLeftLog = 0; // (under g_historyLock)
 		std::mutex g_historyLock;
@@ -174,6 +179,26 @@ namespace enginelink
 				map_again("the hello asking for a larger ring could not be queued");
 		}
 
+		/// The pipe \\.\pipe\astra-provider-rests, there while her engine does the rests and gone otherwise. Nothing is
+		/// said over it and nobody serves it: a provider at the pipe can only write (a read would hold its game up), but
+		/// it sees at once whether a name is there.
+		void rests_sign(bool on)
+		{
+			static HANDLE sign = INVALID_HANDLE_VALUE;
+			if (on == (sign != INVALID_HANDLE_VALUE))
+				return;
+			if (!on)
+			{
+				CloseHandle(sign);
+				sign = INVALID_HANDLE_VALUE;
+				return;
+			}
+			sign = CreateNamedPipeW(ASTRA_PROVIDER_PIPE L"-rests", PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+				PIPE_UNLIMITED_INSTANCES, 0, 0, 0, nullptr);
+			if (sign == INVALID_HANDLE_VALUE)
+				logf("link: the sign that she can rest cannot be put up (error %lu)", GetLastError());
+		}
+
 		/// The engine refused this connection's hello (an `error` before any reply: its games paused after a crash, a
 		/// wrong token). It closes the socket and the client would reconnect at once - so the socket is stopped and
 		/// started again when the back-off ends (2 s, doubling to 30 s).
@@ -185,6 +210,7 @@ namespace enginelink
 			if (g_stopper.joinable())
 				g_stopper.join();
 			g_parked = true;
+			rests_sign(false);
 			g_stopper = std::thread([] { g_ws.stop(); });
 		}
 
@@ -222,6 +248,7 @@ namespace enginelink
 			provider::state().touch_taken = g_capsTouch;
 			const hello_rules::Reply reply = hello_rules::read_reply(m);
 			g_bonesRev = reply.bones_rev;
+			rests_sign(reply.rests);
 			g_asked.answered(reply);
 			g_backoff.answered();
 			g_helloUnanswered = false;
@@ -305,6 +332,7 @@ namespace enginelink
 		if (g_stopper.joinable())
 			g_stopper.join();
 		g_ws.stop();
+		rests_sign(false);
 		g_opened = false; // the next start() re-arms the camera gate (passes at once if a camera already came)
 	}
 
@@ -368,6 +396,7 @@ namespace enginelink
 		{
 			g_pace.tick(newest.index != g_lastPushIdx, now);
 			g_lastPushIdx = newest.index;
+			g_frameLock.tick(newest.frame);
 		}
 
 		if (!g_opened)
@@ -398,6 +427,7 @@ namespace enginelink
 		if (!g_ws.connected())
 		{
 			g_answered = false;
+			rests_sign(false);
 			ps.set_gather(nullptr, 0, now);
 			return;
 		}
@@ -432,6 +462,7 @@ namespace enginelink
 			g_cutsKnown = false;
 			provider::state().set_gather(nullptr, 0, now);
 			provider::state().touch_taken = false;
+			rests_sign(false);
 			g_bonesRev = 0;
 			g_timeSaid = std::numeric_limits<float>::quiet_NaN();
 			g_touchSaid = false;
@@ -611,6 +642,7 @@ namespace enginelink
 			g_track.next(h.her);
 			std::copy(g_origin, g_origin + 3, h.origin);
 			h.at_s = newest.at_s;
+			h.game_s = newest.game_s;
 		}
 
 		// the provider's animation cues, AFTER this connection's first camera and once her engine has answered
@@ -635,13 +667,18 @@ namespace enginelink
 		// least `delay_ms` OLD - MEASURED in wall-clock time (camera_pace.h) unless the user pinned a value (also
 		// ms) on the overlay's slider; never several pushes of lag just because the provider pushes rarely
 		const int delay_ms = g_delayAuto ? g_pace.target_age_ms() : std::clamp(g_delay, 0, camera_pace::kAgeCeilingMs);
-		if (presented_now || !ps.cameras.get_by_age(now, delay_ms, shown))
+		uint64_t frame_shown = 0;
+		const bool by_frame = !presented_now && g_delayAuto && g_frameLock.shown(frame_shown) && ps.cameras.get_by_frame(frame_shown, shown);
+		if (!by_frame && (presented_now || !ps.cameras.get_by_age(now, delay_ms, shown)))
 			shown = newest;
+		if (!presented_now)
+			++(by_frame ? g_byFrame : g_byAge);
 		if (!presented_now && GetTickCount64() >= g_nextDelayLog)
 		{
 			g_nextDelayLog = GetTickCount64() + 10000;
-			logf("link: camera delay %d ms (auto %s), the picture's camera is %lld ms old", delay_ms, g_delayAuto ? "on" : "off",
-				(long long)(now - shown.at_ms));
+			logf("link: camera delay %d ms (auto %s), the picture's camera is %lld ms old, %lld frames back; by its frame %llu times, by its age %llu",
+				delay_ms, g_delayAuto ? "on" : "off", (long long)(now - shown.at_ms), (long long)(newest.index - shown.index), g_byFrame, g_byAge);
+			g_byFrame = g_byAge = 0;
 		}
 		const float tan_shown = view::tan_half_vertical(shown.fov_deg, shown.fov_horizontal != 0, shown.aspect > 0.0f ? shown.aspect : bb_aspect);
 		view::Pose host;
@@ -659,6 +696,7 @@ namespace enginelink
 			g_shownSet = at.id != 0;
 			g_shown = at.her;
 			g_shownAt = shown.at_s;
+			g_shownGame = shown.game_s;
 		}
 		layer::expect_frame(want);
 	}
@@ -700,7 +738,7 @@ namespace enginelink
 		if (h.id != cam_id || !g_shownSet)
 			return false;
 		const double at[3] = {pos[0] + h.origin[0], pos[1] + h.origin[1], pos[2] + h.origin[2]};
-		out = carry::flown(h.her, g_shown, at, vel, g_shownAt - h.at_s);
+		out = carry::flown(h.her, g_shown, at, vel, carry::between(h.at_s, g_shownAt, h.game_s, g_shownGame));
 		return true;
 	}
 

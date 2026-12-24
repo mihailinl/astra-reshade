@@ -61,6 +61,8 @@ struct Recorder : lines::Sink
 	unsigned long long frame = 0;
 	int horizontal = -1, airborne = -1;
 	std::string a, b;
+	double clock_s = std::numeric_limits<double>::quiet_NaN();
+	void clock(double s) override { clock_s = s; }
 	void camera(unsigned long long f, const double p[3], const float fw[3], const float u[3], float fv, int h, float asp, float n, float fa) override
 	{
 		calls.push_back("camera");
@@ -200,7 +202,9 @@ static void test_lines()
 		r.horizontal == 1 && near(r.aspect, 1.7778) && near(r.near_m, 0.1) && r.far_m == 0.0f); // no far: an infinite projection
 	CHECK(parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 4000"));
 	CHECK(r.calls.back() == "camera" && near(r.near_m, 0.2) && near(r.far_m, 4000));
-	CHECK(!parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 4000 1")); // a field too many
+	CHECK(std::isnan(r.clock_s));
+	CHECK(parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 0 1234.56789") && near(r.clock_s, 1234.56789)); // the game's clock
+	CHECK(!parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 4000 1 1")); // a field too many
 	CHECK(!parse(r, "C 42 0 0 0 0 0 -1 0 1 0 45 v 0 0.2 far"));
 	CHECK(parse(r, "C 43 0 0 0 0 0 -1 0 1 0 60 v 0 0\r"));
 	CHECK(r.horizontal == 0 && r.frame == 43);
@@ -643,6 +647,111 @@ static bool faulting_copy(void *, const void *, size_t)
 	return false;
 }
 
+/// camera_pace::FrameLock: at 100 frames a second, with uneven frames, long ones, and pushes now and then on the other side
+/// of her pass, the camera shown is the same one frame back at every present. By its age it is not, on the fine clock either.
+static void test_frame_lock()
+{
+	const auto play = [](int64_t clock_step, double after, int &by_frame_wrong, int &by_age_wrong) {
+		provider::CameraRing ring;
+		camera_pace::FrameLock lock;
+		camera_pace::PushPace pace;
+		double t = 5000;
+		const auto clock = [&](double at) { return int64_t(at) / clock_step * clock_step; };
+		uint64_t seen = ~uint64_t(0);
+		by_frame_wrong = by_age_wrong = 0;
+		for (int i = 0; i < 3000; ++i)
+		{
+			const double step = i % 97 == 50 ? 34 : 10 + (i * 7 % 5 - 2) * 1.5; // 7..13 ms, now and then a long one
+			const bool late = i % 40 == 7;                                     // this frame's push comes after her pass
+			provider::Camera c;
+			c.frame = 1000 + i;
+			c.at_ms = clock(t);
+			if (!late)
+				ring.push(c);
+			provider::Camera newest, shown;
+			const int64_t now = clock(t + after);
+			if (ring.get(0, newest))
+			{
+				pace.tick(newest.index != seen, now);
+				seen = newest.index;
+				lock.tick(newest.frame);
+				uint64_t frame = 0;
+				if (i > 100)
+				{
+					const uint64_t right = 1000 + i - 1;
+					by_frame_wrong += !(lock.shown(frame) && ring.get_by_frame(frame, shown) && shown.frame == right);
+					by_age_wrong += !(ring.get_by_age(now, pace.target_age_ms(), shown) && shown.frame == right);
+				}
+			}
+			if (late)
+				ring.push(c);
+			t += step;
+		}
+	};
+	int by_frame = 0, by_age = 0;
+	play(16, 4, by_frame, by_age);
+	CHECK(by_frame == 0 && by_age > 800); // of 2899: GetTickCount64
+	play(1, 1, by_frame, by_age);
+	CHECK(by_frame == 0 && by_age > 200); // ...a fine clock, and the pushes come right before her pass
+
+	// a provider that pushes every third present, and a game that presents each frame twice: no usual difference, the age decides
+	for (const bool twice : {false, true})
+	{
+		camera_pace::FrameLock lock;
+		int known = 0;
+		for (int i = 0; i < 600; ++i)
+		{
+			lock.tick(uint64_t(1000 + (twice ? i / 2 : i / 3)));
+			uint64_t frame;
+			known += lock.shown(frame);
+		}
+		CHECK(known == 0);
+	}
+	// one present more than frames (a loading screen): the new difference within a quarter of a second, and never none
+	{
+		camera_pace::FrameLock lock;
+		int wrong = 0;
+		for (int i = 0; i < 200; ++i)
+		{
+			const uint64_t newest = uint64_t(1000 + i - (i >= 100 ? 1 : 0));
+			lock.tick(newest);
+			uint64_t frame = 0;
+			wrong += i >= 24 && !(lock.shown(frame) && frame == newest - 1);
+		}
+		CHECK(wrong > 0 && wrong <= 25);
+	}
+	// frames the game made and never presented (a hitch): never more than two frames back, and the usual one again soon
+	for (const int lost : {1, 2, 5, 12})
+	{
+		camera_pace::FrameLock lock;
+		int by_age = 0, two_back = 0, further = 0;
+		for (int i = 0; i < 300; ++i)
+		{
+			const uint64_t newest = uint64_t(1000 + i + (i >= 200 ? lost : 0));
+			lock.tick(newest);
+			uint64_t frame = 0;
+			if (i < 24)
+				continue;
+			if (!lock.shown(frame))
+				++by_age;
+			else if (frame != newest - 1)
+				++(frame == newest - 2 ? two_back : further);
+		}
+		CHECK(further == 0 && by_age + two_back > 0 && by_age + two_back <= 24);
+		CHECK((lost == 1) == (two_back > 0));
+	}
+	// a frame with no camera of its own takes the one before it; one long gone takes none
+	{
+		provider::CameraRing ring;
+		provider::Camera c, out;
+		for (const uint64_t f : {10, 11, 13, 14})
+			c.frame = f, ring.push(c);
+		CHECK(ring.get_by_frame(12, out) && out.frame == 11);
+		CHECK(ring.get_by_frame(14, out) && out.frame == 14);
+		CHECK(!ring.get_by_frame(9, out) && !ring.get_by_frame(90, out));
+	}
+}
+
 /// camera_pace::PushPace: the measured camera_delay, in MILLISECONDS (0.2.5's fix of a 0.2.4 bug - "she
 /// trails a camera turn by ~500 ms" in Poppy Playtime). 0.2.4's PushPace measured a RATE (presented frames
 /// per push) but link.cpp fed it straight into CameraRing::get() as a push-COUNT index, so the wall-clock
@@ -928,6 +1037,39 @@ static void test_star_carry()
 	now.turn[1] = now.turn[3] = std::sqrt(0.5f);
 	carry::flown(then, carry::seen(now, 1016), star, vel, 0.02).point(star, at);
 	CHECK(near(at[0], 590 - 0.04, 1e-3) && near(at[1], 1.5, 1e-3) && near(at[2], 5 - 3 - 0.16, 1e-3));
+}
+
+/// How old a star's picture is goes by the game's own steps. A capsule and the star beside it fall at 80 m/s; the camera
+/// comes after each step, 3 ms early or late, and the time between two arrivals is the NEXT step's.
+static void test_star_age()
+{
+	const double none = std::numeric_limits<double>::quiet_NaN();
+	CHECK(carry::between(1.0, 1.02, none, none) == 1.02 - 1.0 && carry::between(1.0, 1.02, 5.0, none) == 1.02 - 1.0);
+	CHECK(near(carry::between(1.0, 1.02, 7.0, 7.013), 0.013));
+	CHECK(near(carry::between(1.0, 1.02, 900.0, 0.5), 0.02) && near(carry::between(1.0, 1.3, 7.0, 7.1), 0.3)); // another world; a cut hitch
+	const float vel[3] = {0, -80, 0};
+	const double late[4] = {0.003, -0.003, -0.002, 0.003};
+	double game = 0, arrives = 0, worst = 0, worst_arrivals = 0;
+	double g[64], a[64];
+	for (int i = 0; i < 64; ++i)
+	{
+		g[i] = game, a[i] = arrives + late[i % 4];
+		const double step = i % 11 == 5 ? 0.033 : 0.0167; // now and then a long frame
+		arrives += i > 0 && (i - 1) % 11 == 5 ? 0.033 : 0.0167;
+		game += step;
+	}
+	const provider::Avatar her;
+	for (int i = 1; i < 64; ++i)
+	{
+		const double star[3] = {2, -80 * g[i - 1], 0};
+		double at[3];
+		const carry::Seen s = carry::seen(her, 1000);
+		carry::flown(s, s, star, vel, carry::between(a[i - 1], a[i], g[i - 1], g[i])).point(star, at);
+		worst = std::max(worst, std::abs(at[1] + 80 * g[i]));
+		carry::flown(s, s, star, vel, a[i] - a[i - 1]).point(star, at);
+		worst_arrivals = std::max(worst_arrivals, std::abs(at[1] + 80 * g[i]));
+	}
+	CHECK(worst < 0.001 && worst_arrivals > 0.25);
 }
 
 /// An older picture of her goes with her (carry.h): at any speed of hers, never over a teleport, and over a change of the
@@ -1811,7 +1953,9 @@ static void test_hello_rules()
 	hello_rules::Reply r = hello_rules::read_reply("{\"t\":\"hello\",\"v\":1,\"engine\":\"astra-avatar-engine\",\"ver\":\"0.2.0\",\"shm\":\"/dev/shm/astra-frame\","
 												   "\"maxW\":2560,\"maxH\":1440,\"views\":8,\"caps\":[\"views\",\"caster\",\"crop\",\"capture-live\",\"want\"],"
 												   "\"inbox\":\"/home/u/x\"}");
-	CHECK((r.ring == Size{ 2560, 1440 }) && r.takes_want && r.bones_rev == 0);
+	CHECK((r.ring == Size{ 2560, 1440 }) && r.takes_want && r.bones_rev == 0 && !r.rests);
+	CHECK(hello_rules::read_reply("{\"t\":\"hello\",\"caps\":[\"want\",\"rest\"]}").rests);
+	CHECK(!hello_rules::read_reply("{\"t\":\"hello\",\"caps\":[\"want\"],\"inbox\":\"\"rest\"\"}").rests);
 	r = hello_rules::read_reply("{\"t\":\"hello\",\"maxW\":1920,\"maxH\":1080,\"caps\":[\"views\",\"crop\"],\"inbox\":\"/home/u/\\\"want\\\"\"}");
 	CHECK((r.ring == Size{ 1920, 1080 }) && !r.takes_want);
 	// the bones it streams (her feet): the revision a frame's section must carry to be read
@@ -3300,10 +3444,12 @@ int main(int argc, char **argv)
 	test_provider();
 	test_view();
 	test_camera_pace();
+	test_frame_lock();
 	test_ring();
 	test_carry();
 	test_ring_star();
 	test_star_carry();
+	test_star_age();
 	test_carry_over_a_hitch();
 	test_feet_rules();
 	test_passfind();

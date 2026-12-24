@@ -21,8 +21,10 @@
  * (Unreal: gl = (x, z, y) * 0.01 from UE's (x forward, y right, z up) centimetres.)
  *
  * PIPE PROTOCOL (\\.\pipe\astra-provider, byte mode, ASCII lines ending in '\n', fields split by spaces):
- *   C <frame> <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <fov> <v|h> <aspect> <near> [<far>]
- *                                                     astra_provider_camera (with <far>: astra_provider_camera2)
+ *   C <frame> <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <fov> <v|h> <aspect> <near> [<far> [<clock>]]
+ *                                                     astra_provider_camera (with <far>: astra_provider_camera2; <far> 0:
+ *                                                     none). <clock>: the game's own clock at that camera, REAL seconds
+ *                                                     from any zero, a sum of the steps its world made
  *   A <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <vx> <vy> <vz> <speed> <0|1> <scale>    astra_provider_avatar
  *   N <point>                                                                             astra_provider_anchor
  *   B <0|1>                                                                               astra_provider_carried
@@ -39,6 +41,9 @@
  *   I <integration> <game name ...>                                                       astra_provider_identity
  *   E <engine>                                                                            astra_provider_engine
  *   M <text>                                                                              astra_provider_log
+ * While her engine takes the rests (the tokens rest_floor, rest_lie, rest_wall, rest_lean, rest_camera, rest_play, rest_end) a
+ * second pipe exists, \\.\pipe\astra-provider-rests: look whether it is there (opening it succeeds, or fails with anything but
+ * "no such file") before sending any of them, and never read it.
  * S: a pipe cannot be asked, so the add-on writes what astra_provider_gather answers into a small file of the provider's.
  * The provider makes it, empty, under a name astra-gather<...>.txt (its absolute path, the game's own code page), and
  * names it once, before its first camera. It holds one record of 96 bytes: "<n> <state> <x> <y> <z> <n>" - state 1: act

@@ -234,7 +234,7 @@ namespace
 				{
 					++hellos;
 					char reply[160];
-					std::snprintf(reply, sizeof(reply), "{\"t\":\"hello\",\"shm\":\"ring-%d\",\"caps\":[%s]}", generation, caps.c_str());
+					std::snprintf(reply, sizeof(reply), "{\"t\":\"hello\",\"shm\":\"ring-%d\",\"caps\":[%s]}", generation, caps.empty() && generation == 1 ? "\"rest\"" : caps.c_str());
 					std::lock_guard<std::mutex> lock(connLock);
 					hello = m;
 					last = c;
@@ -344,6 +344,15 @@ static void test_engine_relink()
 			limit_ms);
 	};
 
+	// The sign that this engine takes the rests (engine 1 does, engine 2 does not), as a mod at the pipe looks for it.
+	const auto rests = [] {
+		const HANDLE h = CreateFileW(ASTRA_PROVIDER_PIPE L"-rests", GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+		if (h != INVALID_HANDLE_VALUE)
+			CloseHandle(h);
+		return h != INVALID_HANDLE_VALUE || GetLastError() != ERROR_FILE_NOT_FOUND;
+	};
+	CHECK(!rests());
+
 	// --- device A: on_present's first call for it (g_started false -> true) ---
 	enginelink::start(engine.port, "");
 	within(4000, "device A links", [&] { CHECK(pump_until_answered(3500)); });
@@ -351,12 +360,14 @@ static void test_engine_relink()
 	CHECK(engine.hellos.load() == 1);
 	CHECK(layer::test_map_count() == map_before + 1);
 	CHECK(layer::test_last_where() == "ring-1");
+	CHECK(rests() && rests()); // there, and there again after someone looked
 	std::printf("relink: device A linked (%d connection(s), %d hello(s), ring mapped at %s)\n", engine.accepted.load(), engine.hellos.load(),
 		layer::test_last_where().c_str());
 
 	// --- device A destroyed: on_destroy_device(deviceA) ---
 	within(4000, "enginelink::stop() for device A", [] { enginelink::stop(); });
 	CHECK(!enginelink::connected());
+	CHECK(!rests());
 
 	// --- device B: on_present's first call for it (g_started false again -> true) ---
 	enginelink::start(engine.port, "");
@@ -364,6 +375,7 @@ static void test_engine_relink()
 	CHECK(engine.accepted.load() == 2); // a REAL new TCP connection, not the old one believed still good
 	CHECK(engine.hellos.load() == 2);   // device B's own hello, not device A's reused
 	CHECK(layer::test_map_count() == map_before + 2);
+	CHECK(!rests());
 	CHECK(layer::test_last_where() == "ring-2"); // the ring was re-mapped for the new connection's reply
 	std::printf("relink: device B relinked (%d connection(s), %d hello(s), ring remapped at %s)\n", engine.accepted.load(), engine.hellos.load(),
 		layer::test_last_where().c_str());
