@@ -1408,6 +1408,10 @@ local function put(s, p, now, ground, sweep, ds)
         { p.x - fx * beside, p.y - fy * beside },     -- directly behind him
     }
     local px2, py2, ok = nil, nil, false
+    -- the sweeps are cast at her height: his, before any is cast. From a floor below him (she came up a hill after him)
+    -- they ran through the ground he stands on, every way was blocked, and she was put in his own spot
+    local x0, y0, z0, again = s.x, s.y, s.z, s.placed
+    s.z = p.z
     local best_x, best_y, best_free, best_ux, best_uy = nil, nil, -1, nil, nil
     for _, c in ipairs(candidates) do
         local x, y, cok, free = sweep_place(p.x, p.y, c[1], c[2], sweep, near_player)
@@ -1426,7 +1430,6 @@ local function put(s, p, now, ground, sweep, ds)
         if best_free < 1.0 and best_ux ~= nil then best_x, best_y = p.x + best_ux * 1.0, p.y + best_uy * 1.0 end
         px2, py2 = best_x, best_y
     end
-    local x0, y0, z0, again = s.x, s.y, s.z, s.placed
     s.x, s.y, s.z, s.placed = px2, py2, p.z, true
     if s.trace then s.trace.z = nil end
     M.update_ground(s, p, now, ground, true)
