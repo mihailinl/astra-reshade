@@ -1742,8 +1742,9 @@ end
 --- A wall near her to rest at: {x, y (where her feet go), yaw (her back to it), tall (she can lean on it standing)}, or
 --- nil. Felt with a ball at the heights her back meets it: flat across her shoulders, no shelf or railing, ground of her
 --- own height before it, a straight walk to it that keeps out of his personal space. Any of the first few fit ones, a
---- near one more often.
-function M.find_wall(s, p, sweep, ground, keep, far)
+--- near one more often. In the picture, as a stroll's end (M.stroll_in_picture; `ds`: his size): a rest he does not see is
+--- a minute and a half without her.
+function M.find_wall(s, p, sweep, ground, keep, far, ds)
     if sweep == nil then return nil end
     local k = math.max(1, s.scale or 1)
     local r, look = M.WALL_BALL, M.WALL_LOOK * k
@@ -1786,12 +1787,13 @@ function M.find_wall(s, p, sweep, ground, keep, far)
                     return true
                 end
                 local x, y = wx - ix * M.WALL_BACK * k, wy - iy * M.WALL_BACK * k
+                local seen_there = M.stroll_in_picture(s, p, x, y, ds or 1)
                 local sx, sy = x - s.x, y - s.y
                 local u = clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
                 local apart = hypot(s.x + sx * u - p.x, s.y + sy * u - p.y)
                 local z = s.ground or s.z
-                local floor = ground == nil and z or ground(x, y, z + 60 * k, z - 60 * k)
-                if hypot(x - p.x, y - p.y) <= far and M.keeps_clear(apart, hypot(s.x - p.x, s.y - p.y), keep, M.his_scale(p))
+                local floor = seen_there and (ground == nil and z or ground(x, y, z + 60 * k, z - 60 * k)) or nil
+                if seen_there and hypot(x - p.x, y - p.y) <= far and M.keeps_clear(apart, hypot(s.x - p.x, s.y - p.y), keep, M.his_scale(p))
                     and floor ~= nil and math.abs(floor - z) <= 12 * k and flat(35) and flat(80)
                     and M.sit_room(s, sweep, ground, x, y, floor, math.deg(math.atan(-iy, -ix)))
                     and not sweep(s.x, s.y, x, y, M.SWEEP_RADIUS * 0.9) then
@@ -1804,20 +1806,26 @@ function M.find_wall(s, p, sweep, ground, keep, far)
 end
 
 --- Open floor to sit on, half turned to him, whichever way there is room for her legs: where she stands, else a spot
---- near him she walks straight to. `lying`: room to lie there. {x, y, yaw, token} or nil.
-function M.find_floor(s, p, sweep, ground, keep, roam_radius, lying)
+--- near him she walks straight to; in the picture, as a stroll's end (`ds`: his size), so more spots are drawn, untraced.
+--- `lying`: room to lie there. {x, y, yaw, token} or nil.
+function M.find_floor(s, p, sweep, ground, keep, roam_radius, lying, ds)
     local room, token = lying and M.lie_room or M.sit_room, lying and "rest_lie" or "rest_floor"
     local apart, nearer = hypot(s.x - p.x, s.y - p.y), math.max(keep * 1.2, 100)
     for i = 0, M.FLOOR_LOOKS do
         local x, y = s.x, s.y
+        local seen_there = M.stroll_in_picture(s, p, x, y, ds or 1)
         if i > 0 then
-            local a, r = range(s, 0, TAU), range(s, nearer, math.max(nearer + 100, roam_radius))
-            x, y = p.x + math.cos(a) * r, p.y + math.sin(a) * r
+            for _ = 1, 12 do
+                local a, r = range(s, 0, TAU), range(s, nearer, math.max(nearer + 100, roam_radius))
+                x, y = p.x + math.cos(a) * r, p.y + math.sin(a) * r
+                seen_there = M.stroll_in_picture(s, p, x, y, ds or 1)
+                if seen_there then break end
+            end
         end
         local z = s.ground or s.z
         -- on the ground itself: she stands a little off it on a slope or a rug
-        if ground ~= nil then z = ground(x, y, z + 60, z - 60) end
-        local ok = z ~= nil
+        if ground ~= nil and seen_there then z = ground(x, y, z + 60, z - 60) end
+        local ok = seen_there and z ~= nil
         if ok and i > 0 then
             local sx, sy = x - s.x, y - s.y
             local u = clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
@@ -1907,14 +1915,14 @@ local function pick_rest(s, p, sweep, ground, keep, roam_radius, ds)
         if (s.rest_again or 0) > 0 then return false end
         search_start(s, sweep, ground, function(sweep, ground)
             local function wall()
-                local to = M.find_wall(s, p, sweep, ground, keep, M.REST_FAR * ds)
+                local to = M.find_wall(s, p, sweep, ground, keep, M.REST_FAR * ds, ds)
                 if to ~= nil then to.token = (to.tall and rand01(s) < 0.4) and "rest_lean" or "rest_wall" end
                 return to
             end
             local lies = rand01(s) < M.LIE_CHANCE
             local function floor()
-                return lies and M.find_floor(s, p, sweep, ground, keep, roam_radius, true)
-                    or M.find_floor(s, p, sweep, ground, keep, roam_radius)
+                return lies and M.find_floor(s, p, sweep, ground, keep, roam_radius, true, ds)
+                    or M.find_floor(s, p, sweep, ground, keep, roam_radius, false, ds)
             end
             if rand01(s) < M.WALL_CHANCE then return wall() or floor() end
             return floor() or wall()

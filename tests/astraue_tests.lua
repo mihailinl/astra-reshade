@@ -3316,6 +3316,32 @@ do
     end
     check(met >= 5 and right, string.format("away: at the wall her back is to it, its distance right (%d times)", met))
     check(stood, "away: she stands still before she sits (her set takes no rest from a walk)")
+    -- filmed from behind, she rests where he sees her: on the floor, and at a wall; with none in the picture, not at all
+    do
+        local function filmed(p) p.lens = { x = p.x - 400, y = p.y, z = p.z + 160, yaw = 0, pitch = -5 } end
+        local seen, out, hidden = 0, 0, 0
+        for seed = 1, 8 do
+            for _, boxes in ipairs({ false, { { 300, -2000, 330, 2000 } } }) do
+                local _, p, _, downs = away(boxes or nil, 1200, seed * 104729, { each = filmed })
+                for _, d in ipairs(downs) do
+                    if d.token ~= "rest_camera" then
+                        seen = seen + 1
+                        if not M.stroll_in_picture(d, p, d.x, d.y, 1) then
+                            out = out + 1
+                            io.stdout:write(string.format("  %s out of the picture at %.0f %.0f\n", d.token, d.x, d.y))
+                        end
+                    end
+                end
+            end
+            -- the only wall is behind the camera
+            local h = { scale = 1, x = -500, y = 100, z = 0, ground = 0, rng = seed * 7919 }
+            local p = { x = 0, y = 0, z = 0 }
+            filmed(p)
+            if M.find_wall(h, p, box_sweep({ { -730, -2000, -700, 2000 } }), function() return 0 end, M.KEEP, M.REST_FAR, 1) ~= nil then hidden = hidden + 1 end
+        end
+        check(seen >= 10 and out == 0, string.format("away: filmed, each rest is in the picture (%d rests, %d out of it)", seen, out))
+        check(hidden == 0, string.format("away: a wall behind his camera is no place to rest at (%d of 8)", hidden))
+    end
     -- on the lid of a box: no room to sit, and she does not choose it; on the floor she does
     local lid = function(x, y) return math.max(math.abs(x - 200), math.abs(y)) < 15 and 18 or 0 end
     local on_lid, hill = 0, 0
