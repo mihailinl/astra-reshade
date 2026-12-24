@@ -4,6 +4,7 @@
 #include "feet_rules.h"
 #include "hello_rules.h"
 #include "layer.h"
+#include "light_rules.h"
 #include "log.h"
 #include "outbox.h"
 #include "provider.h"
@@ -496,9 +497,9 @@ namespace enginelink
 		if (have_light && g_capsLight && GetTickCount64() >= g_nextLight)
 		{
 			g_nextLight = GetTickCount64() + kLightEveryMs;
-			const float m = std::max({light.color[0], light.color[1], light.color[2], 1e-6f});
-			sendf("{\"t\":\"light\",\"sun\":{\"dir\":[%.4f,%.4f,%.4f],\"color\":[%.3f,%.3f,%.3f],\"intensity\":%.3f,\"visible\":%.2f}}", light.toward[0],
-				light.toward[1], light.toward[2], light.color[0] / m, light.color[1] / m, light.color[2] / m, light.intensity * m, light.visible);
+			provider::Sky sky;
+			const bool have_sky = ps.sky.read(sky) && sky.known && now - sky.at_ms < kLightStaleMs;
+			sendf("%s", light_rules::light_json(light, have_sky ? &sky : nullptr).c_str());
 		}
 		const float sun_up = have_light ? std::clamp(light.toward[1] * 5.0f, 0.0f, 1.0f) : 0.0f;
 		layer::set_shadow(have_light ? sun_up * light.visible : 0.0f);

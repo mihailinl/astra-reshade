@@ -49,6 +49,10 @@ struct Light
 	float color[3] = { 1, 1, 1 };
 	float intensity = 1, visible = 1;
 	bool moon = false; // the sun is down: the moon's light, opposite the sun's path
+	/// The sky's light around her while a low sun colours it (linear, its luminance 1: it changes her colour, not how
+	/// bright she is). `sky_low` false: a neutral sky, by day and at night - her engine's own fill is that already.
+	float sky[3] = { 1, 1, 1 };
+	bool sky_low = false;
 };
 
 /// A game's own sun at one hour of its clock, measured from its shadows: toward it (azimuth: degrees from +y toward
@@ -195,6 +199,21 @@ private:
 	int m_next = 0, m_said = 0;
 };
 
+/// The sky a low sun colours: full at the horizon, none from ~30 degrees up and from ~6 below, and none in a weather or
+/// at an hour the game's sun does not come through. No script of either game reads its sky's colour, so it is made here.
+inline void low_sky(double up, double given, double clear, Light &l)
+{
+	const double low = up >= 0.0 ? 1.0 - up / 0.5 : 1.0 + up / 0.1;
+	const double k = std::clamp(low, 0.0, 1.0) * std::clamp(given, 0.0, 1.0) * std::clamp(clear, 0.0, 1.0);
+	if (k <= 0.0)
+		return;
+	const double c[3] = { 1.0, 1.0 - 0.30 * k, 1.0 - 0.52 * k };
+	const double lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+	for (int i = 0; i < 3; ++i)
+		l.sky[i] = static_cast<float>(c[i] / lum);
+	l.sky_low = true;
+}
+
 inline Light light_toward(const double toward_sun[3], double given, double clear, double in_sun, bool moon_shadow)
 {
 	Light l;
@@ -202,6 +221,7 @@ inline Light light_toward(const double toward_sun[3], double given, double clear
 		l.toward[i] = toward_sun[i];
 	given = std::clamp(given, 0.0, 1.0);
 	const double up = l.toward[2];
+	low_sky(up, given, clear, l);
 	if (up < 0.0)
 	{
 		l.moon = true;

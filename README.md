@@ -189,6 +189,14 @@ astra_provider_look(head);             // the PLAYER's head, when the camera is 
                                        // changed; astra_provider_rebase forgets it. On the pipe: G <x> <y> <z>, or G alone
 ```
 
+Version 13:
+
+```c
+astra_provider_sky(color);             // the sky's light around her, beside astra_provider_light and as often: what fills her
+                                       // where the sun does not reach. NULL or never said: her engine's own neutral fill,
+                                       // which takes half the warmth out of a low sun
+```
+
 A game whose integration needs more of the compositor (the game's UI laid back over her, another mod's world in front
 of her) ships its own `AstraGame.fxh` beside `AstraPassthrough.fx`, in place of the foundation's empty one: the hooks
 are listed at the top of the effect.

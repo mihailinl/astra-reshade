@@ -53,6 +53,14 @@ namespace provider
 		int64_t at_ms = 0;
 	};
 
+	/// The sky's light around her (astra_provider_sky); `known` false: none, her engine's own.
+	struct Sky
+	{
+		float color[3] = {1, 1, 1};
+		bool known = false;
+		int64_t at_ms = 0;
+	};
+
 	/// Her feet (the bones leftFoot and rightFoot) as the picture the add-on composited last showed them: glTF world,
 	/// absolute, moved along with her as the picture is. For a provider that finds the ground under each.
 	struct Feet
@@ -340,6 +348,7 @@ namespace provider
 		CameraRing cameras;
 		SeqLocked<Avatar> avatar;
 		SeqLocked<Light> light;
+		SeqLocked<Sky> sky;
 		SeqLocked<Feet> feet;     // written by the present thread (layer.cpp), read by the provider
 		SeqLocked<Head> head;     // written by the present thread (layer.cpp), read by the provider
 		SeqLocked<Ground> ground; // written by the provider, read by the link

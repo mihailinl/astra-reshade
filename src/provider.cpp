@@ -170,6 +170,23 @@ extern "C" void astra_provider_light(const float toward[3], const float color[3]
 	s.light.write(l);
 }
 
+extern "C" void astra_provider_sky(const float color[3])
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	if (color != nullptr && !finite3(color))
+	{
+		++s.refused;
+		return;
+	}
+	provider::Sky k;
+	k.known = color != nullptr;
+	for (int i = 0; k.known && i < 3; ++i)
+		k.color[i] = color[i] < 0.0f ? 0.0f : color[i];
+	k.at_ms = provider::now_ms();
+	s.sky.write(k);
+}
+
 extern "C" void astra_provider_cue(const char *kind, const char *name)
 {
 	provider::State &s = provider::state();

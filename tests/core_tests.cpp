@@ -8,6 +8,7 @@
 #include "frame_meta.h"
 #include "upscaler_rules.h"
 #include "hello_rules.h"
+#include "light_rules.h"
 #include "lines.h"
 #include "outbox.h"
 #include "passfind.h"
@@ -1009,6 +1010,23 @@ static void test_feet_rules()
 	CHECK(g.mask == 3 && feet_rules::ground_json(g, o, her) == ",\"ground\":{\"right\":{\"pos\":[0.3000,1.2000,0.1000],\"up\":[0.0000,1.0000,0.0000]}}");
 	feet_rules::ground_from(far, off, 3, g);
 	CHECK(feet_rules::ground_json(g, o, her).empty());
+}
+
+/// The `light` message: without a sky it is what it always was (her engine then fills her with its own light); with one
+/// the sky goes beside the sun, as it was said.
+static void test_light_json()
+{
+	provider::Light l;
+	l.toward[0] = 0.6f, l.toward[1] = 0.8f, l.toward[2] = 0.0f;
+	l.color[0] = 2.0f, l.color[1] = 1.0f, l.color[2] = 0.5f;
+	l.intensity = 0.5f, l.visible = 0.25f;
+	const std::string sun = "{\"t\":\"light\",\"sun\":{\"dir\":[0.6000,0.8000,0.0000],\"color\":[1.000,0.500,0.250],\"intensity\":1.000,\"visible\":0.25}";
+	CHECK(light_rules::light_json(l, nullptr) == sun + "}");
+	provider::Sky k;
+	k.color[0] = 1.25f, k.color[1] = 1.0f, k.color[2] = 0.75f;
+	CHECK(light_rules::light_json(l, &k) == sun + ",\"ambient\":[1.250,1.000,0.750]}");
+	k.color[0] = 1e30f; // the engine's own bound; and the message stays whole
+	CHECK(light_rules::light_json(l, &k) == sun + ",\"ambient\":[16.000,1.000,0.750]}");
 }
 
 /// Lines the AstraUE Lua mod really wrote (tests/astraue_tests.lua against a stub of UE4SS): every one must parse.
@@ -3131,6 +3149,7 @@ int main(int argc, char **argv)
 	test_carry();
 	test_carry_over_a_hitch();
 	test_feet_rules();
+	test_light_json();
 	test_passfind();
 	test_pretone_rules();
 	test_outbox();

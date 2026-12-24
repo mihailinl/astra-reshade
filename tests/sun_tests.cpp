@@ -19,6 +19,18 @@ static void az_el(const double t[3], double &az, double &el)
 	az = std::atan2(t[0], t[1]) * 180.0 / PI, el = std::asin(std::clamp(t[2], -1.0, 1.0)) * 180.0 / PI;
 }
 
+/// How red her lit side comes out against its blue (linear), as her engine folds the light (`scene_light/fold.rs`): the
+/// sky, pulled a quarter to grey, plus the sun; the colour held to 1.6 between its channels. No sky: a white one.
+static double warmth(const Light &l, bool with_sky, double sun_part = 1.0)
+{
+	const float white[3] = { 1, 1, 1 }, *k = with_sky && l.sky_low ? l.sky : white;
+	const double y = 0.2126 * k[0] + 0.7152 * k[1] + 0.0722 * k[2];
+	double c[3];
+	for (int i = 0; i < 3; ++i)
+		c[i] = k[i] + (y - k[i]) * 0.25 + l.color[i] * l.intensity * sun_part;
+	return std::min(c[0] / c[2], 1.6);
+}
+
 int main()
 {
 	const char *velen = "0:0:-35:0 3:50:-2:0 4.32:69.6:10.7:1 5.88:91.8:18:1 8.95:134.9:35:1 12:180:41.7:1 "
@@ -54,6 +66,25 @@ int main()
 		// 20:20: between 19:41 (light 1) and 21:00 (light 0): a fading shadow
 		const Light c = light_at(Path{}, m, 20.33, 1.0, 1.0, true);
 		expect(!c.moon && c.visible > 0.3 && c.visible < 0.7, "the evening fades her shadow");
+	}
+	{
+		// a low sun colours the sky's light too: her engine's own fill is white and took half the warmth out of a sunrise
+		const Light low = light_at(Path{}, m, 5.0, 1.0, 1.0, true); // 14 degrees up
+		std::printf("sunrise: %.2f with a white sky, %.2f with its own; in the shade %.2f and %.2f\n", warmth(low, false), warmth(low, true), warmth(low, false, 0.1), warmth(low, true, 0.1));
+		expect(warmth(low, false) < 1.3 && warmth(low, true) > 1.42 && warmth(low, true, 0.1) > 1.2, "a sunrise is warm on her, in the sun and in the shade");
+		const double lum = 0.2126 * low.sky[0] + 0.7152 * low.sky[1] + 0.0722 * low.sky[2];
+		expect(low.sky_low && std::fabs(lum - 1.0) < 1e-4, "it changes her colour, not how bright she is");
+		expect(!light_at(Path{}, m, 12.0, 1.0, 1.0, true).sky_low && !light_at(Path{}, m, 23.0, 1.0, 1.0, true).sky_low, "noon and night stay as they were");
+		expect(warmth(light_at(Path{}, m, 5.0, 0.1, 1.0, true), true) < 1.12, "in rain or fog the sunrise is not orange");
+		// over the day it comes and goes with no step (a minute of the game's clock apart)
+		double was[3] = { 1, 1, 1 }, step = 0;
+		for (double h = 0; h < 24; h += 1.0 / 60)
+		{
+			const Light l = light_at(Path{}, m, h, 1.0, 1.0, true);
+			for (int i = 0; i < 3; ++i)
+				step = std::max(step, std::fabs(l.sky[i] - was[i])), was[i] = l.sky[i];
+		}
+		expect(step < 0.02, "the sky's colour never steps");
 	}
 	{
 		// Cyberpunk's own path (latitude 35, summer, the high sun turned south) meets its sun's disc as seen over the day

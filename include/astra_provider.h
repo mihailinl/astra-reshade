@@ -39,7 +39,7 @@
  *   M <text>                                                                              astra_provider_log
  * A frame's lines may come in one write ("A ...\nC ...\n"); send the avatar BEFORE the camera.
  * astra_provider_on_present has no line: a pipe cannot call back. Nor have astra_provider_feet and astra_provider_ground:
- * a pipe cannot read her feet back to cast its rays from; nor astra_provider_head.
+ * a pipe cannot read her feet back to cast its rays from; nor astra_provider_head; nor astra_provider_sky.
  */
 #ifndef ASTRA_PROVIDER_H
 #define ASTRA_PROVIDER_H
@@ -59,8 +59,9 @@ extern "C" {
  * 9: + touch.
  * 10: + head.
  * 11: + rebase.
- * 12: + look. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
-#define ASTRA_PROVIDER_VERSION 12
+ * 12: + look.
+ * 13: + sky. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
+#define ASTRA_PROVIDER_VERSION 13
 
 #ifdef ASTRA_PROVIDER_EXPORTS
 #define ASTRA_PROVIDER_API __declspec(dllexport)
@@ -172,6 +173,12 @@ ASTRA_PROVIDER_API void astra_provider_visible(int visible);
 /* The game's sun (or moon): toward it (unit, world), its colour (linear), intensity relative to a clear
  * noon (1), and how much of her is in it (0..1). Sent to her engine ~10 times a second. */
 ASTRA_PROVIDER_API void astra_provider_light(const float toward[3], const float color[3], float intensity, float visible);
+
+/* The light of the sky around her, beside the sun of astra_provider_light: linear, on its scale (a neutral day: 1 1 1).
+ * It fills her where the sun does not reach, and mixes with the sun where it does. Say it as often as the light: it is
+ * sent only while both are fresh. Without it, or with NULL, her engine fills her with her own light, which is neutral: a
+ * low, warm sun then comes out on her half as warm as it is. Refused: a non-finite colour. Version 13. */
+ASTRA_PROVIDER_API void astra_provider_sky(const float color[3]);
 
 /* An animation cue, the same ones Astra's daemon sends: kind "play" (enter <name> - a state of her
  * animation set), "trigger" (raise token <name>), "resume" (name ignored). Names: [A-Za-z0-9_.-], <= 64. */

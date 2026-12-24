@@ -1175,6 +1175,8 @@ void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z,
 	float toward[3];
 	to_gl({ l.toward[0], l.toward[1], l.toward[2] }, toward);
 	g_addon.light(toward, l.color, l.intensity, l.visible);
+	if (g_addon.sky)
+		g_addon.sky(l.sky_low ? l.sky : nullptr);
 	if (now >= said)
 	{
 		said = now + 2000;
