@@ -138,7 +138,9 @@ struct Settings
 	// her spot beside Geralt: W3's camera hangs ~2.5 m behind him, so the follow brain's default (1.4 m behind) put her
 	// almost at the lens, filling the bottom of the screen (shots w3-016/017, 2026-12-06)
 	float back = 0.2f, side = 1.1f; // where she appears beside Geralt (the camera hangs ~2.5 m behind him)
-	float keep = 1.6f, follow_start = 3.5f, roam_radius = 5.0f, max_speed = 7.0f; // the follow brain's numbers
+	float keep = 1.6f, follow_start = 3.5f, roam_radius = 5.0f, max_speed = 5.2f; // the follow brain's numbers
+	// beside him at most a jog, a run only after one who runs, a walk while he has only just set off - as in Cyberpunk
+	float run_off = 4.5f, calm = 1.6f, jog = 4.0f;
 	int free_spot = 1; // her spot moved off fences and walls by the game's navmesh
 	int paths = 1;     // her way around a fence (Geralt's trail, a corner) instead of through it
 	// the sun from the game's clock (common/sun.hpp): between marks measured from Geralt's own shadow, or - with
@@ -183,7 +185,10 @@ void read_settings()
 	g_set.keep = ini_float(L"her", L"KeepDistance", 1.6f, p);
 	g_set.follow_start = ini_float(L"her", L"FollowStart", 3.5f, p);
 	g_set.roam_radius = ini_float(L"her", L"RoamRadius", 5.0f, p);
-	g_set.max_speed = ini_float(L"her", L"MaxSpeed", 7.0f, p);
+	g_set.max_speed = ini_float(L"her", L"MaxSpeed", 5.2f, p);
+	g_set.run_off = ini_float(L"her", L"RunOff", 4.5f, p);
+	g_set.calm = ini_float(L"her", L"Calm", 1.6f, p);
+	g_set.jog = ini_float(L"her", L"Jog", 4.0f, p);
 	g_set.free_spot = static_cast<int>(ini_float(L"her", L"FreeSpot", 1, p));
 	g_set.paths = static_cast<int>(ini_float(L"her", L"Paths", 1, p));
 	g_set.sun = static_cast<int>(ini_float(L"sun", L"Sun", 1, p));
@@ -620,7 +625,8 @@ void frame()
 	p.yaw = std::atan2(s[kFwd + 1], s[kFwd]) * 180.0 / astra::follow::PI;
 	p.camera_dist = std::hypot(s[kCamPos] - p.x, s[kCamPos + 1] - p.y);
 	p.back = g_set.back, p.side = g_set.side;
-	p.keep = g_set.keep, p.follow_start = g_set.follow_start, p.roam_radius = g_set.roam_radius, p.max_speed = g_set.max_speed;
+	p.keep = g_set.keep, p.follow_start = g_set.follow_start, p.roam_radius = g_set.roam_radius, p.max_speed = g_set.max_speed, p.over = 1.0;
+	p.run_off = g_set.run_off, p.calm = g_set.calm, p.jog = g_set.jog;
 	g_motion.sample(p.x, p.y, t);
 
 	// the ground under her: the script's navmesh answer for the spot we wrote last frame

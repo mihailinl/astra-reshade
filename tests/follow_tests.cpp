@@ -57,17 +57,26 @@ int main()
 {
 	Player cp; // Cyberpunk's numbers (core.cpp)
 	cp.roam_radius = 4, cp.max_speed = 5.2, cp.over = 1, cp.run_off = 4.5, cp.calm = 1.6, cp.jog = 4.0;
-	Player w3; // The Witcher 3's: the common ones
+	Player w3 = cp; // The Witcher 3's (astra_w3.cpp)
+	w3.roam_radius = 5;
+	Player plain; // the common ones
 	const double kJog = 3.5, kSprint = 6.5;
 	for (double hz : { 30.0, 60.0, 144.0 })
 		for (uint32_t seed = 1; seed <= 40; ++seed)
 		{
-			for (const Player &like : { cp, w3 })
+			for (const Player &like : { cp, w3, plain })
 			{
 				World w(like, hz, seed * 7919);
 				w.run(0, 60);
 				CHECK(w.fastest <= STROLL_FASTEST + 1e-6, "he stands: a stroll at %.2f m/s", w.fastest);
 				CHECK(w.nearest >= like.keep - SPACE_GIVE - 0.05, "he stands: she came within %.2f m", w.nearest);
+			}
+			for (double pace : { 2.0, 3.5, 6.5, 8.0 }) // Geralt walks, jogs, runs, sprints
+			{
+				World w(w3, hz, seed * 7919);
+				w.run(pace, 25);
+				const double top = pace > w3.run_off ? w3.max_speed : w.farthest > w3.far_off ? w3.max_speed : w3.jog;
+				CHECK(w.fastest <= top + 1e-6, "W3, he goes at %.1f m/s: she goes at %.2f", pace, w.fastest);
 			}
 			// he steps off a little way at his ordinary pace, and stands: a walk, never a run
 			for (double metres : { 2.0, 4.0, 5.5 })
