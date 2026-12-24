@@ -95,6 +95,8 @@ namespace layer
 		bool g_feetKnown = false;
 		// the last touch on her a provider told (its point, absolute world): what touches her hides her exactly
 		provider::Touch g_touch;
+		float g_light = 0.0f; // how far her picture is a light (frame_meta::ease_light), as of g_lightAt (now_ms)
+		double g_lightAt = 0.0;
 		constexpr double kStepM = 0.75; // further than her speed takes her in one frame is no step but a teleport: she is taken as standing still
 		// ... and the game's tone curve measured (ASTRASHOWN, shown_at_present): the picture it presented, copied at the
 		// Present after a pass into the upscaler's input ran - the effect pairs it with the scene colour it sampled in that
@@ -800,6 +802,10 @@ namespace layer
 				v.near_m = shown.near_m;
 				v.far_m = shown.far_m;
 				v.flags = float(shown.flags);
+				const double now = now_ms();
+				g_light = frame_meta::ease_light(g_light, (shown.flags & ring::kFlagLight) != 0, now - g_lightAt);
+				g_lightAt = now;
+				v.light = g_light;
 				// the planes hold her rectangle of the whole picture (flag 128), or all of it
 				v.rect[0] = float(shown.rx) / float(shown.w);
 				v.rect[1] = float(shown.ry) / float(shown.h);
