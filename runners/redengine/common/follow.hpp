@@ -81,6 +81,7 @@ constexpr double LENS_FAR = 5.0;      // m: put beside him as he ran (her set ma
                                       // within 5 m of him), still further off when he stops: put at his side at once
 constexpr double LENS_IN = 35;        // degrees off the camera's line to him: a stroll ends within it, in a 16:9 picture whole
 constexpr double LENS_NEAR = 2.0;     // m: ...and no nearer the camera than this
+constexpr double LENS_HIDES = 0.7;    // m to either side of the camera's line through him: past him he covers her there
 constexpr double LENS_SETTLE = 0.2;   // s: ...once the game has said whether that place is free
 constexpr double PI = 3.14159265358979323846;
 
@@ -545,7 +546,7 @@ inline void pick_trip(Her &s, const Player &p)
 	s.trip_left = range(s, 3, 7);
 }
 
-/// A stroll's end the player sees, its straight way not past the lens: in a game filmed from behind him, every sixth
+/// A stroll's end the player sees, not behind his own back, its straight way not past the lens: in a game filmed from behind him, every sixth
 /// moment of his standing she was out of the picture, strolled off behind the camera (The Witcher 3).
 inline bool stroll_in_picture(const Her &s, const Player &p, double x, double y)
 {
@@ -554,6 +555,10 @@ inline bool stroll_in_picture(const Her &s, const Player &p, double x, double y)
 		return true;
 	const double dx = x - p.lens_x, dy = y - p.lens_y, d = std::hypot(dx, dy);
 	if (d < LENS_NEAR || (dx * lx + dy * ly) / (d * l) < std::cos(LENS_IN * PI / 180.0))
+		return false;
+	// (measured at his depth; she often stood where he hid her, The Witcher 3, 2026-12-24)
+	const double along = (dx * lx + dy * ly) / l;
+	if (along > l && std::fabs(dx * ly - dy * lx) / along < LENS_HIDES)
 		return false;
 	const double sx = x - s.x, sy = y - s.y;
 	const double u = std::clamp(((p.lens_x - s.x) * sx + (p.lens_y - s.y) * sy) / std::max(sx * sx + sy * sy, 1e-6), 0.0, 1.0);

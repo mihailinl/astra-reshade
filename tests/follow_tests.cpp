@@ -342,7 +342,7 @@ int main()
 			World w(filmed, 60, seed * 7919);
 			w.run(1.5, 6);
 			w.p.yaw = faces;
-			int strolls = 0, unseen = 0;
+			int strolls = 0, unseen = 0, hidden = 0;
 			bool was = false;
 			for (double t = 0; t < 180; t += w.dt)
 			{
@@ -351,12 +351,14 @@ int main()
 				if (was && !roams) // she has come to where she was going
 				{
 					const double x = w.s.x - w.p.lens_x, y = w.s.y - w.p.lens_y; // the lens looks along +x here
-					strolls++, unseen += x < 1.4 || std::fabs(y) > x;
+					const double deep = w.p.x - w.p.lens_x;
+					strolls++, unseen += x < 1.4 || std::fabs(y) > x, hidden += x > deep + 0.3 && std::fabs(y) / x * deep < 0.5;
 				}
 				was = roams;
 			}
 			CHECK(strolls >= 3, "he stands facing %.0f: %d strolls in 3 minutes", faces, strolls);
 			CHECK(!unseen, "he stands facing %.0f: %d of %d strolls end out of the picture", faces, unseen, strolls);
+			CHECK(!hidden, "he stands facing %.0f: %d of %d strolls end behind his back", faces, hidden, strolls);
 		}
 	// put beside him as he ran, she caught him up at a walk: a dash of his and a stop later she walks up, no second put
 	for (uint32_t seed = 1; seed <= 40; ++seed)
