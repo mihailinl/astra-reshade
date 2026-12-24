@@ -13,7 +13,8 @@ command -v wine >/dev/null || { echo "winecheck: no wine, skipped"; exit 0; }
 OUT="$HERE/build/winecheck"
 mkdir -p "$OUT"
 "$HERE/tools/fxcheck.sh" /dev/null >/dev/null 2>&1 || true # builds fxcheck (the check of /dev/null itself fails)
-FXCHECK="$HERE/build/reshade-fx-6.8.0/fxcheck"
+. "$HERE/tools/pins.sh"
+FXCHECK="$HERE/build/reshade-fx-$RESHADE_VERSION/fxcheck"
 SHADERS="$HERE/extern/minecraft-in-death-stranding/third_party/shaders"
 if [ ! -f "$OUT/hlslc.exe" ] || [ "$HERE/tools/hlslc.cpp" -nt "$OUT/hlslc.exe" ]; then
 	(cd "$OUT" && clang-cl --target=x86_64-pc-windows-msvc /nologo /O1 /MT /EHsc /D_CRT_SECURE_NO_WARNINGS -fuse-ld=lld-link -Wno-unused-command-line-argument \

@@ -11,6 +11,7 @@
 //   MarkerScan          the two names in a UE4SS.dll that say it can carry AstraUE beside the player's own mods
 //   judge_chain()       ...and whether an Astra start uses the player's OWN UE4SS (chain mode) or ours
 //   chain_mods_paths()  UE4SS_MODS_PATHS in chain mode: our AstraUE-only folder first, a value they had kept after it
+//   with_generic_depth() the profile's ReShade.ini with ReShade's built-in generic depth off (ours runs) or on
 //   status_json()       ${profile}/astra-loader-status.json, the contract the launcher reads
 // The arm file's contract (written by the launcher at Play):
 //   {"schema":1,"appid":<u32>,"started_unix_ms":<u64>}
@@ -281,7 +282,7 @@ namespace loader_rules
 			",\"restart_window_ms\":" + std::to_string(kRestartWindowMs) + "}\n";
 	}
 
-	/// The file name our ReShade (ReShade 6.8.0 Addon's ReShade64.dll, unmodified) is placed under in the profile's
+	/// The file name our ReShade (ReShade 6.9.1 Addon's ReShade64.dll, unmodified) is placed under in the profile's
 	/// reshade/ folder, and loaded by full path. ReShade decides from its OWN file name what to hook
 	/// (ReShade/source/dll_main.cpp): a name starting with "d3d" hooks DirectX (System32's d3d9/10/11/12, dxgi) and
 	/// NOT OpenGL, and takes its base path from its own folder - what 0.2.x got as dxgi.dll. Under the name
@@ -290,6 +291,76 @@ namespace loader_rules
 	/// 2026-10-30, 4 s after start). Not a system DLL's name: nothing else in the process asks for it, so it is no
 	/// proxy - the game's own d3d12.dll / dxgi.dll stay System32's.
 	constexpr const wchar_t *kOurReShadeFile = L"d3d_ReShade64.dll";
+
+	/// Our build of ReShade's generic depth add-on, beside our ReShade (generic-depth/README.md), and the name of the one
+	/// built into ReShade64.dll, which must not run with it. ReShade compares whole names, so ours ("Astra Generic
+	/// Depth") is not turned off by this entry.
+	constexpr const wchar_t *kGenericDepthFile = L"generic_depth.addon64";
+	constexpr const char *kBuiltInDepth = "Generic Depth";
+	/// The largest ReShade.ini edited; a bigger one is left as it is.
+	constexpr size_t kReShadeIniMaxBytes = 1024 * 1024;
+
+	/// ReShade.ini's text with the built-in generic depth in `[ADDON] DisabledAddons` (built_in false) or out of it; the
+	/// other names there, every other line and the line ends stay. The text itself when nothing has to change. ReShade's
+	/// own reading: exact names of sections and keys, blanks round them ignored, a list split at commas (",," is a comma
+	/// in a name).
+	inline std::string with_generic_depth(const std::string &ini, bool built_in)
+	{
+		const auto trim = [](std::string s) {
+			const char *blank = " \t\r\n";
+			const size_t a = s.find_first_not_of(blank);
+			return a == std::string::npos ? std::string() : s.substr(a, s.find_last_not_of(blank) - a + 1);
+		};
+		const std::string eol = ini.find("\r\n") != std::string::npos || ini.empty() ? "\r\n" : "\n";
+		size_t after_header = std::string::npos; // where [ADDON]'s first line begins
+		std::string section;
+		for (size_t at = ini.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0; at < ini.size();)
+		{
+			const size_t nl = ini.find('\n', at);
+			const size_t next = nl == std::string::npos ? ini.size() : nl + 1;
+			const std::string line = trim(ini.substr(at, next - at));
+			const size_t eq = line.find('=');
+			if (!line.empty() && line[0] == '[')
+			{
+				section = trim(line.substr(1, line.find(']') == std::string::npos ? std::string::npos : line.find(']') - 1));
+				if (section == "ADDON" && after_header == std::string::npos)
+					after_header = next;
+			}
+			else if (section == "ADDON" && eq != std::string::npos && trim(line.substr(0, eq)) == "DisabledAddons")
+			{
+				const std::string list = line.substr(eq + 1);
+				std::vector<std::string> names(1);
+				for (size_t i = 0; i < list.size(); ++i)
+					if (list[i] != ',')
+						names.back() += list[i];
+					else if (i + 1 < list.size() && list[i + 1] == ',')
+						names.back() += ",,", ++i;
+					else
+						names.emplace_back();
+				std::string kept;
+				bool there = false;
+				for (const std::string &raw : names)
+				{
+					const std::string name = trim(raw);
+					there = there || name == kBuiltInDepth;
+					if (!name.empty() && name != kBuiltInDepth)
+						kept += (kept.empty() ? "" : ",") + name;
+				}
+				if (there != built_in)
+					return ini;
+				if (!built_in)
+					kept += (kept.empty() ? "" : ",") + std::string(kBuiltInDepth);
+				return ini.substr(0, at) + "DisabledAddons=" + kept + (nl == std::string::npos ? "" : eol) + ini.substr(next);
+			}
+			at = next;
+		}
+		if (built_in)
+			return ini;
+		const std::string entry = std::string("DisabledAddons=") + kBuiltInDepth + eol;
+		if (after_header == std::string::npos)
+			return ini + (ini.empty() || ini.back() == '\n' ? "" : eol) + "[ADDON]" + eol + entry;
+		return ini.substr(0, after_header) + (ini[after_header - 1] == '\n' ? "" : eol) + entry + ini.substr(after_header);
+	}
 
 	/// A file name beside the game's exe that a ReShade of the player's own may be installed as (ReShade's own
 	/// installer offers these; ReShade64.dll is its injection name). Checked by version resource, never by name alone.

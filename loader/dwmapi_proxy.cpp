@@ -391,7 +391,10 @@ namespace
 
 		// ReShade, from the profile, under a name of its own (start_win.h: as every loader loads it)
 		DWORD reshade_error = 0;
-		const HMODULE reshade = load_our_reshade(profile, reshade_error);
+		std::string depth_note;
+		const HMODULE reshade = load_our_reshade(profile, reshade_error, depth_note);
+		if (!depth_note.empty())
+			log.line(depth_note);
 		if (reshade == nullptr)
 		{
 			st.error = error_text("ReShade did not load", reshade_error);
