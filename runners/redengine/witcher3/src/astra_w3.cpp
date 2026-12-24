@@ -679,6 +679,13 @@ void frame()
 			p.has_way = true, p.way_x = g_her.x, p.way_y = g_her.y;
 		if (status == 2)
 		{
+			static ULONGLONG probe_said = 0;
+			if (now_ms >= probe_said)
+			{
+				probe_said = now_ms + 300;
+				logf("probe %d | water over the goal %.2f, over her %.2f | her (%.2f %.2f %.2f) goal (%.2f %.2f) his z %.2f",
+					static_cast<int>(s[62] + 0.5f), s[63], s[91], g_her.x, g_her.y, g_her.z, g_her.goal_x, g_her.goal_y, p.z);
+			}
 			if (stuck_since < 0)
 				stuck_since = t;
 			else if (t - stuck_since > astra::follow::STUCK_TIME)

@@ -327,6 +327,10 @@ var astraPrevLooks : int;
 		astraOut[49] = (float)status;
 		astraOut[50] = way.X;
 		astraOut[51] = way.Y;
+		if (status == 2)
+		{
+			AstraProbe(her, goal);
+		}
 	}
 	// the ground under each of her feet (her legs put them on a step, a kerb, a slope), every 3rd frame
 	if (plan)
@@ -336,6 +340,33 @@ var astraPrevLooks : int;
 		AstraLinkFacts();
 	}
 	astraOut[95] = seq;
+}
+
+// PROBE (not for the repo): why there is no way, as bits in [62]; [63], [91]: the water's level over the goal and over her
+@addMethod(CR4Player) function AstraProbe(a : Vector, b : Vector)
+{
+	var w : CWorld;
+	var m, z : float;
+	var c, d : Vector;
+
+	w = theGame.GetWorld();
+	c = a;
+	d = b;
+	m = 0.0;
+	if (w.NavigationLineTest(a, b, 0.3, false, true)) { m += 1.0; }
+	if (w.NavigationLineTest(a, b, 0.15, false, true)) { m += 2.0; }
+	if (w.NavigationLineTest(a, b, 0.05, false, true)) { m += 4.0; }
+	if (w.NavigationCircleTest(a, 0.3)) { m += 8.0; }
+	if (w.NavigationCircleTest(a, 0.05)) { m += 16.0; }
+	if (w.NavigationCircleTest(b, 0.3)) { m += 32.0; }
+	if (w.NavigationCircleTest(b, 0.05)) { m += 64.0; }
+	if (w.NavigationComputeZ(a, a.Z - 3.0, a.Z + 3.0, z)) { m += 128.0; c.Z = z; }
+	if (w.NavigationComputeZ(b, b.Z - 3.0, b.Z + 3.0, z)) { m += 256.0; d.Z = z; }
+	if (w.NavigationLineTest(c, d, 0.3, false, true)) { m += 512.0; }
+	if (w.NavigationLineTest(c, d, 0.05, false, true)) { m += 1024.0; }
+	astraOut[62] = m;
+	astraOut[63] = w.GetWaterLevel(b, true) - b.Z;
+	astraOut[91] = w.GetWaterLevel(a, true) - a.Z;
 }
 
 // What Astra's AI hears through Astra Link (AstraW3.addon64 hands it to the add-on): [86..89], every 3rd frame.
@@ -501,14 +532,48 @@ var astraPrevLooks : int;
 // navmesh's: they are not checked.
 @addMethod(CR4Player) function AstraClear(a : Vector, b : Vector) : bool
 {
-	return theGame.GetWorld().NavigationLineTest(a, b, 0.3, false, true);
+	return theGame.GetWorld().NavigationLineTest(a, b, 0.3, false, true) || AstraWade(a, b);
+}
+
+// Out in the water (over 0.3 m of it) the navmesh has holes, while Geralt wades there and she after him: there the way
+// from a to b is clear when nothing solid stands between them at her knees and her chest. One end at least is out in
+// the water; the other may be its shore, up to 0.5 m over it (never a way down a bank), and neither is deeper than
+// 1.1 m, where she would go under.
+@addMethod(CR4Player) function AstraWade(a : Vector, b : Vector) : bool
+{
+	var w : CWorld;
+	var level : float;
+	var q, v, hit, nrm : Vector;
+
+	w = theGame.GetWorld();
+	level = w.GetWaterLevel(a, true);
+	if (a.Z - level > 0.5 || level - a.Z > 1.1 || AbsF(w.GetWaterLevel(b, true) - level) > 0.3)
+	{
+		return false;
+	}
+	q = Vector(b.X, b.Y, level + 2.0, 1.0);
+	v = Vector(b.X, b.Y, level - 1.1, 1.0);
+	if (!w.StaticTrace(q, v, hit, nrm, astraGroundGroups) || hit.Z - level > 0.5
+		|| (level - a.Z < 0.3 && level - hit.Z < 0.3))
+	{
+		return false;
+	}
+	q = Vector(a.X, a.Y, a.Z + 0.5, 1.0);
+	v = Vector(b.X, b.Y, hit.Z + 0.5, 1.0);
+	if (w.StaticTrace(q, v, hit, nrm))
+	{
+		return false;
+	}
+	q.Z += 0.6;
+	v.Z += 0.6;
+	return !w.StaticTrace(q, v, hit, nrm);
 }
 
 // Her spot is free: no fence, wall or tree within 0.35 m of it, and none between Geralt and it (a spot behind a fence
 // is not hers: she would stand on its other side)
 @addMethod(CR4Player) function AstraSpotFree(p : Vector, spot : Vector) : bool
 {
-	return theGame.GetWorld().NavigationCircleTest(spot, 0.35) && AstraClear(p, spot);
+	return (theGame.GetWorld().NavigationCircleTest(spot, 0.35) && AstraClear(p, spot)) || AstraWade(p, spot);
 }
 
 @addMethod(CR4Player) function AstraTrailAdd(p : Vector)
