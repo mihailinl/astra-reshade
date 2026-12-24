@@ -45,7 +45,11 @@ async def run(driver, scratch):
     cmd = ([os.environ["WINE"]] if os.environ.get("WINE") else []) + [driver, "12"]
     proc = await asyncio.create_subprocess_exec(*cmd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     # the script: a call at 3 s and one for its tool at 3.5 s, a dropped connection at 5 s (the client resumes), the
-    # end at 9 s
+    # end at 9 s. All from its first session on: under Wine the program itself may take seconds to start.
+    for _ in range(600):
+        if d.live_conn is not None:
+            break
+        await asyncio.sleep(0.1)
     await asyncio.sleep(3)
     await d.call_live()
     await asyncio.sleep(0.5)
