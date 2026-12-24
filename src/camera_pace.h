@@ -134,10 +134,11 @@ namespace camera_pace
 			locked = best * 5 >= kWindow * 2;
 		}
 
-		/// The frame number to show at this present (after its tick). False: not known.
+		/// The frame number to show at this present (after its tick). False: not known, or more than two behind the newest:
+		/// the game went on by frames it never presented (a hitch), and until that is the usual difference the age decides.
 		bool shown(uint64_t &frame) const
 		{
-			if (!locked || presents - 1 + usual < 1)
+			if (!locked || presents - 1 + usual < 1 || diffs[(presents - 1) % kWindow] - usual > 1)
 				return false;
 			frame = uint64_t(presents - 1 + usual - 1);
 			return true;

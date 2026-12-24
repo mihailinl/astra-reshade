@@ -666,6 +666,26 @@ static void test_frame_lock()
 		}
 		CHECK(wrong > 0 && wrong <= 25);
 	}
+	// frames the game made and never presented (a hitch): never more than two frames back, and the usual one again soon
+	for (const int lost : {1, 2, 5, 12})
+	{
+		camera_pace::FrameLock lock;
+		int by_age = 0, two_back = 0, further = 0;
+		for (int i = 0; i < 300; ++i)
+		{
+			const uint64_t newest = uint64_t(1000 + i + (i >= 200 ? lost : 0));
+			lock.tick(newest);
+			uint64_t frame = 0;
+			if (i < 24)
+				continue;
+			if (!lock.shown(frame))
+				++by_age;
+			else if (frame != newest - 1)
+				++(frame == newest - 2 ? two_back : further);
+		}
+		CHECK(further == 0 && by_age + two_back > 0 && by_age + two_back <= 24);
+		CHECK((lost == 1) == (two_back > 0));
+	}
 	// a frame with no camera of its own takes the one before it; one long gone takes none
 	{
 		provider::CameraRing ring;
