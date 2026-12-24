@@ -1364,13 +1364,22 @@ static void test_pretone_rules()
 
 	// frame generation: presents without a pass of hers show a picture that already holds her - never drawn over it again
 	{
-		using pretone_rules::in_picture;
-		CHECK(in_picture(Where::upscaler, false, 1000, 1008));
-		CHECK(!in_picture(Where::upscaler, true, 1000, 1008));  // her pass ran in this very frame
-		CHECK(!in_picture(Where::upscaler, false, 0, 1008));    // it never drew, or the last one did not
-		CHECK(!in_picture(Where::upscaler, false, 1000, 1600)); // the game stopped evaluating its upscaler
-		CHECK(!in_picture(Where::before, false, 1000, 1008));   // a tonemapper's frame has no such twin
-		CHECK(!in_picture(Where::present, false, 1000, 1008));
+		pretone_rules::InPicture p;
+		const auto up = Where::upscaler;
+		CHECK(!p.present(up, false, false, false, 1000)); // no pass yet: drawn at presentation
+		CHECK(!p.present(up, true, true, false, 1008));   // her pass ran: nothing of hers is left for presentation there
+		CHECK(p.present(up, false, false, false, 1016));  // the generated frame after it
+		CHECK(!p.present(up, false, false, true, 1024));  // a frame made without her: presentation draws her...
+		CHECK(!p.present(up, false, false, false, 1032)); // ...and in its generated twin
+		CHECK(!p.present(up, true, true, false, 1040));   // until her next pass
+		CHECK(p.present(up, false, false, false, 1048));
+		CHECK(!p.present(up, true, true, true, 1056)); // missed, then run, between two presents: she is in the later one
+		CHECK(p.present(up, false, false, false, 1064));
+		CHECK(!p.present(up, false, false, false, 1600)); // the game stopped evaluating its upscaler
+		CHECK(!p.present(up, true, false, false, 1608));  // a pass that did not draw (the effects compile)
+		CHECK(!p.present(up, false, false, false, 1616));
+		pretone_rules::InPicture q; // a tonemapper's frame has no such twin
+		CHECK(!q.present(Where::before, true, true, false, 1000) && !q.present(Where::before, false, false, false, 1008));
 		CHECK(pretone_rules::next_pass(10, 11) && pretone_rules::next_pass(10, 12) && pretone_rules::next_pass(10, 14));
 		CHECK(!pretone_rules::next_pass(10, 10) && !pretone_rules::next_pass(10, 30));
 	}

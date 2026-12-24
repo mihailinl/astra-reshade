@@ -124,7 +124,8 @@ namespace pretone
 		// (Where::upscaler: at_upscaler, from upscaler.cpp's slEvaluateFeature hook; the tonemapper is not looked for)
 		std::atomic<uint8_t> g_where{uint8_t(pretone_rules::Where::present)};
 		std::atomic<bool> g_upscalerSeen{false};
-		uint64_t g_ranMs = 0; // when her pass last drew (GetTickCount64; the present thread's); 0 never, or the last one did not
+		std::atomic<bool> g_missed{false};     // the upscaler was evaluated and her pass was not run (since the last present)
+		pretone_rules::InPicture g_inPicture; // touched only by the present thread
 
 		bool at_tonemapper()
 		{
@@ -1044,21 +1045,40 @@ namespace pretone
 			ctx->OMSetDepthStencilState(s.depth_state, s.stencil_ref);
 		}
 
-		/// Holds g_recording for one pass (released when it goes out of scope).
+		constexpr double kPresentWaitMs = 2.0; // for ReShade's Present work, at a pass before the upscaler
+
+		/// Holds g_recording for one pass (released when it goes out of scope); tried for `wait_ms` at most, never held
+		/// while waiting.
 		struct Recording
 		{
 			bool held = false;
-			Recording()
+			explicit Recording(double wait_ms)
+			{
+				if (take() || wait_ms <= 0.0)
+					return;
+				LARGE_INTEGER hz, began, now;
+				QueryPerformanceFrequency(&hz);
+				QueryPerformanceCounter(&began);
+				do
+				{
+					SwitchToThread();
+					if (take())
+						return;
+					QueryPerformanceCounter(&now);
+				} while (double(now.QuadPart - began.QuadPart) * 1000.0 < wait_ms * double(hz.QuadPart));
+			}
+			bool take()
 			{
 				bool idle = false;
 				if (g_presenting.load() || !g_recording.compare_exchange_strong(idle, true))
-					return;
+					return false;
 				if (g_presenting.load()) // Present began between the two: it waits for us, but let it go first
 				{
 					g_recording.store(false);
-					return;
+					return false;
 				}
 				held = true;
+				return true;
 			}
 			~Recording()
 			{
@@ -1076,9 +1096,19 @@ namespace pretone
 		{
 			const bool upscaler = !at_tonemapper();
 			++g_found;
-			const uint64_t frame = g_presents.load();
+			uint64_t frame = g_presents.load();
 			if (g_drawnAt.load() == frame || !on())
 				return; // tried this frame already (a second view, a scene capture); pretone off
+			// from here on a return leaves the upscaler's frame without her: presentation draws her (InPicture)
+			struct Missed
+			{
+				bool out = true;
+				~Missed()
+				{
+					if (out)
+						g_missed.store(true);
+				}
+			} missed;
 			device *dev = cmd->get_device();
 			effect_runtime *runtime = g_runtime.load();
 			if (runtime == nullptr || runtime->get_device() != dev)
@@ -1114,13 +1144,22 @@ namespace pretone
 					return;
 				}
 			}
-			const Recording rec;
+			// the upscaler's frame is shown twice and more under frame generation, by a thread of its own: Present is in
+			// ReShade at one pass in a hundred, and that frame would go without her. A moment's wait, g_recording not held:
+			// Present waits for nothing of ours meanwhile
+			const Recording rec(upscaler ? kPresentWaitMs : 0.0);
 			if (!rec.held)
 			{
 				++g_contended; // Present is in ReShade now, or another thread draws her pass: at Present this frame
 				return;
 			}
-			if (g_drawnAt.load() == frame || !pretone_rules::should_try(g_fallback, GetTickCount64(), runtime->get_effects_state()))
+			frame = g_presents.load(); // a present may have ended in the wait
+			if (g_drawnAt.load() == frame)
+			{
+				missed.out = false;
+				return;
+			}
+			if (!pretone_rules::should_try(g_fallback, GetTickCount64(), runtime->get_effects_state()))
 				return;
 			// g_stability (like g_fallback above) is touched only here, past the Recording guard: one thread at a time.
 			{
@@ -1251,6 +1290,7 @@ namespace pretone
 				d3d11_restore(ctx11, snap11);
 			}
 			g_drawnAt = frame;
+			missed.out = false; // run: whether it drew is g_ranAt's to say
 			if (ran)
 			{
 				g_ranAt = frame;
@@ -1548,14 +1588,15 @@ namespace pretone
 
 	void at_upscaler(command_list *cmd, const Tagged &colour, const Tagged &depth, const Tagged &mv)
 	{
-		if (!on() || at_tonemapper() || cmd == nullptr || colour.native == 0)
+		if (!on() || at_tonemapper())
 			return;
-		ListState *s = state(cmd);
-		if (s == nullptr)
+		ListState *s = cmd != nullptr && colour.native != 0 ? state(cmd) : nullptr;
+		const passfind::Tex scene = s != nullptr ? describe(cmd->get_device(), resource{colour.native}) : passfind::Tex{};
+		if (scene.id == 0) // no list or colour it knows, or not a plain 2D texture
+		{
+			g_missed.store(true);
 			return;
-		const passfind::Tex scene = describe(cmd->get_device(), resource{colour.native});
-		if (scene.id == 0)
-			return; // not a plain 2D texture
+		}
 		draw_before(cmd, *s, scene, colour.state, colour.w != 0 ? colour.w : scene.w, colour.h != 0 ? colour.h : scene.h, &depth, &mv);
 	}
 
@@ -1573,9 +1614,7 @@ namespace pretone
 		g_outH = height;
 		const uint64_t frame = g_presents.load();
 		const bool tried = g_drawnAt.load() == frame, ran = g_ranAt.load() == frame;
-		if (tried)
-			g_ranMs = ran ? GetTickCount64() : 0; // a pass that did not draw: presentation takes her over at once
-		const bool held = pretone_rules::in_picture(pretone_rules::Where(g_where.load()), tried, g_ranMs, GetTickCount64());
+		const bool held = g_inPicture.present(pretone_rules::Where(g_where.load()), tried, ran, g_missed.exchange(false), GetTickCount64());
 		layer::set_in_picture(held);
 		if (held)
 			++g_periodGenerated;

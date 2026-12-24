@@ -114,13 +114,26 @@ namespace pretone_rules
 
 	/// A presented picture that already holds her though no pass of hers ran for it: the game's frame generation presents
 	/// frames of its own between the ones its upscaler made, out of pictures she was drawn into. Drawn at presentation
-	/// there, she came twice, in two brightnesses by turns: she flickered (The Witcher 3 under DLSS-G). Past kInPicture ms
-	/// without a pass the game has stopped evaluating its upscaler (a menu, a setting changed): presentation draws her.
-	inline constexpr uint64_t kInPicture = 500;
-	inline bool in_picture(Where where, bool tried_now, uint64_t last_ran_ms, uint64_t now_ms)
+	/// there, she came twice, in two brightnesses by turns: she flickered (The Witcher 3 under DLSS-G). Past kHeld ms
+	/// without a pass the game has stopped evaluating its upscaler (a menu, a setting changed): presentation draws her. So
+	/// it does after a frame the upscaler made without her, until her next pass that draws: held there too, she was in no
+	/// picture at all.
+	struct InPicture
 	{
-		return where == Where::upscaler && !tried_now && last_ran_ms != 0 && now_ms - last_ran_ms < kInPicture;
-	}
+		static constexpr uint64_t kHeld = 500; // ms
+		uint64_t ran_ms = 0;                   // when her pass last drew; 0: never, or a frame was made without her since
+
+		/// At each present. `tried`: her pass was run since the present before, and it drew (`ran`) or not; `missed`: the
+		/// upscaler was evaluated since then and her pass was not run. True: she is in the picture, nothing is to be drawn.
+		bool present(Where where, bool tried, bool ran, bool missed, uint64_t now_ms)
+		{
+			if (tried)
+				ran_ms = ran ? now_ms : 0;
+			else if (missed)
+				ran_ms = 0;
+			return where == Where::upscaler && !tried && ran_ms != 0 && now_ms - ran_ms < kHeld;
+		}
+	};
 
 	/// Whether her pass before this one is the frame before's to the upscaler, by the presents the two ran in: one apart,
 	/// or as many as the game's frame generation shows for each frame it makes (DLSS-G up to 4, and its pacing may slip).
