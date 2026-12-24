@@ -903,6 +903,30 @@ float3 cover_scene(float3 game, float3 her, float cover)
 	return display_to_scene_raw(lerp(gd, hd, cover)) + (game - display_to_scene_raw(gd)) * (1.0 - cover) + (her - display_to_scene_raw(hd)) * cover;
 }
 
+/// Her star over the game's scene colour, before its tonemapper: a light, so it only ever adds. Never through the inverse
+/// curve channel by channel: at its very top the channels part by stops, and a star as white as a bright sky came out
+/// turquoise and green (The Witcher 3, 2026-12-24). One curve for all three - a grey of that brightness, in the channel
+/// that asks for the least light - gives the star's level and how much of it a coverage is in the shown space; the hue is
+/// its own colour's, and a pixel's lies between the game's and that.
+float light_level(float y)
+{
+	const float3 s = display_to_scene_raw(y.xxx);
+	return min(s.x, min(s.y, s.z));
+}
+
+float3 light_scene(float3 game, float3 own, float cover)
+{
+	if (cover <= 0.0)
+		return game;
+	const float3 c = saturate(own), l = srgb_decode(c);
+	const float yd = max(c.x, max(c.y, c.z)), y0 = luma(saturate(host_display(game)));
+	const float at = light_level(yd), from = light_level(y0);
+	const float3 her = l / max(max(l.x, max(l.y, l.z)), 1e-6) * at * ToneExposure;
+	const float span = at - from;
+	const float w = abs(span) > 1e-3 * max(at, from) ? saturate((light_level(lerp(y0, yd, cover)) - from) / span) : cover;
+	return max(lerp(game, her, w), game);
+}
+
 /// Her shadow: this game surface point in the engine's view of her from the sun; shadowed where it lies further
 /// along the light than her surface there. The view is centred on her pose every frame, so its grid slides under the
 /// ground by fractions of a texel as she breathes: point taps with a hard compare made the edge step from texel to
@@ -1672,8 +1696,10 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	}
 	if (AstraHdr)
 	{
-		const float3 s = max(cover_scene(shaded, display_to_scene(lit), cover), 0.0);
-		return float4(lerp(s, max(s, shaded), light), host4.a); // the game's UI comes after, over her
+		float3 s = max(cover_scene(shaded, display_to_scene(lit), cover), 0.0);
+		if (light > 0.0 && cover > 0.0)
+			s = lerp(s, light_scene(shaded, astra.rgb / max(astra.a, 1e-4), cover), light);
+		return float4(s, host4.a); // the game's UI comes after, over her
 	}
 	float3 c = lit * astra.a * visible + shaded * (1.0 - cover);
 	c = lerp(c, max(c, shaded), light);

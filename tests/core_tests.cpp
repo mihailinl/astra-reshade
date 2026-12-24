@@ -2145,7 +2145,7 @@ static void test_her_edge()
 	std::stringstream ss;
 	ss << f.rdbuf();
 	const std::string fx = ss.str();
-	CHECK(std::regex_search(fx, std::regex(R"(if \(AstraHdr\)\s*\{\s*const float3 s = max\(cover_scene\(shaded, display_to_scene\(lit\), cover\))")));
+	CHECK(std::regex_search(fx, std::regex(R"(if \(AstraHdr\)\s*\{\s*float3 s = max\(cover_scene\(shaded, display_to_scene\(lit\), cover\))")));
 	CHECK(std::regex_search(fx, std::regex(R"(zs = her_depth_footprint\(suv\);)")));
 	// the filtered test at presentation and before a tonemapper; the one hard test only into the upscaler's input, where each
 	// pixel is one sample and the upscaler averages them (a hard test of a pixel's centre cut her feet into blocks in
