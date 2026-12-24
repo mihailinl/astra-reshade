@@ -127,6 +127,7 @@ extern "C" void astra_provider_avatar(const double pos[3], const float fwd[3], c
 	a.at_ms = provider::now_ms();
 	s.frame_now(a.frame_epoch, a.turn);
 	a.has_look = s.look_now(a.look);
+	a.cuts = s.cuts;
 	s.avatar.write(a);
 }
 
@@ -156,6 +157,26 @@ extern "C" void astra_provider_look(const double pos[3])
 		return;
 	}
 	s.set_look(pos);
+}
+
+extern "C" unsigned astra_provider_gather(double pos[3], int *age_ms)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	s.gathers = true;
+	const gather_rules::Point p = s.gather_now(provider::now_ms());
+	for (int i = 0; p.n != 0 && pos != nullptr && i < 3; ++i)
+		pos[i] = p.pos[i];
+	if (age_ms != nullptr)
+		*age_ms = int(p.age_ms);
+	return p.n;
+}
+
+extern "C" void astra_provider_cut(void)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	++s.cuts;
 }
 
 extern "C" void astra_provider_visible(int visible)

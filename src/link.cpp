@@ -2,10 +2,12 @@
 #include "camera_pace.h"
 #include "cue_rules.h"
 #include "feet_rules.h"
+#include "gather_file.h"
 #include "hello_rules.h"
 #include "layer.h"
 #include "log.h"
 #include "outbox.h"
+#include "pipe.h"
 #include "provider.h"
 #include "ws.h"
 #include <windows.h>
@@ -45,7 +47,7 @@ namespace enginelink
 		std::string g_token;
 		int g_generation = -1;
 		bool g_answered = false; // the engine's hello came for this connection
-		bool g_capsLight = false, g_capsCues = false, g_capsTime = false, g_capsGround = false, g_capsTouch = false, g_capsRebase = false, g_capsStance = false;
+		bool g_capsLight = false, g_capsCues = false, g_capsTime = false, g_capsGround = false, g_capsTouch = false, g_capsRebase = false, g_capsStance = false, g_capsCut = false;
 		// the revision of the bone list (her feet) the last hello reply streams: 0 - none, or no reply on this connection yet
 		std::atomic<int> g_bonesRev{0};
 		// the world's time scale this connection's engine was told (NaN: its own rate - what a new connection starts at)
@@ -58,6 +60,9 @@ namespace enginelink
 		uint64_t g_epochSent = 0;
 		bool g_epochKnown = false;
 		float g_turnSent[4] = {0, 0, 0, 1}; // the provider's frames' turn (Avatar::turn) as of that placement
+		uint64_t g_cutsSent = 0; // the provider's cuts as of the last placement sent (astra_provider_cut)
+		bool g_cutsKnown = false; // ...on this connection
+		GatherFile g_gatherFile;  // where a provider on the pipe reads her star's place
 		hello_rules::Asked g_asked; // this connection's hellos: the ring asked for and the ring made
 		int g_viewW = 1920, g_viewH = 1080;
 		unsigned long long g_camId = 0;
@@ -137,7 +142,7 @@ namespace enginelink
 				game = exe_name();
 			if (integration.empty())
 				integration = "astra.reshade";
-			const bool queued = g_outbox.push(hello_rules::hello(game, kFoundation, integration, g_token, want), g_ws.generation());
+			const bool queued = g_outbox.push(hello_rules::hello(game, kFoundation, integration, g_token, want, provider::state().gathers), g_ws.generation());
 			// at most one line every 10 s: a peer that closes every connection once made it ~22 a second
 			const ULONGLONG now = GetTickCount64();
 			if (now >= g_helloLogAt)
@@ -188,7 +193,7 @@ namespace enginelink
 				sign = INVALID_HANDLE_VALUE;
 				return;
 			}
-			sign = CreateNamedPipeW(L"\\\\.\\pipe\\astra-provider-rests", PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+			sign = CreateNamedPipeW(ASTRA_PROVIDER_PIPE L"-rests", PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
 				PIPE_UNLIMITED_INSTANCES, 0, 0, 0, nullptr);
 			if (sign == INVALID_HANDLE_VALUE)
 				logf("link: the sign that she can rest cannot be put up (error %lu)", GetLastError());
@@ -239,6 +244,7 @@ namespace enginelink
 			g_capsTouch = list.find("\"touch\"") != std::string::npos;
 			g_capsRebase = list.find("\"rebase\"") != std::string::npos;
 			g_capsStance = list.find("\"stance\"") != std::string::npos;
+			g_capsCut = list.find("\"carrier\"") != std::string::npos; // `cut` came with it: an older engine refuses the word
 			provider::state().touch_taken = g_capsTouch;
 			const hello_rules::Reply reply = hello_rules::read_reply(m);
 			g_bonesRev = reply.bones_rev;
@@ -248,6 +254,25 @@ namespace enginelink
 			g_helloUnanswered = false;
 			logf("link: the engine's ring is %dx%d (asked %dx%d%s)", reply.ring.w, reply.ring.h, g_asked.want.w, g_asked.want.h,
 				reply.takes_want ? "" : "; this engine sizes no ring for a game");
+		}
+
+		/// Where her star is (gather_rules.h), told as the engine sees it: from the floating origin, in the coordinates of the
+		/// last placement it was sent.
+		void on_gather(const std::string &m)
+		{
+			double at[3];
+			provider::State &ps = provider::state();
+			const gather_rules::Said what = gather_rules::read(m, at);
+			if (what == gather_rules::Said::over)
+				ps.set_gather(nullptr, 0, 0);
+			if (what != gather_rules::Said::at || !g_originSet || !g_epochKnown)
+				return;
+			for (int i = 0; i < 3; ++i)
+				at[i] += g_origin[i];
+			ps.set_gather(at, g_epochSent, provider::now_ms());
+			static unsigned said = 0;
+			if (said++ < 40)
+				logf("link: she gathers where her star is: %.2f %.2f %.2f", at[0], at[1], at[2]);
 		}
 
 		void receive()
@@ -271,6 +296,8 @@ namespace enginelink
 					continue; // the rest of a refused connection's messages
 				if (hello)
 					on_hello(m);
+				else if (gather_rules::is(m))
+					on_gather(m);
 				else if (error && !g_answered)
 					refused(m);
 				else if (error && g_asked.waiting)
@@ -354,6 +381,7 @@ namespace enginelink
 		g_stats.present_callback = called;
 		receive();
 		const int64_t now = provider::now_ms();
+		g_gatherFile.update(now);
 		provider::Camera newest, shown;
 		const bool have_cam = ps.cameras.get(0, newest);
 		provider::Avatar av;
@@ -400,6 +428,7 @@ namespace enginelink
 		{
 			g_answered = false;
 			rests_sign(false);
+			ps.set_gather(nullptr, 0, now);
 			return;
 		}
 		// no provider has EVER sent a camera (pipe or in-process: both push into ps.cameras) - this game's picture
@@ -428,8 +457,10 @@ namespace enginelink
 			// a new connection: say who we are and how large her picture is; her pose follows with the next frame
 			g_generation = g_ws.generation();
 			g_answered = false;
-			g_capsLight = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = g_capsRebase = g_capsStance = false;
+			g_capsLight = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = g_capsRebase = g_capsStance = g_capsCut = false;
 			g_epochKnown = false;
+			g_cutsKnown = false;
+			provider::state().set_gather(nullptr, 0, now);
 			provider::state().touch_taken = false;
 			rests_sign(false);
 			g_bonesRev = 0;
@@ -517,8 +548,15 @@ namespace enginelink
 		char look[112] = "";
 		if (av.has_look && g_capsStance)
 			std::snprintf(look, sizeof(look), ",\"look\":[%.4f,%.4f,%.4f]", av.look[0] - g_origin[0], av.look[1] - g_origin[1], av.look[2] - g_origin[2]);
-		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s%s%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
-			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, carried, look, rebased, ground.c_str(), scale, av.speed,
+		// she was put there (astra_provider_cut): no motion of hers. Before the engine's reply nobody knows whether it takes
+		// the word, and it has no place of hers yet to start her over from: not said
+		const bool cut = g_cutsKnown && av.cuts != g_cutsSent && g_capsCut;
+		g_cutsSent = av.cuts;
+		g_cutsKnown = true;
+		if (cut)
+			vel[0] = 0;
+		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s%s%s%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
+			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, carried, look, rebased, cut ? ",\"cut\":true" : "", ground.c_str(), scale, av.speed,
 			av.airborne ? "true" : "false", extra);
 
 
