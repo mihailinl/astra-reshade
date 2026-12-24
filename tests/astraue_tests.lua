@@ -3316,6 +3316,98 @@ do
     end
     check(met >= 5 and right, string.format("away: at the wall her back is to it, its distance right (%d times)", met))
     check(stood, "away: she stands still before she sits (her set takes no rest from a walk)")
+    -- filmed from behind, she rests where he sees her: on the floor, and at a wall; with none in the picture, not at all
+    do
+        local function filmed(p) p.lens = { x = p.x - 400, y = p.y, z = p.z + 160, yaw = 0, pitch = -5 } end
+        local seen, out, hidden = 0, 0, 0
+        for seed = 1, 8 do
+            for _, boxes in ipairs({ false, { { 300, -2000, 330, 2000 } } }) do
+                local _, p, _, downs = away(boxes or nil, 1200, seed * 104729, { each = filmed })
+                for _, d in ipairs(downs) do
+                    if d.token ~= "rest_camera" then
+                        seen = seen + 1
+                        if not M.stroll_in_picture(d, p, d.x, d.y, 1) then
+                            out = out + 1
+                            io.stdout:write(string.format("  %s out of the picture at %.0f %.0f\n", d.token, d.x, d.y))
+                        end
+                    end
+                end
+            end
+            -- the only wall is behind the camera
+            local h = { scale = 1, x = -500, y = 100, z = 0, ground = 0, rng = seed * 7919 }
+            local p = { x = 0, y = 0, z = 0 }
+            filmed(p)
+            if M.find_wall(h, p, box_sweep({ { -730, -2000, -700, 2000 } }), function() return 0 end, M.KEEP, M.REST_FAR, 1) ~= nil then hidden = hidden + 1 end
+        end
+        check(seen >= 10 and out == 0, string.format("away: filmed, each rest is in the picture (%d rests, %d out of it)", seen, out))
+        check(hidden == 0, string.format("away: a wall behind his camera is no place to rest at (%d of 8)", hidden))
+        -- she stands behind his camera: her way to the place does not brush past it
+        local went, past = 0, 0
+        for seed = 1, 400 do
+            local h = { scale = 1, x = -640, y = 60, z = 0, ground = 0, rng = seed * 7919 }
+            local p = { x = 0, y = 0, z = 0 }
+            filmed(p)
+            local to = M.find_floor(h, p, nil, function() return 0 end, M.KEEP, 500, false, 1)
+            if to ~= nil then
+                went = went + 1
+                local near = math.huge
+                for i = 0, 200 do
+                    near = math.min(near, math.sqrt((h.x + (to.x - h.x) * i / 200 + 400) ^ 2 + (h.y + (to.y - h.y) * i / 200) ^ 2))
+                end
+                if near < M.PICTURE_CLEAR - 6 then past = past + 1 end
+            end
+        end
+        check(went >= 20 and past == 0, string.format("away: her way to a rest keeps off his camera (%d ways, %d past it)", went, past))
+    end
+    -- he is in a shelter, his camera 19 m off it: what stands behind it is in the picture and yet out of sight
+    do
+        local function shelter(all)
+            return function(p)
+                p.lens = { x = -1900, y = 0, z = 400, yaw = 0, pitch = -10 }
+                p.sees = function(x, y, z)
+                    if all then return false end
+                    if x <= -250 then return true end
+                    local t = (-250 + 1900) / (x + 1900) -- where the line meets the shelter's near side
+                    return math.abs(y * t) > 250 or 400 + (z - 400) * t > 500
+                end
+            end
+        end
+        local rests, hidden, ends, behind, none, walked = 0, 0, 0, 0, 0, 0
+        for seed = 1, 6 do
+            local mode
+            local _, p, _, downs = away(nil, 1200, seed * 104729, { each = function(p, _, her)
+                shelter(false)(p)
+                if mode ~= "roam" and her.mode == "roam" and her.rest_to == nil then
+                    ends = ends + 1
+                    if not p.sees(her.roam_x, her.roam_y, M.CHEST_STANDING) then behind = behind + 1 end
+                end
+                mode = her.mode
+            end })
+            for _, d in ipairs(downs) do
+                if d.token ~= "rest_camera" then
+                    rests = rests + 1
+                    if not p.sees(d.x, d.y, M.CHEST_SITTING) then hidden = hidden + 1 end
+                end
+            end
+            local last
+            local _, _, _, blind = away(nil, 600, seed * 7919, { each = function(p, _, her)
+                shelter(true)(p)
+                if her.mode == "roam" and last ~= "roam" then walked = walked + 1 end
+                last = her.mode
+            end })
+            for _, d in ipairs(blind) do if d.token ~= "rest_camera" then none = none + 1 end end
+        end
+        check(rests >= 8 and hidden == 0, string.format("away: no rest behind the shelter he is in (%d rests, %d hidden)", rests, hidden))
+        check(ends >= 40 and behind <= ends * 0.05, string.format("away: nor is a stroll sent there (%d strolls, %d hidden)", ends, behind))
+        check(none == 0 and walked >= 40, string.format("away: with every place hidden she rests nowhere and strolls on (%d rests, %d strolls)", none, walked))
+        -- his own eyes: he turns his head, nothing is asked
+        local asked = 0
+        local _, _, _, downs = away(nil, 600, 104729, { each = function(p)
+            p.lens = { x = p.x, y = p.y, z = 160, yaw = 0, pitch = 0 }
+            p.sees = function() asked = asked + 1 return false end
+        end })
+        check(#downs > 0 and asked == 0, string.format("away: from his own eyes the sight is not asked for (%d rests, %d looks)", #downs, asked))
+    end
     -- on the lid of a box: no room to sit, and she does not choose it; on the floor she does
     local lid = function(x, y) return math.max(math.abs(x - 200), math.abs(y)) < 15 and 18 or 0 end
     local on_lid, hill = 0, 0

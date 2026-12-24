@@ -1258,14 +1258,26 @@ function M.stroll_in_picture(s, p, x, y, ds)
     return hypot(s.x + sx * u - cx, s.y + sy * u - cy) >= math.min(hypot(s.x - cx, s.y - cy), M.PICTURE_CLEAR * ds) - 5
 end
 
+--- Whether nothing of the level stands between his camera and her at (x, y), her feet at `z`: a building he is in, a car
+--- or a rock may cover a place that is inside the picture (Astroneer: he in the shelter, she sat behind it). `sees`: the
+--- look along that line (x, y, z of its end), nil where there is none to ask. `up`: her chest there, over her feet.
+M.CHEST_SITTING, M.CHEST_STANDING = 60.0, 120.0
+function M.in_sight(s, p, sees, x, y, z, up, ds)
+    if sees == nil or not M.filmed(p, ds) then return true end
+    return sees(x, y, z + up * math.max(1, s.scale or 1)) ~= false
+end
+
 --- A spot to stroll to: around him, out of his personal space, within roam_radius, more often where he looks (60 %:
 --- within 75 degrees of it), at least 1.5 m from where she stands, and never one whose straight way passes inside his
 --- personal space (round him, not through him: Unity's capsule slid round his collider, here nothing stands for him).
---- In the picture, when he is filmed from behind (M.stroll_in_picture; most spots are not, so more are drawn). A wall on
+--- In the picture, when he is filmed from behind (M.stroll_in_picture; most spots are not, so more are drawn), and in sight of
+--- it (M.in_sight, of ROAM_LOOKS of them): with none in sight she takes the first, rather than stand hidden. A wall on
 --- the way is the sweep's (and the stuck rule's: the stroll just ends).
+M.ROAM_LOOKS = 12
 local function pick_roam(s, p, keep, roam_radius, ds)
     local nearer = math.max(keep * 1.2, 100 * ds)
     if roam_radius <= nearer then return false end
+    local looks, hx, hy = 0, nil, nil -- (hx, hy: the first that was fit but for the sight)
     for _ = 1, M.filmed(p, ds) and 40 or 12 do
         local a = math.rad(p.yaw + (rand01(s) < 0.6 and range(s, -75, 75) or range(s, -180, 180)))
         local r = range(s, nearer, roam_radius)
@@ -1275,14 +1287,21 @@ local function pick_roam(s, p, keep, roam_radius, ds)
             local u = clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
             if M.keeps_clear(hypot(s.x + sx * u - p.x, s.y + sy * u - p.y), hypot(s.x - p.x, s.y - p.y), keep, ds)
                 and M.stroll_in_picture(s, p, x, y, ds) then
-                s.roam_x, s.roam_y = x, y
-                s.roam_speed = stroll_pace(s)
-                s.roam_left = 10
-                return true
+                looks = looks + 1
+                if M.in_sight(s, p, p.sees, x, y, s.ground or s.z, M.CHEST_STANDING, ds) then
+                    hx, hy = x, y
+                    break
+                end
+                if hx == nil then hx, hy = x, y end
+                if looks >= M.ROAM_LOOKS then break end
             end
         end
     end
-    return false
+    if hx == nil then return false end
+    s.roam_x, s.roam_y = hx, hy
+    s.roam_speed = stroll_pace(s)
+    s.roam_left = 10
+    return true
 end
 
 --- The speed (cm/s) she slows into a stop `left` cm on at: ARRIVE's, begun her gait's own lag (SPEED_TAU) earlier -
@@ -1742,8 +1761,9 @@ end
 --- A wall near her to rest at: {x, y (where her feet go), yaw (her back to it), tall (she can lean on it standing)}, or
 --- nil. Felt with a ball at the heights her back meets it: flat across her shoulders, no shelf or railing, ground of her
 --- own height before it, a straight walk to it that keeps out of his personal space. Any of the first few fit ones, a
---- near one more often.
-function M.find_wall(s, p, sweep, ground, keep, far)
+--- near one more often. In the picture, as a stroll's end (M.stroll_in_picture; `ds`: his size): a rest he does not see is
+--- a minute and a half without her.
+function M.find_wall(s, p, sweep, ground, keep, far, ds, sees)
     if sweep == nil then return nil end
     local k = math.max(1, s.scale or 1)
     local r, look = M.WALL_BALL, M.WALL_LOOK * k
@@ -1786,15 +1806,17 @@ function M.find_wall(s, p, sweep, ground, keep, far)
                     return true
                 end
                 local x, y = wx - ix * M.WALL_BACK * k, wy - iy * M.WALL_BACK * k
+                local seen_there = M.stroll_in_picture(s, p, x, y, ds or 1)
                 local sx, sy = x - s.x, y - s.y
                 local u = clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
                 local apart = hypot(s.x + sx * u - p.x, s.y + sy * u - p.y)
                 local z = s.ground or s.z
-                local floor = ground == nil and z or ground(x, y, z + 60 * k, z - 60 * k)
-                if hypot(x - p.x, y - p.y) <= far and M.keeps_clear(apart, hypot(s.x - p.x, s.y - p.y), keep, M.his_scale(p))
+                local floor = seen_there and (ground == nil and z or ground(x, y, z + 60 * k, z - 60 * k)) or nil
+                if seen_there and hypot(x - p.x, y - p.y) <= far and M.keeps_clear(apart, hypot(s.x - p.x, s.y - p.y), keep, M.his_scale(p))
                     and floor ~= nil and math.abs(floor - z) <= 12 * k and flat(35) and flat(80)
                     and M.sit_room(s, sweep, ground, x, y, floor, math.deg(math.atan(-iy, -ix)))
-                    and not sweep(s.x, s.y, x, y, M.SWEEP_RADIUS * 0.9) then
+                    and not sweep(s.x, s.y, x, y, M.SWEEP_RADIUS * 0.9)
+                    and M.in_sight(s, p, sees, x, y, floor, M.CHEST_SITTING, ds or 1) then
                     return { x = x, y = y, yaw = math.deg(math.atan(-iy, -ix)), tall = flat(125) }
                 end
             end
@@ -1804,27 +1826,33 @@ function M.find_wall(s, p, sweep, ground, keep, far)
 end
 
 --- Open floor to sit on, half turned to him, whichever way there is room for her legs: where she stands, else a spot
---- near him she walks straight to. `lying`: room to lie there. {x, y, yaw, token} or nil.
-function M.find_floor(s, p, sweep, ground, keep, roam_radius, lying)
+--- near him she walks straight to; in the picture, as a stroll's end (`ds`: his size), so more spots are drawn, untraced.
+--- `lying`: room to lie there. {x, y, yaw, token} or nil.
+function M.find_floor(s, p, sweep, ground, keep, roam_radius, lying, ds, sees)
     local room, token = lying and M.lie_room or M.sit_room, lying and "rest_lie" or "rest_floor"
     local apart, nearer = hypot(s.x - p.x, s.y - p.y), math.max(keep * 1.2, 100)
     for i = 0, M.FLOOR_LOOKS do
         local x, y = s.x, s.y
+        local seen_there = M.stroll_in_picture(s, p, x, y, ds or 1)
         if i > 0 then
-            local a, r = range(s, 0, TAU), range(s, nearer, math.max(nearer + 100, roam_radius))
-            x, y = p.x + math.cos(a) * r, p.y + math.sin(a) * r
+            for _ = 1, 12 do
+                local a, r = range(s, 0, TAU), range(s, nearer, math.max(nearer + 100, roam_radius))
+                x, y = p.x + math.cos(a) * r, p.y + math.sin(a) * r
+                seen_there = M.stroll_in_picture(s, p, x, y, ds or 1)
+                if seen_there then break end
+            end
         end
         local z = s.ground or s.z
         -- on the ground itself: she stands a little off it on a slope or a rug
-        if ground ~= nil then z = ground(x, y, z + 60, z - 60) end
-        local ok = z ~= nil
+        if ground ~= nil and seen_there then z = ground(x, y, z + 60, z - 60) end
+        local ok = seen_there and z ~= nil
         if ok and i > 0 then
             local sx, sy = x - s.x, y - s.y
             local u = clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
             ok = M.keeps_clear(hypot(s.x + sx * u - p.x, s.y + sy * u - p.y), apart, keep, M.his_scale(p))
                 and not (sweep ~= nil and sweep(s.x, s.y, x, y, M.SWEEP_RADIUS * 0.9))
         end
-        if ok then
+        if ok and M.in_sight(s, p, sees, x, y, z, M.CHEST_SITTING, ds or 1) then
             local to_him = math.deg(math.atan(p.y - y, p.x - x))
             local turn = range(s, 25, 55) * (rand01(s) < 0.5 and -1 or 1)
             for _, more in ipairs({ 1, -1, 2.2, -2.2 }) do
@@ -1865,17 +1893,17 @@ function M.engine_rests()
     return f ~= nil or (why ~= nil and why ~= 2)
 end
 
---- `find(sweep, ground)`, a search that traces the level, SEARCH_TRACES of them a frame: start it (a coroutine that hands
+--- `find(sweep, ground, sees)`, a search that traces the level, SEARCH_TRACES of them a frame: start it (a coroutine that hands
 --- each trace out, so that the game is called from here and never from inside it)...
-local function search_start(s, sweep, ground, find)
+local function search_start(s, sweep, ground, sees, find)
     local function ask(which) return function(...) return coroutine.yield(which, ...) end end
-    s.search = { x = s.x, y = s.y, co = coroutine.create(find), args = { sweep and ask("sweep"), ground and ask("ground"), n = 2 } }
+    s.search = { x = s.x, y = s.y, co = coroutine.create(find), args = { sweep and ask("sweep"), ground and ask("ground"), sees and ask("sees"), n = 3 } }
 end
 
 --- ...and one frame of it: is it done, and what it found. Nothing once she is not where it began, or the level can no
 --- longer be traced.
-local function search_step(s, sweep, ground)
-    local q, traces = s.search, { sweep = sweep, ground = ground }
+local function search_step(s, sweep, ground, sees)
+    local q, traces = s.search, { sweep = sweep, ground = ground, sees = sees }
     s.search = nil
     if hypot(s.x - q.x, s.y - q.y) >= 1 then return true end
     for _ = 1, M.SEARCH_TRACES do
@@ -1895,7 +1923,7 @@ end
 local function pick_rest(s, p, sweep, ground, keep, roam_radius, ds)
     if (s.away_for or 0) < M.AFK_AFTER then s.search = nil end
     if s.search ~= nil then
-        local done, to = search_step(s, sweep, ground)
+        local done, to = search_step(s, sweep, ground, p.sees)
         if not done then return nil end
         if to == nil then return false end
         go_rest(s, to)
@@ -1905,16 +1933,16 @@ local function pick_rest(s, p, sweep, ground, keep, roam_radius, ds)
     local r = rand01(s)
     if r < M.REST_CHANCE then
         if (s.rest_again or 0) > 0 then return false end
-        search_start(s, sweep, ground, function(sweep, ground)
+        search_start(s, sweep, ground, p.sees, function(sweep, ground, sees)
             local function wall()
-                local to = M.find_wall(s, p, sweep, ground, keep, M.REST_FAR * ds)
+                local to = M.find_wall(s, p, sweep, ground, keep, M.REST_FAR * ds, ds, sees)
                 if to ~= nil then to.token = (to.tall and rand01(s) < 0.4) and "rest_lean" or "rest_wall" end
                 return to
             end
             local lies = rand01(s) < M.LIE_CHANCE
             local function floor()
-                return lies and M.find_floor(s, p, sweep, ground, keep, roam_radius, true)
-                    or M.find_floor(s, p, sweep, ground, keep, roam_radius)
+                return lies and M.find_floor(s, p, sweep, ground, keep, roam_radius, true, ds, sees)
+                    or M.find_floor(s, p, sweep, ground, keep, roam_radius, false, ds, sees)
             end
             if rand01(s) < M.WALL_CHANCE then return wall() or floor() end
             return floor() or wall()
@@ -2804,6 +2832,23 @@ local function trace_down(pawn)
     return tracer
 end
 
+--- The look from his camera (lx, ly, lz, her frame's) to a point: false when something of the level stands between, the
+--- pawn itself aside; true when nothing does, when the camera is inside something, or when the trace fails (trace_down
+--- says so).
+local function look_from(pawn, lx, ly, lz)
+    return function(x, y, z)
+        if trace_broken then return true end
+        local hit = {}
+        local ax, ay, az = M.to_world(M.frame, lx, ly, lz)
+        local bx, by, bz = M.to_world(M.frame, x, y, z)
+        local ok, did = pcall(function()
+            return kismet:LineTraceSingle(pawn, { X = ax, Y = ay, Z = az }, { X = bx, Y = by, Z = bz }, M.TRACE_CHANNEL, false, { pawn }, 0, hit,
+                true, NO_COLOR, NO_COLOR, 0.0)
+        end)
+        return not (ok and did == true and hit.bStartPenetrating ~= true)
+    end
+end
+
 --- One capsule trace along the horizontal segment (x1,y1)-(x2,y2) at world Z `z` (her sweep height), on
 --- M.TRACE_CHANNEL - the SAME channel the ground ray already uses, never an object-type query (see the
 --- M.SWEEP_RADIUS comment above for why). `pawn` is the WorldContextObject, with bIgnoreSelf = true - the
@@ -3196,6 +3241,7 @@ local function tick()
         local fx, fy, fz = M.rotator_axes(rot.Pitch or 0, rot.Yaw or 0, rot.Roll or 0)
         local dx, dy, dz = M.dir_to_local(M.frame, fx, fy, fz)
         p.lens = { x = lx, y = ly, z = lz, yaw = math.deg(math.atan(dy, dx)), pitch = math.deg(math.asin(clamp(dz, -1, 1))) }
+        p.sees = look_from(tracer_actor, lx, ly, lz)
     end
     -- her route to him (M.follow steers only by the path's bends, the corners round what stands between them - her
     -- place beside him is her own)
