@@ -2236,7 +2236,7 @@ static void test_her_edge()
 	std::stringstream ss;
 	ss << f.rdbuf();
 	const std::string fx = ss.str();
-	CHECK(std::regex_search(fx, std::regex(R"(if \(AstraHdr\)\s*return float4\(max\(cover_scene\(shaded, display_to_scene\(lit\), cover\))")));
+	CHECK(std::regex_search(fx, std::regex(R"(if \(AstraHdr\)\s*\{\s*const float3 s = max\(cover_scene\(shaded, display_to_scene\(lit\), cover\))")));
 	CHECK(std::regex_search(fx, std::regex(R"(zs = her_depth_footprint\(suv\);)")));
 	// the filtered test at presentation and before a tonemapper; the one hard test only into the upscaler's input, where each
 	// pixel is one sample and the upscaler averages them (a hard test of a pixel's centre cut her feet into blocks in
@@ -2892,7 +2892,8 @@ static void test_frame_meta()
 		{"SunParams", frame_meta::kSunParams}, {"DepthScale", frame_meta::kDepthScale}, {"Jitter", frame_meta::kJitter},
 		{"JitterPrev", frame_meta::kJitterPrev}, {"Input", frame_meta::kInput}, {"PrevClip0", frame_meta::kPrevClip0},
 		{"PrevClip1", frame_meta::kPrevClip1}, {"PrevClip2", frame_meta::kPrevClip2}, {"PrevClip3", frame_meta::kPrevClip3},
-		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}, {"Touch", frame_meta::kTouch}, {"Bloom", frame_meta::kBloom}};
+		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}, {"Touch", frame_meta::kTouch}, {"Bloom", frame_meta::kBloom},
+		{"Light", frame_meta::kLight}};
 	for (const auto &x : texels)
 	{
 		std::smatch m;
@@ -2944,6 +2945,14 @@ static void test_frame_meta()
 	frame_meta::pack(marks, t);
 	CHECK(at(frame_meta::kBloom, 0) == 0.0f && at(frame_meta::kBloom, 2) == 0.0f);
 	marks.hdr = true, marks.bloom = false;
+	// her star is a light: over a quarter of a second, there and back, and at once after a while unseen
+	marks.light = 0.5f;
+	frame_meta::pack(marks, t);
+	CHECK(at(frame_meta::kLight, 0) == 0.5f);
+	CHECK(frame_meta::ease_light(0.0f, true, 125.0) == 0.5f && frame_meta::ease_light(0.5f, true, 125.0) == 1.0f);
+	CHECK(frame_meta::ease_light(1.0f, true, 16.0) == 1.0f && frame_meta::ease_light(0.0f, false, 16.0) == 0.0f);
+	CHECK(frame_meta::ease_light(1.0f, false, 125.0) == 0.5f && frame_meta::ease_light(0.25f, false, 125.0) == 0.0f);
+	CHECK(frame_meta::ease_light(0.0f, true, 1e9) == 1.0f && frame_meta::ease_light(0.5f, true, -5.0) == 0.5f);
 
 	// the add-on uploads the values only when they draw differently: the run alone is no change; anything else is
 	float a1[frame_meta::kTexels * 4], a2[frame_meta::kTexels * 4];

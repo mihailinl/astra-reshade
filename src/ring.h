@@ -14,7 +14,9 @@ namespace ring
 	constexpr uint32_t kStarMagic = 0x53454F47; // "GOES"
 	constexpr int kHeader = 4096, kDescBase = 256, kDescStride = 128, kSunHeader = 128, kBoneHeader = 48, kBoneEntry = 32, kMaxBones = 8, kStarBlock = 64;
 	constexpr uint32_t kFlagNdc01 = 1, kFlagBottomUp = 2, kFlagReversed = 4, kFlagLinear = 8, kFlagNoOverlay = 16, kFlagSunView = 32,
-					   kFlagCaster = 64, kFlagCrop = 128, kFlagBones = 256, kFlagStar = 1024;
+					   kFlagCaster = 64, kFlagCrop = 128, kFlagBones = 256,
+					   kFlagLight = 512, // nothing of her body: only the particles of her effects (her star)
+					   kFlagStar = 1024; // the star's place and speed are in plane 3 (Star)
 
 	struct Header
 	{
