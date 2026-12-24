@@ -520,6 +520,45 @@ do
 end
 
 do
+    -- filmed from behind him, her strolls end in the picture whichever way he faces against the camera, and she does
+    -- stroll; through his own eyes they go anywhere, as before. A big player (Astroneer: 2.26) films from as much further
+    local function stand(faces, back, size, seed)
+        local her = fresh_her()
+        local p = { x = 0, y = 0, z = 0, yaw = faces, vx = 0, vy = 0, falling = false, lens = { x = -back, y = 0, z = 160, yaw = 0, pitch = 0 } }
+        if size > 1 then p.half_height = 88 * size end
+        local ds = M.his_scale(p)
+        her.rng = seed * 7919
+        local strolls, unseen, last = 0, 0, nil
+        for i = 1, 180 * 60 do
+            M.follow(her, p, 1 / 60, i / 60)
+            if last == "roam" and her.mode ~= "roam" then
+                local x, y = her.x + back, her.y
+                strolls = strolls + 1
+                if x < 140 * ds or math.abs(y) > x then unseen = unseen + 1 end
+            end
+            last = her.mode
+        end
+        return strolls, unseen, ds
+    end
+    local rest = M.REST
+    M.REST = false
+    for _, c in ipairs({ { 1, 260 }, { 2.26, 590 } }) do
+        for _, faces in ipairs({ 0, 90, 180 }) do
+            local least, unseen, ds = 1e9, 0, nil
+            for seed = 1, 10 do
+                local n, out, d = stand(faces, c[2], c[1], seed)
+                least, unseen, ds = math.min(least, n), unseen + out, d
+            end
+            check(least >= 3 and unseen == 0, string.format("filmed from behind, size %.2f, facing %d: %d strolls at least in 3 min, %d end out of the picture", ds, faces, least, unseen))
+        end
+    end
+    local own = { x = 0, y = 0, lens = { x = -30, y = 0 } }
+    check(M.stroll_in_picture({ x = 200, y = 0 }, own, -400, 50, 1) and not M.filmed({ x = 0, y = 0 }, 1),
+        "through his own eyes, or with no lens known: a stroll may end anywhere")
+    M.REST = rest
+end
+
+do
     -- he turns round and walks back: she turns with him and comes after him, never put near him for it. Beside a big
     -- player (Astroneer: his walk 8.4 m/s, his size 2.26) her gait at a standard person's 300 cm/s^2 up and 450 down
     -- ran on 9 m the old way and took 3.5 s back up to his pace: 30 m behind in 4 s, put near him (UE4SS.log, five
@@ -3316,45 +3355,6 @@ do
     end, stop = function(now) return down_at and now > down_at + 20 end })
     check(up_at and moved_at and moved_at - up_at >= M.REST_UP * 0.9 and dist(her, p) < 500 and her.teleports == 0,
         string.format("away: he goes off - she gets up, then comes along (%.1f s, %.0f from him)", (moved_at or 0) - (up_at or 0), dist(her, p)))
-end
-
-do
-    -- filmed from behind him, her strolls end in the picture whichever way he faces against the camera, and she does
-    -- stroll; through his own eyes they go anywhere, as before. A big player (Astroneer: 2.26) films from as much further
-    local function stand(faces, back, size, seed)
-        local her = fresh_her()
-        local p = { x = 0, y = 0, z = 0, yaw = faces, vx = 0, vy = 0, falling = false, lens = { x = -back, y = 0, z = 160, yaw = 0, pitch = 0 } }
-        if size > 1 then p.half_height = 88 * size end
-        local ds = M.his_scale(p)
-        her.rng = seed * 7919
-        local strolls, unseen, last = 0, 0, nil
-        for i = 1, 180 * 60 do
-            M.follow(her, p, 1 / 60, i / 60)
-            if last == "roam" and her.mode ~= "roam" then
-                local x, y = her.x + back, her.y
-                strolls = strolls + 1
-                if x < 140 * ds or math.abs(y) > x then unseen = unseen + 1 end
-            end
-            last = her.mode
-        end
-        return strolls, unseen, ds
-    end
-    local rest = M.REST
-    M.REST = false
-    for _, c in ipairs({ { 1, 260 }, { 2.26, 590 } }) do
-        for _, faces in ipairs({ 0, 90, 180 }) do
-            local least, unseen, ds = 1e9, 0, nil
-            for seed = 1, 10 do
-                local n, out, d = stand(faces, c[2], c[1], seed)
-                least, unseen, ds = math.min(least, n), unseen + out, d
-            end
-            check(least >= 3 and unseen == 0, string.format("filmed from behind, size %.2f, facing %d: %d strolls at least in 3 min, %d end out of the picture", ds, faces, least, unseen))
-        end
-    end
-    local own = { x = 0, y = 0, lens = { x = -30, y = 0 } }
-    check(M.stroll_in_picture({ x = 200, y = 0 }, own, -400, 50, 1) and not M.filmed({ x = 0, y = 0 }, 1),
-        "through his own eyes, or with no lens known: a stroll may end anywhere")
-    M.REST = rest
 end
 
 io.stdout:write(string.format("AstraUE: %d checks, %d failed\n", checks, failed))
