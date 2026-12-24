@@ -1345,6 +1345,35 @@ static void test_pretone_rules()
 	CHECK(pretone_rules::choose(seen).where == Where::present);
 	seen.declared = "unreal";
 	CHECK(pretone_rules::choose(seen).where == Where::before);
+	// The Witcher 3 and Cyberpunk 2077: before the upscaler with nothing asked for, at Present while there is none (DLSS
+	// off) or when the ini asks for that
+	for (const char *engine : {"redengine3", "redengine4"})
+	{
+		Facts red;
+		red.declared = engine;
+		red.present_callback = true;
+		CHECK(pretone_rules::choose(red).where == Where::present);
+		red.upscaler_seen = true;
+		CHECK(pretone_rules::choose(red).where == Where::upscaler);
+		red.path_present = true;
+		CHECK(pretone_rules::choose(red).where == Where::present);
+		red.path_present = false;
+		red.hdr_output = true;
+		CHECK(pretone_rules::choose(red).where == Where::present);
+	}
+
+	// frame generation: presents without a pass of hers show a picture that already holds her - never drawn over it again
+	{
+		using pretone_rules::in_picture;
+		CHECK(in_picture(Where::upscaler, false, 1000, 1008));
+		CHECK(!in_picture(Where::upscaler, true, 1000, 1008));  // her pass ran in this very frame
+		CHECK(!in_picture(Where::upscaler, false, 0, 1008));    // it never drew, or the last one did not
+		CHECK(!in_picture(Where::upscaler, false, 1000, 1600)); // the game stopped evaluating its upscaler
+		CHECK(!in_picture(Where::before, false, 1000, 1008));   // a tonemapper's frame has no such twin
+		CHECK(!in_picture(Where::present, false, 1000, 1008));
+		CHECK(pretone_rules::next_pass(10, 11) && pretone_rules::next_pass(10, 12) && pretone_rules::next_pass(10, 14));
+		CHECK(!pretone_rules::next_pass(10, 10) && !pretone_rules::next_pass(10, 30));
+	}
 
 	// her pass at the tonemapper that did not draw (ReShade compiling the effects for the scene colour): one frame lost,
 	// then the Present path held, longer each time, then given up - never a run of frames without her

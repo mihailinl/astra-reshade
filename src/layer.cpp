@@ -103,6 +103,8 @@ namespace layer
 		Layer g_shown;
 		resource_desc g_shownDesc;
 		bool g_inputRan = false, g_shownPair = false, g_shownBind = false, g_shownFailSaid = false;
+		std::atomic<unsigned long long> g_tonePairs{0}; // passes the game's tone curve was measured at
+		bool g_inPicture = false; // the picture presented now already holds her (set_in_picture)
 		Layer g_frameMeta; // frame_meta.h: what the effect reads in step with the frame it draws (ASTRAFRAME)
 		bool g_frameMetaFailed = false;
 		float g_metaHeld[frame_meta::kTexels * 4] = {}; // what the texture holds (once g_metaKnown)
@@ -744,7 +746,7 @@ namespace layer
 				runtime->update_texture_bindings("ASTRASHOWN", g_shown.srv, g_shown.srv); // made at a Present (no runtime there)
 				g_shownBind = false;
 			}
-			bool on = g_active && (!hdr || g_toneLut.tex.handle != 0) && open_mapping();
+			bool on = g_active && (hdr || !g_inPicture) && (!hdr || g_toneLut.tex.handle != 0) && open_mapping();
 			if (hdr && on)
 				set_tone(runtime);
 			Fetched next;
@@ -766,6 +768,11 @@ namespace layer
 			v.input = hdr && g_inputPass;
 			v.input_depth = v.input && g_inDepth.copied;
 			v.tone_pair = v.input && g_shownPair; // the picture shown after the pass before, of the scene it sampled
+			if (v.tone_pair)
+			{
+				g_shownPair = false; // folded in once
+				++g_tonePairs;
+			}
 			v.bloom = hdr && g_bloomPass && g_bloom.copied;
 			v.bloom_div = float(g_bloomDiv);
 			v.bloom_w = float(g_bloom.w);
@@ -874,7 +881,7 @@ namespace layer
 				{
 					const uint64_t frame = g_passFrame;
 					const float d[3] = {float(her.feet[0] - g_her.feet[0]), float(her.feet[1] - g_her.feet[1]), float(her.feet[2] - g_her.feet[2])};
-					if (g_feetKnown && g_feetFrame + 1 == frame && carry::went(g_her, her, kStepM))
+					if (g_feetKnown && pretone_rules::next_pass(g_feetFrame, frame) && carry::went(g_her, her, kStepM))
 					{
 						to_camera(host, d, v.her_moved);
 						v.her_moved_known = true;
@@ -1290,9 +1297,14 @@ namespace layer
 	{
 		const bool ran = g_inputRan;
 		g_inputRan = false;
+		// no pass into the upscaler's input since the present before: nothing to pair the picture with - and the pair made
+		// then stands (frame generation presents twice and more per pass: dropped here, the curve was never measured, and
+		// she came dark and brown through the model's)
+		if (!ran)
+			return;
 		g_shownPair = false;
-		if (!ran || queue == nullptr || swap == nullptr)
-			return; // no pass into the upscaler's input this frame: nothing to pair the picture with
+		if (queue == nullptr || swap == nullptr)
+			return;
 		device *dev = swap->get_device();
 		if (dev == nullptr || dev->get_api() != device_api::d3d12)
 			return;
@@ -1348,6 +1360,16 @@ namespace layer
 		cmd->copy_resource(bb, g_shown.tex);
 		cmd->barrier(2, r, to, from);
 		g_shownPair = !g_shownBind; // a texture made just now is bound at the next run: paired from the one after
+	}
+
+	unsigned long long tone_pairs()
+	{
+		return g_tonePairs;
+	}
+
+	void set_in_picture(bool held)
+	{
+		g_inPicture = held;
 	}
 
 	void set_tone_wanted(bool wanted)
