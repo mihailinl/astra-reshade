@@ -37,6 +37,9 @@
  *   I <integration> <game name ...>                                                       astra_provider_identity
  *   E <engine>                                                                            astra_provider_engine
  *   M <text>                                                                              astra_provider_log
+ * While her engine takes the rests (the tokens rest_floor, rest_lie, rest_wall, rest_lean, rest_camera, rest_play, rest_end) a
+ * second pipe exists, \\.\pipe\astra-provider-rests: look whether it is there (opening it succeeds, or fails with anything but
+ * "no such file") before sending any of them, and never read it.
  * A frame's lines may come in one write ("A ...\nC ...\n"); send the avatar BEFORE the camera.
  * astra_provider_on_present has no line: a pipe cannot call back. Nor have astra_provider_feet and astra_provider_ground:
  * a pipe cannot read her feet back to cast its rays from; nor astra_provider_head.

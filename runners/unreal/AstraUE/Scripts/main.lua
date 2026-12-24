@@ -21,6 +21,7 @@
 local M = {}
 
 M.PIPE = [[\\.\pipe\astra-provider]]
+M.RESTS_PIPE = M.PIPE .. "-rests"
 M.INTEGRATION = "astra.unreal"
 
 -- the follow brain (UE centimetres, seconds): Astra's companion brain, the same in every game - the Unity foundation's
@@ -229,6 +230,60 @@ M.NAV_MAX = 3000.0              -- cm: no path is asked for while she is further
                                  -- across a big world never came back: Satisfactory, on its world's first frame, from
                                  -- her spot in the menu scene to him 4 km away - the game stopped answering, its memory
                                  -- grew ~130 MB/s, with UE4SS alone it loaded fine
+
+-- his trail (UE centimetres, seconds): where a wall stands between them, she goes the way HE went. No map of the
+-- game's is needed for it - where he walked there is a way - so it works in every game her sweep works in.
+M.TRAIL = true
+M.TRAIL_STEP = 60.0             -- a crumb every this far he walks (times his size)
+M.TRAIL_MAX = 80                -- crumbs kept: about 48 m of his way
+M.TRAIL_EVERY = 0.25            -- seconds between looks for the furthest crumb she can walk straight to
+M.TRAIL_LOOKS = 9               -- sweeps a look at most (one a look while the straight way is clear)
+M.TRAIL_BODY = 0.8              -- her body for those looks, as a share of SWEEP_RADIUS: he brushed the corners he
+                                 -- went round, and a body as wide as his reads each of those crumbs as blocked
+M.TRAIL_THERE = 40.0            -- a crumb is reached this near: she looks for the next one at once
+
+-- while he is away from the keyboard (he stands and his view does not move): she sits down, by a wall when one is
+-- near, or does something of her own: she comes up to his lens (rest_camera), or warms up where she stands (rest_play).
+-- What a rest LOOKS like is her animation set's (the tokens rest_floor, rest_lie, rest_wall, rest_lean, rest_camera,
+-- rest_play, rest_end). One that does not know them, or was told she may not, is not asked (M.engine_rests): she strolls
+-- as ever. What she seldom does is what is worth seeing: more often it soon grates.
+M.REST = true
+M.AFK_AFTER = 45.0              -- seconds he stood without moving his view
+M.AFK_TURN = 5.0                -- degrees: his view moved
+M.AFK_STEP = 15.0               -- cm of a person's size: he moved from where he stood, too slowly for a walk by its pace
+M.REST_CHANCE = 0.12            -- each time a stroll is due: she sits down instead...
+M.OWN_CHANCE = 0.35             -- ...or does something of her own
+M.REST_EVERY = 240.0            -- seconds from one rest's beginning to the next at least
+M.OWN_AFTER = 60.0              -- something of her own: not before he has been away this long (early: a game's own
+                                -- character soon takes something out or turns the view)...
+M.OWN_EVERY = 600.0             -- ...and this long from one to the next, whether he was back meanwhile or not
+M.CAMERA_CHANCE = 0.6           -- it is a visit to his lens this often...
+M.VISIT_WAITS = 120.0           -- ...no place before it, or no way there: she strolls on and tries again from elsewhere,
+                                -- for this long, before she warms up instead
+M.REST_MIN, M.REST_MAX = 45.0, 130.0 -- how long a rest lasts
+M.PLAY_SECONDS = 20.5           -- how long she stands for the warm-up
+M.VISIT_SECONDS = 12.0          -- how long she stands before his lens
+M.LIE_CHANCE = 0.15             -- on open floor she lies down rather than sits, this often, where there is room...
+M.LIE_ROOM = 75.0               -- ...so far to each side of her feet
+M.LENS_OFF, M.LENS_FAR = 40.0, 75.0 -- before his lens she stands this far from it, or farther, up to so far, where a lens
+M.CROWN, M.LENS_SEES = 130.0, 27.0  -- over her would see nothing of her: her feet stay on the ground, so the top of her head,
+                                -- so high, is no lower than so many degrees under the middle of its picture...
+M.LENS_TILT = 35.0              -- ...one tilted more than this (degrees) has no place before it...
+M.LENS_LOW = 110.0              -- ...nor one that looks lower than her chest
+M.REST_STILL = 0.5              -- she has stood this long before she sits: told so while she still walks up to her spot,
+                                -- her set would not take it (its rests begin from standing)
+M.REST_UP = 2.2                 -- she gets up before she walks (he runs off: at once)...
+M.REST_UP_FROM = { rest_lie = 3.7, rest_camera = 0.6 } -- ...from these in another time
+M.WALL_LOOK = 900.0             -- a wall this near her is one to rest at
+M.WALL_CHANCE = 0.65            -- by a wall rather than out on the floor, this often, when there is room for both
+M.REST_FAR = 1000.0             -- the farthest from him she sits down
+M.SEARCH_TRACES = 16            -- a place for it is looked for with so many traces a frame: in a cramped spot it takes hundreds
+M.FLOOR_LOOKS = 16              -- so many spots near him are looked at for one with room to sit
+M.WALL_BACK = 36.0              -- where she stands from it: her set's wall poses have her back this far behind her feet
+M.SIT_FLOOR = { { 0, -30 }, { 0, 30 }, { 40, -30 }, { 40, 0 }, { 40, 30 }, { 75, 0 } } -- the floor under a seated body
+                                -- is felt here (cm ahead of her feet, to her side)
+M.WALL_BALL = 5.0               -- the ball the wall is felt with
+M.WALL_FLAT = 6.0               -- cm: a wall no flatter than this over her back is none (a shelf, a railing, a trunk)
 
 -- the game's sun
 M.SUN_FIND_EVERY = 5.0          -- seconds before searching again when no sun was found, doubling while none is (a level
@@ -680,6 +735,7 @@ function M.rebase_line(A, B)
 end
 
 -- Her state, as M.follow keeps it: places (an x and a y at her height), directions in her plane, angles.
+-- (his trail is not among them: it is only walked by with a sweep, and in her own frame there is none)
 local REFRAME_POINTS = { { "x", "y" }, { "goal_x", "goal_y" }, { "hx", "hy" }, { "look_x", "look_y" }, { "roam_x", "roam_y" },
     { "sample_x", "sample_y" } }
 local REFRAME_POINTS_3 = { { "fly_sx", "fly_sy", "fly_sz" }, { "fly_px", "fly_py", "fly_pz" } } -- places with a height of their own
@@ -690,6 +746,7 @@ local REFRAME_DIRS = { { "vx", "vy" }, { "pvx", "pvy" }, { "rvx", "rvy" }, { "sl
 --- keeps an x and y of is taken at her height. The ground trace's memory is re-expressed too (its last hit is still
 --- good for GROUND_KEEP).
 function M.reframe(s, A, B)
+    s.trail, s.trail_to, s.rest_to, s.search = nil, nil, nil, nil -- places of the old frame
     local hz = s.z or 0
     local function point(x, y, z)
         return M.to_local(B, M.to_world(A, x, y, z))
@@ -1130,6 +1187,7 @@ end
 
 local function begin_idle(s, look_around)
     s.mode, s.turning = "idle", false
+    s.rest_to, s.rest_phase = nil, nil
     s.idle_left = range(s, 3, 8)
     s.look_around_left = look_around and range(s, 0.8, 2.5) or 0
 end
@@ -1158,7 +1216,8 @@ local function pick_roam(s, p, keep, roam_radius, ds)
         local sx, sy = x - s.x, y - s.y
         if hypot(sx, sy) >= 150 * ds then
             local u = clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
-            if hypot(s.x + sx * u - p.x, s.y + sy * u - p.y) >= keep * 0.9 then
+            -- (from before his lens, inside it already: no nearer him than she is)
+            if hypot(s.x + sx * u - p.x, s.y + sy * u - p.y) >= math.min(keep * 0.9, hypot(s.x - p.x, s.y - p.y) - 5) then
                 s.roam_x, s.roam_y = x, y
                 s.roam_speed = range(s, 110, 190)
                 s.roam_left = 10
@@ -1272,11 +1331,430 @@ local function put(s, p, now, ground, sweep, ds)
     s.slide_side, s.slide_dir_x, s.slide_dir_y, s.collide_blocked = nil, nil, nil, false
 end
 
+--- His trail: a crumb {x, y, its number} at his feet each TRAIL_STEP he walks. A jump of his (a load, a ladder's top,
+--- a lift) is no way she can go: the trail starts over there.
+function M.trail_note(s, p, ds)
+    local t = s.trail
+    local function crumb()
+        s.trail_count = (s.trail_count or 0) + 1
+        return { p.x, p.y, s.trail_count }
+    end
+    if t == nil or #t == 0 then s.trail = { crumb() } return end
+    local last = t[#t]
+    local d = hypot(p.x - last[1], p.y - last[2])
+    if d > 500 * ds then
+        s.trail, s.trail_to = { crumb() }, nil
+    elseif d >= M.TRAIL_STEP * ds then
+        t[#t + 1] = crumb()
+        if #t > M.TRAIL_MAX then table.remove(t, 1) end
+    end
+end
+
+--- The way his trail leads from her to him when no straight one does: s.trail_to = {x, y, left}, the newest crumb she
+--- can walk straight to and how far it is by it to him; nil when she can walk straight to him, or to none of them.
+--- Looked for every TRAIL_EVERY, and at once when she is at the crumb she went for.
+function M.trail_look(s, p, sweep, now)
+    local to = s.trail_to
+    if to ~= nil and hypot(to[1] - s.x, to[2] - s.y) <= M.TRAIL_THERE then
+        -- there: what of his way is behind her is done with. Where he then went on as she cannot (he climbed over, he
+        -- jumped down) no newer crumb is in reach, and she tries as she does without a trail - not back and forth here
+        s.trail_at = nil
+        for k = 1, #s.trail do
+            if s.trail[k] == to.crumb then
+                for _ = 1, k do table.remove(s.trail, 1) end
+                break
+            end
+        end
+    end
+    if s.trail_at ~= nil and now - s.trail_at < M.TRAIL_EVERY then return to end
+    s.trail_at, s.trail_to = now, nil
+    local slim, t = M.SWEEP_RADIUS * M.TRAIL_BODY, s.trail
+    if #t == 0 or not sweep(s.x, s.y, p.x, p.y, slim) then return nil end
+    -- newest first, a stride apart, then the crumbs between the one found and the newer one that was not
+    local n, looks = #t, 1
+    local stride = math.max(1, math.ceil(n / (M.TRAIL_LOOKS - 4)))
+    local function clear(i)
+        looks = looks + 1
+        return not sweep(s.x, s.y, t[i][1], t[i][2], slim)
+    end
+    local found, i = nil, n
+    while i >= 1 and looks < M.TRAIL_LOOKS do
+        if hypot(t[i][1] - s.x, t[i][2] - s.y) > M.TRAIL_THERE and clear(i) then found = i break end
+        i = i - stride
+    end
+    if found == nil then
+        -- she stands on his trail itself, the crumbs a stride apart all out of sight: the next ones along from her nearest
+        local near, best = nil, 1e18
+        for k = 1, n do
+            local d = hypot(t[k][1] - s.x, t[k][2] - s.y)
+            if d < best then near, best = k, d end
+        end
+        for k = math.min(n, near + 2), math.max(1, near), -1 do
+            if hypot(t[k][1] - s.x, t[k][2] - s.y) > M.TRAIL_THERE and clear(k) then found = k break end
+        end
+    else
+        local lo, hi = found, math.min(n, found + stride)
+        while hi - lo > 1 and looks < M.TRAIL_LOOKS + 3 do
+            local mid = (lo + hi) // 2
+            if clear(mid) then lo = mid else hi = mid end
+        end
+        found = lo
+    end
+    if to ~= nil and (found == nil or t[found][3] < to.crumb[3]) then
+        -- the look, a stride at a time, passed over the crumb she is on her way to: not back to an older one for that
+        for k = n, 1, -1 do
+            if t[k] == to.crumb then
+                if hypot(t[k][1] - s.x, t[k][2] - s.y) > M.TRAIL_THERE and clear(k) then found = k end
+                break
+            end
+        end
+    end
+    if found == nil then return nil end
+    local left = hypot(t[found][1] - s.x, t[found][2] - s.y)
+    for k = found, n - 1 do left = left + hypot(t[k + 1][1] - t[k][1], t[k + 1][2] - t[k][2]) end
+    left = left + hypot(p.x - t[n][1], p.y - t[n][2])
+    s.trail_to = { t[found][1], t[found][2], left, crumb = t[found] }
+    return s.trail_to
+end
+
+--- Room to sit at (x, y), facing yaw: the floor goes on under her legs and to her sides, about as high (not the lid of a
+--- box she strolled onto, not a kerb's edge), and nothing stands where her legs and her elbows go.
+function M.sit_room(s, sweep, ground, x, y, z, yaw)
+    local k = math.max(1, s.scale or 1)
+    local fx, fy = math.cos(math.rad(yaw)), math.sin(math.rad(yaw))
+    if ground ~= nil then
+        for _, o in ipairs(M.SIT_FLOOR) do
+            local on, side = o[1] * k, o[2] * k
+            local g = ground(x + fx * on - fy * side, y + fy * on + fx * side, z + 60 * k, z - 60 * k)
+            if g == nil or math.abs(g - z) > 4 * k + 0.2 * hypot(on, side) then return false end
+        end
+    end
+    if sweep ~= nil then
+        for _, h in ipairs({ 40, 72 }) do
+            if sweep(x, y, x + fx * 60 * k, y + fy * 60 * k, 12 * k, h * k)
+                or sweep(x, y, x - fy * 25 * k, y + fx * 25 * k, 12 * k, h * k)
+                or sweep(x, y, x + fy * 25 * k, y - fx * 25 * k, 12 * k, h * k) then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+--- Room to lie down at (x, y, z), her feet there: she lies across the way she faced (`yaw`), on her back.
+function M.lie_room(s, sweep, ground, x, y, z, yaw)
+    if not M.sit_room(s, sweep, ground, x, y, z, yaw) then return false end
+    local k = math.max(1, s.scale or 1)
+    local fx, fy = math.cos(math.rad(yaw)), math.sin(math.rad(yaw))
+    for side = -1, 1, 2 do
+        local dx, dy = -fy * side * M.LIE_ROOM * k, fx * side * M.LIE_ROOM * k
+        if ground ~= nil then
+            for half = 0.5, 1, 0.5 do
+                local g = ground(x + dx * half, y + dy * half, z + 60 * k, z - 60 * k)
+                if g == nil or math.abs(g - z) > 6 * k then return false end
+            end
+        end
+        if sweep ~= nil and sweep(x, y, x + dx, y + dy, 15 * k, 30 * k) then return false end
+    end
+    return true
+end
+
+--- How far from a lens `up` cm over her ground, looking `pitch` degrees up (down: negative), she stands to be seen by
+--- it, or nil: there is no place before it.
+function M.lens_away(up, pitch, k)
+    if not (math.abs(pitch) <= M.LENS_TILT) or not (k > 0) then return nil end
+    up = up / k
+    if not (up + math.tan(math.rad(pitch)) * M.LENS_OFF >= M.LENS_LOW) then return nil end
+    local sees, under = math.tan(math.rad(M.LENS_SEES - pitch)), up - M.CROWN
+    if under <= sees * M.LENS_OFF then return M.LENS_OFF * k end
+    return under <= sees * M.LENS_FAR and under / sees * k or nil
+end
+
+--- The place before his lens, facing it, when there is one: her ground there, she in its picture, and a straight
+--- way there that does not go through him. {x, y, yaw, token} or nil. p.lens: {x, y, z, yaw, pitch} in her frame.
+function M.find_lens(s, p, sweep, ground)
+    local lens = p.lens
+    if lens == nil then return nil end
+    local k = s.scale or 1
+    local z = s.ground or s.z
+    local away = M.lens_away(lens.z - z, lens.pitch, k)
+    if away == nil then return nil end
+    local x, y = lens.x + math.cos(math.rad(lens.yaw)) * away, lens.y + math.sin(math.rad(lens.yaw)) * away
+    if ground ~= nil then
+        local g = ground(x, y, z + 60, z - 60)
+        if g == nil or math.abs(g - z) > 30 * k then return nil end
+        z = g
+    end
+    if M.lens_away(lens.z - z, lens.pitch, k) == nil then return nil end -- (the ground there may be a step lower)
+    -- out of his body, and no nearer it on the way than where she sets off or ends
+    if not p.from_camera then
+        local sx, sy = x - s.x, y - s.y
+        local u = clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
+        local there = hypot(x - p.x, y - p.y)
+        if there < 25 * k or hypot(s.x + sx * u - p.x, s.y + sy * u - p.y) < math.min(there, hypot(s.x - p.x, s.y - p.y)) - 10 then
+            return nil
+        end
+    end
+    if sweep ~= nil and (sweep(s.x, s.y, x, y, M.SWEEP_RADIUS * 0.9) or sweep(x, y, lens.x, lens.y, 5 * k, 120 * k)) then return nil end
+    return { x = x, y = y, yaw = lens.yaw + 180, token = "rest_camera" }
+end
+
+--- A wall near her to rest at: {x, y (where her feet go), yaw (her back to it), tall (she can lean on it standing)}, or
+--- nil. Felt with a ball at the heights her back meets it: flat across her shoulders, no shelf or railing, ground of her
+--- own height before it, a straight walk to it that keeps out of his personal space. Any of the first few fit ones, a
+--- near one more often.
+function M.find_wall(s, p, sweep, ground, keep, far)
+    if sweep == nil then return nil end
+    local k = math.max(1, s.scale or 1)
+    local r, look = M.WALL_BALL, M.WALL_LOOK * k
+    local function feel(x, y, ux, uy, len, h) -- how far the wall is along (ux, uy), or nil
+        local hit, t = sweep(x, y, x + ux * len, y + uy * len, r, h * k)
+        if hit and t ~= nil and t > 0 then return t * len + r end
+        return nil
+    end
+    local seen, turn = {}, range(s, 0, TAU)
+    for i = 1, 24 do
+        local a = turn + i * TAU / 24
+        local ux, uy = math.cos(a), math.sin(a)
+        local d = feel(s.x, s.y, ux, uy, look, 80)
+        if d ~= nil then seen[#seen + 1] = { d, ux, uy } end
+    end
+    -- each in an order drawn for it, the near ones mostly first; the first fit one is taken
+    for _, v in ipairs(seen) do v[4] = -math.log(math.max(rand01(s), 1e-9)) * (200 + v[1]) end
+    table.sort(seen, function(a, b) return a[4] < b[4] end)
+    for i = 1, math.min(12, #seen) do
+        local d, ux, uy = seen[i][1], seen[i][2], seen[i][3]
+        local stand, half = 80 * k, 20 * k
+        -- which way it faces: felt to both sides
+        local bx, by = s.x + ux * (d - stand), s.y + uy * (d - stand)
+        local d1 = feel(bx - uy * half, by + ux * half, ux, uy, stand * 2, 80)
+        local d2 = feel(bx + uy * half, by - ux * half, ux, uy, stand * 2, 80)
+        if d1 ~= nil and d2 ~= nil then
+            local slope = math.atan(d2 - d1, 2 * half)
+            if math.abs(slope) < math.rad(50) then
+                -- into the wall, square to it
+                local c, sn = math.cos(slope), math.sin(slope)
+                local ix, iy = ux * c - uy * sn, ux * sn + uy * c
+                local mid = (d1 + d2) / 2 + r / c - r -- (the ball met it before its middle did, the more so aslant)
+                local wx, wy = bx + ux * mid, by + uy * mid
+                local ox, oy = wx - ix * stand, wy - iy * stand
+                local function flat(h)
+                    for side = -1, 1 do
+                        local f = feel(ox - iy * half * side, oy + ix * half * side, ix, iy, stand + 40 * k, h)
+                        if f == nil or math.abs(f - stand) > M.WALL_FLAT * k then return false end
+                    end
+                    return true
+                end
+                local x, y = wx - ix * M.WALL_BACK * k, wy - iy * M.WALL_BACK * k
+                local sx, sy = x - s.x, y - s.y
+                local u = clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
+                local apart = hypot(s.x + sx * u - p.x, s.y + sy * u - p.y)
+                local z = s.ground or s.z
+                local floor = ground == nil and z or ground(x, y, z + 60 * k, z - 60 * k)
+                if hypot(x - p.x, y - p.y) <= far and apart >= math.min(keep * 0.9, hypot(s.x - p.x, s.y - p.y) - 5)
+                    and floor ~= nil and math.abs(floor - z) <= 12 * k and flat(35) and flat(80)
+                    and M.sit_room(s, sweep, ground, x, y, floor, math.deg(math.atan(-iy, -ix)))
+                    and not sweep(s.x, s.y, x, y, M.SWEEP_RADIUS * 0.9) then
+                    return { x = x, y = y, yaw = math.deg(math.atan(-iy, -ix)), tall = flat(125) }
+                end
+            end
+        end
+    end
+    return nil
+end
+
+--- Open floor to sit on, half turned to him, whichever way there is room for her legs: where she stands, else a spot
+--- near him she walks straight to. `lying`: room to lie there. {x, y, yaw, token} or nil.
+function M.find_floor(s, p, sweep, ground, keep, roam_radius, lying)
+    local room, token = lying and M.lie_room or M.sit_room, lying and "rest_lie" or "rest_floor"
+    local apart, nearer = hypot(s.x - p.x, s.y - p.y), math.max(keep * 1.2, 100)
+    for i = 0, M.FLOOR_LOOKS do
+        local x, y = s.x, s.y
+        if i > 0 then
+            local a, r = range(s, 0, TAU), range(s, nearer, math.max(nearer + 100, roam_radius))
+            x, y = p.x + math.cos(a) * r, p.y + math.sin(a) * r
+        end
+        local z = s.ground or s.z
+        -- on the ground itself: she stands a little off it on a slope or a rug
+        if ground ~= nil then z = ground(x, y, z + 60, z - 60) end
+        local ok = z ~= nil
+        if ok and i > 0 then
+            local sx, sy = x - s.x, y - s.y
+            local u = clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
+            ok = hypot(s.x + sx * u - p.x, s.y + sy * u - p.y) >= math.min(keep * 0.9, apart - 5)
+                and not (sweep ~= nil and sweep(s.x, s.y, x, y, M.SWEEP_RADIUS * 0.9))
+        end
+        if ok then
+            local to_him = math.deg(math.atan(p.y - y, p.x - x))
+            local turn = range(s, 25, 55) * (rand01(s) < 0.5 and -1 or 1)
+            for _, more in ipairs({ 1, -1, 2.2, -2.2 }) do
+                if room(s, sweep, ground, x, y, z, to_him + turn * more) then
+                    return { x = x, y = y, yaw = to_him + turn * more, token = token }
+                end
+            end
+        end
+    end
+    return nil
+end
+
+--- She is seated (or leaning): the token her set answers.
+local function rest_down(s, token)
+    s.mode, s.rest_phase = "rest", "down"
+    s.rest_said = (s.rest_said or "") .. "T " .. token .. "\n"
+    s.rest_token = token
+    if token == "rest_camera" then
+        s.rest_left = M.VISIT_SECONDS
+    else
+        s.rest_left, s.rest_again = range(s, M.REST_MIN, M.REST_MAX), M.REST_EVERY
+    end
+    s.vx, s.vy, s.speed, s.v, s.acc, s.turning = 0, 0, 0, 0, 0, false
+end
+
+--- She walks to a place to rest at and rests there (rest_step, once she is at it).
+local function go_rest(s, to)
+    s.rest_to = to
+    s.mode, s.roam_x, s.roam_y, s.roam_speed = "roam", to.x, to.y, range(s, 110, 150)
+    s.roam_left = hypot(to.x - s.x, to.y - s.y) / s.roam_speed + 4
+end
+
+--- Does her engine take the rests? The add-on holds a pipe of this name while it does. It is only looked for, never read
+--- (a read would hold the game up): the first look opens it, the next ones find it busy; without it there is no such file.
+function M.engine_rests()
+    local f, _, why = io.open(M.RESTS_PIPE, "rb")
+    if f then f:close() end
+    return f ~= nil or (why ~= nil and why ~= 2)
+end
+
+--- `find(sweep, ground)`, a search that traces the level, SEARCH_TRACES of them a frame: start it (a coroutine that hands
+--- each trace out, so that the game is called from here and never from inside it)...
+local function search_start(s, sweep, ground, find)
+    local function ask(which) return function(...) return coroutine.yield(which, ...) end end
+    s.search = { x = s.x, y = s.y, co = coroutine.create(find), args = { sweep and ask("sweep"), ground and ask("ground"), n = 2 } }
+end
+
+--- ...and one frame of it: is it done, and what it found. Nothing once she is not where it began, or the level can no
+--- longer be traced.
+local function search_step(s, sweep, ground)
+    local q, traces = s.search, { sweep = sweep, ground = ground }
+    s.search = nil
+    if hypot(s.x - q.x, s.y - q.y) >= 1 then return true end
+    for _ = 1, M.SEARCH_TRACES do
+        local r = table.pack(coroutine.resume(q.co, table.unpack(q.args, 1, q.args.n)))
+        if not r[1] then error(r[2], 0) end
+        if coroutine.status(q.co) == "dead" then return true, r[2] end
+        local trace = traces[r[2]]
+        if trace == nil then return true end
+        q.args = table.pack(trace(table.unpack(r, 3, r.n)))
+    end
+    s.search = q
+    return false
+end
+
+--- A stroll is due and he is away: now and then something else. True when she took it up (her mode is set), nil while
+--- she looks for a place for it (she stands on: ask again the next frame).
+local function pick_rest(s, p, sweep, ground, keep, roam_radius, ds)
+    if (s.away_for or 0) < M.AFK_AFTER then s.search = nil end
+    if s.search ~= nil then
+        local done, to = search_step(s, sweep, ground)
+        if not done then return nil end
+        if to == nil then return false end
+        go_rest(s, to)
+        return true
+    end
+    if not M.REST or (s.away_for or 0) < M.AFK_AFTER or not M.engine_rests() then return false end
+    local r = rand01(s)
+    if r < M.REST_CHANCE then
+        if (s.rest_again or 0) > 0 then return false end
+        search_start(s, sweep, ground, function(sweep, ground)
+            local function wall()
+                local to = M.find_wall(s, p, sweep, ground, keep, M.REST_FAR * ds)
+                if to ~= nil then to.token = (to.tall and rand01(s) < 0.4) and "rest_lean" or "rest_wall" end
+                return to
+            end
+            local lies = rand01(s) < M.LIE_CHANCE
+            local function floor()
+                return lies and M.find_floor(s, p, sweep, ground, keep, roam_radius, true)
+                    or M.find_floor(s, p, sweep, ground, keep, roam_radius)
+            end
+            if rand01(s) < M.WALL_CHANCE then return wall() or floor() end
+            return floor() or wall()
+        end)
+        return nil
+    elseif r < M.REST_CHANCE + M.OWN_CHANCE and s.away_for >= M.OWN_AFTER and (s.own_again or 0) <= 0 then
+        if rand01(s) < M.CAMERA_CHANCE and s.visit_since == nil then s.visit_since = s.away_for end
+        if s.visit_since ~= nil and s.away_for - s.visit_since <= M.VISIT_WAITS then
+            local to = M.find_lens(s, p, sweep, ground)
+            if to == nil then return false end
+            s.own_again, s.visit_since = M.OWN_EVERY, nil
+            go_rest(s, to)
+            return true
+        end
+        s.own_again, s.visit_since = M.OWN_EVERY, nil
+        s.rest_said = (s.rest_said or "") .. "T rest_play\n"
+        s.idle_left = M.PLAY_SECONDS
+        return true
+    end
+    return false
+end
+
+--- One frame of a rest: she steps back to the wall and turns her back on it, is down, gets up. `leave`: he went off;
+--- `at_once`: he runs.
+local function rest_step(s, dt, leave, at_once, big)
+    local mx, my = 0, 0
+    local at_lens = (s.rest_phase == "back" and s.rest_to ~= nil and s.rest_to.token or s.rest_token) == "rest_camera"
+    leave = leave or at_lens and (s.away_for or 0) < M.AFK_AFTER -- (there she is in his way as soon as he is back)
+    if s.rest_phase == "back" and s.rest_to == nil then
+        begin_idle(s, false) -- her frame was turned under her (M.reframe): the wall's place went with it
+    elseif s.rest_phase == "back" then
+        local to = s.rest_to
+        local dx, dy = to.x - s.x, to.y - s.y
+        local d = hypot(dx, dy)
+        local step = math.min(d, 45 * big * dt)
+        if d > 1e-6 then mx, my = dx / d * step, dy / d * step end
+        s.yaw = M.turn(s.yaw, to.yaw, 160 * dt)
+        s.rest_left = s.rest_left - dt
+        local there = d - step < 0.5 and math.abs((to.yaw - s.yaw + 540) % 360 - 180) < 0.5
+        to.still = there and (to.still or 0) + dt or 0
+        if there then s.yaw, mx, my = to.yaw, 0, 0 end
+        if leave or s.rest_left <= 0 then
+            begin_idle(s, false)
+        elseif to.still > M.REST_STILL then
+            rest_down(s, to.token)
+        end
+    elseif s.rest_phase == "down" then
+        s.rest_left = s.rest_left - dt
+        if leave or s.rest_left <= 0 then
+            s.rest_phase, s.rest_left = "up", at_once and 0 or M.REST_UP_FROM[s.rest_token] or M.REST_UP
+            s.rest_said = (s.rest_said or "") .. "T rest_end\n"
+        end
+    else
+        s.rest_left = s.rest_left - dt
+        if s.rest_left <= 0 then
+            begin_idle(s, true)
+            if at_lens then s.idle_left = 0.3 end -- a stroll, out of his face
+            s.from_rest = true -- (a rest may be farther off than her strolls: she walks back from it, no puff)
+        end
+    end
+    s.x, s.y = s.x + mx, s.y + my
+    s.vx, s.vy = mx / dt, my / dt
+    s.speed = hypot(s.vx, s.vy) * 0.01
+    s.v, s.acc, s.heading = 0, 0, math.rad(s.yaw)
+end
+
+--- The cue lines of her rests since the last call ("T rest_floor\n"...), or "". Before M.puff_lines': a teleport's own
+--- cue comes last.
+function M.rest_lines(s)
+    local said = s.rest_said or ""
+    s.rest_said = nil
+    return said
+end
+
 --- A teleport begins: she stops and vanishes in a puff where she stands (teleport_out); VANISH later she is put near
 --- him as he is then (put: teleport_in). `stuck`: the stuck rule asked for it (counted in s.stuck_teleports).
 local function begin_teleport(s, stuck)
     s.puffs_out = s.puffs_out + 1
     s.vanish_left = M.VANISH
+    if s.rest_phase == "down" then s.rest_said = (s.rest_said or "") .. "T rest_end\n" end
     s.done_left = 0 -- an arrival still settling: its teleport_done would cut this vanishing puff short
     s.tele_stuck = stuck
     s.vx, s.vy, s.speed, s.v, s.acc = 0, 0, 0, 0, 0
@@ -1364,6 +1842,7 @@ end
 --- between them, only while she comes along with him).
 function M.follow(s, p, dt, now, ground, sweep, nav)
     ready(s)
+    local z_of = ground
     -- scale-aware distances (F): a smaller/taller capsule than the reference keeps her proportionally nearer/further
     local ds = M.his_scale(p)
     -- and her own size, when he is far from a human's (M.size_for)
@@ -1400,6 +1879,10 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
         return s
     end
     if s.flying then
+        if s.mode == "rest" then -- he sets off while she rests: up first
+            if s.rest_phase == "down" then s.rest_said = (s.rest_said or "") .. "T rest_end\n" end
+            begin_idle(s, false)
+        end
         fly_beside(s, p, dt, ds)
         return s
     end
@@ -1442,6 +1925,27 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     s.walking = v > walking and s.walking + dt or 0
     s.stood = v <= walking and (s.stood or 0) + dt or 0
 
+    M.trail_note(s, p, ds)
+    -- away from the keyboard: he stands, and his view with him
+    local view = p.view or p.yaw -- (the camera's: a third-person body does not turn with it)
+    local tilt = p.lens and p.lens.pitch or 0
+    if s.stood <= 0 or s.away_yaw == nil or math.abs((view - s.away_yaw + 540) % 360 - 180) > M.AFK_TURN
+        or math.abs(tilt - s.away_tilt) > M.AFK_TURN or hypot(p.x - s.away_x, p.y - s.away_y) > M.AFK_STEP * (s.scale or 1) then
+        s.away_for, s.away_yaw, s.away_tilt, s.away_x, s.away_y = 0, view, tilt, p.x, p.y
+    else
+        s.away_for = s.away_for + dt
+    end
+    s.rest_again = math.max(0, (s.rest_again or 0) - dt)
+    s.own_again = math.max(0, (s.own_again or 0) - dt)
+    if s.away_for < M.AFK_AFTER then s.visit_since = nil end
+    -- on her way to his lens, the one time she comes into his personal space of her own will: he is not there. He is
+    -- back: she leaves it
+    local visiting = s.mode == "roam" and s.rest_to ~= nil and s.rest_to.token == "rest_camera"
+    if visiting and s.away_for < M.AFK_AFTER then
+        begin_idle(s, false)
+        visiting = false
+    end
+
     -- too far, a floor apart: near him again, in a puff (each rule that puts her says so in the log: put_said)
     local tx, ty = p.x - s.x, p.y - s.y
     local flat = hypot(tx, ty)
@@ -1464,11 +1968,22 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     -- far as her strolls take her (plus a step) before she comes back
     local going_away = s.walking > M.WALKING_FOR and (s.pvx * tx + s.pvy * ty) > 0
     local leash = math.max(follow_start, roam_radius + 100 * ds)
+    if s.rest_to ~= nil then leash = math.max(leash, (M.REST_FAR + 100) * ds) end -- (a rest may be farther off)
     local runs_off = going_away and hypot(s.rvx, s.rvy) > M.RUN_OFF
+    if s.mode == "rest" then
+        rest_step(s, dt, runs_off or flat > (going_away and follow_start or leash), runs_off, big)
+        s.z = s.z + ((s.ground or p.z) - s.z) * math.min(1, dt * 8)
+        s.airborne, s.trail_to = false, nil
+        return s
+    end
     if s.mode ~= "follow" and (runs_off or flat > (going_away and follow_start or leash)) then
-        s.mode = "follow"
+        s.mode, s.rest_to = "follow", nil
         pick_trip(s, keep, follow_start, ds)
     end
+    -- something stands between them while she comes along: the way he went (nil: straight on, as ever)
+    local trail = nil
+    if M.TRAIL and sweep ~= nil and s.mode == "follow" then trail = M.trail_look(s, p, sweep, now) else s.trail_to = nil end
+    local away = trail and math.max(flat, trail[3]) or flat -- how far he is to walk, for her
 
     local wx, wy = 0, 0     -- the velocity she wants
     local gx, gy = s.x, s.y -- where she heads (the stuck rule's and the navmesh hint's goal)
@@ -1482,12 +1997,13 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             -- that is - no place that turns with his look
             local at = s.trip_dist + 50 * ds
             s.behind_for = 0
-            if flat <= at then
+            if away <= at then
+                s.from_rest = nil
                 begin_idle(s, false)
             else
                 gx, gy = p.x - ux * at, p.y - uy * at
-                local left = flat - at
-                if left > far_behind and s.stood >= M.FAR_STOPPED then
+                local left = away - at
+                if flat - at > far_behind and s.stood >= M.FAR_STOPPED and not s.from_rest then
                     -- far behind when he stopped: near him in a puff, not a long walk up
                     s.put_said = string.format("far behind (a: he stood %.1f s): %.1f m from her place, his pace %.2f m/s, hers %.2f m/s: put near him",
                         s.stood, left * 0.01, v * 0.01, (s.v or 0) * 0.01)
@@ -1502,6 +2018,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             -- he walks: she keeps her place beside him, on the side she is on (switching only once she is clearly on
             -- the other - he turned round), pacing him: his pace along his heading, a little faster while she is
             -- behind her place (a little slower ahead of it), and across toward it - her gait does the rest
+            s.from_rest = nil
             local dx, dy = his_heading(s)
             local rx, ry = -dy, dx -- his right (UE)
             if (-tx * rx - ty * ry) * s.side < -50 * ds then s.side = -s.side end
@@ -1543,7 +2060,11 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
         gx, gy = s.roam_x, s.roam_y
         local dx, dy = gx - s.x, gy - s.y
         local d = hypot(dx, dy)
-        if d < 30 or s.roam_left <= 0 then
+        if s.rest_to ~= nil and d < 30 then
+            -- at the wall: she steps back to it
+            s.mode, s.rest_phase, s.rest_left = "rest", "back", 4
+            gx, gy = s.x, s.y
+        elseif d < 30 or s.roam_left <= 0 then
             begin_idle(s, true)
             gx, gy = s.x, s.y
         else
@@ -1557,9 +2078,36 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             if v > walking then s.idle_left = math.max(s.idle_left, 1.5) end
             s.idle_left = s.idle_left - dt
             if s.idle_left <= 0 then
-                if pick_roam(s, p, keep, roam_radius, ds) then s.mode = "roam" else s.idle_left = range(s, 1, 2.5) end
+                if pick_rest(s, p, sweep, z_of, keep, roam_radius, ds) ~= false then
+                    gx, gy = s.x, s.y -- (a wall to walk to: from the next frame; or she is still looking for one)
+                elseif pick_roam(s, p, keep, roam_radius, ds) then s.mode = "roam" else s.idle_left = range(s, 1, 2.5) end
             end
         end
+    end
+
+    -- by his trail: at the crumb, at least as fast as he goes and a little more (her place beside him says little about
+    -- it: the way there may lead back), slowing for the end of it when he stands
+    if trail ~= nil and s.mode == "follow" then
+        gx, gy = trail[1], trail[2]
+        local dx, dy = gx - s.x, gy - s.y
+        local d, w = hypot(dx, dy), hypot(wx, wy)
+        if v >= walking then
+            local rv = hypot(s.rvx, s.rvy)
+            local top = math.min(math.max(M.MAX_SPEED, math.min(rv + 100 * big, M.MAX_SPEED * 1.25 * big)), math.max(M.MAX_SPEED * 1.25, M.RUN_TOP * (s.scale or 1)))
+            w = clamp(rv + M.CATCH_UP_BASE + M.CATCH_UP_PER_M * math.max(0, away - 300), w, top)
+        end
+        if d > 1e-3 then wx, wy = dx / d * w, dy / d * w end
+    end
+    if (trail ~= nil) ~= (s.by_trail == true) then
+        -- another measure from here; how long she has been stuck stays (a crumb in and out of reach is no headway)
+        s.by_trail = trail ~= nil
+        s.stuck_best = hypot(gx - s.x, gy - s.y)
+    end
+
+    if trail ~= nil and trail.crumb[3] > (s.trail_far or 0) then
+        -- further along his way than ever: headway, however far off he has run meanwhile
+        s.trail_far = trail.crumb[3]
+        s.stuck_time, s.stuck_giveup, s.stuck_best, s.stuck_blocked_seen = 0, 0, 1e9, false
     end
 
     -- stuck (G): the Death Stranding follower's own conservative rule (astra.cpp:494-516), on her goal - no progress
@@ -1599,7 +2147,8 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     s.goal_x, s.goal_y = gx, gy
 
     -- inside his personal space she never heads toward him, whatever she is doing: round him, not through him
-    if flat < keep and flat > 1e-3 then
+    -- (round a wall, how near she is is the way's length: beside a thin one the straight line kept her from its corner)
+    if away < keep and flat > 1e-3 and not visiting then
         local closer = wx * ux + wy * uy
         if closer > 0 then wx, wy = wx - ux * closer, wy - uy * closer end
     end
@@ -1607,7 +2156,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     -- from her to him is a way round what stands between them - she heads for it instead, as fast as she wanted to go,
     -- never past it (follow.hpp's way point). A straight path has no bend: her place beside him stays her goal.
     local reach = math.huge
-    if nav ~= nil and #nav > 2 and s.mode == "follow" and (wx ~= 0 or wy ~= 0) then
+    if nav ~= nil and trail == nil and #nav > 2 and s.mode == "follow" and (wx ~= 0 or wy ~= 0) then
         local bx, by = M.nav_goal(s.x, s.y, gx, gy, nav, 2, #nav - 1)
         if bx ~= gx or by ~= gy then
             local dx, dy = bx - s.x, by - s.y
@@ -1623,7 +2172,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     if md > reach then mx, my = mx * reach / md, my * reach / md end
     -- inside his personal space no step of hers takes her nearer him (her gait may still be turning away): what is
     -- left is her speed
-    if flat < keep and flat > 1e-3 then
+    if away < keep and flat > 1e-3 and not visiting then
         local closer = mx * ux + my * uy
         if closer > 0 then
             mx, my = mx - ux * closer, my - uy * closer
@@ -1972,8 +2521,11 @@ local function capsule_sweep(pawn, half_height)
     local center = M.STEP_UP + sweep_half
     if sweeper_pawn == pawn and sweeper_half == sweep_half and sweeper ~= nil then return sweeper end
     sweeper_pawn, sweeper_half = pawn, sweep_half
-    sweeper = function(x1, y1, x2, y2)
-        local ok, blocked, time, err = trace_capsule(pawn, x1, y1, x2, y2, her.z + center, M.SWEEP_RADIUS, sweep_half)
+    -- `radius`: a slimmer body than hers (a look along his trail); `height`: not her body but a ball of that radius, that
+    -- high above her feet (feeling a wall)
+    sweeper = function(x1, y1, x2, y2, radius, height)
+        radius = radius or M.SWEEP_RADIUS
+        local ok, blocked, time, err = trace_capsule(pawn, x1, y1, x2, y2, her.z + (height or center), radius, height and radius or sweep_half)
         if not ok then
             sweep_broken = true
             log("cannot sweep for collision (she walks through walls as before): %s", tostring(err))
@@ -2283,7 +2835,7 @@ local function tick()
                 end
             end
             p = { x = px, y = py, z = pz, up = up, yaw = yaw, vx = vx, vy = vy, falling = falling,
-                half_height = cache.half_height, standing = cache.standing, tall = cache.tall }
+                half_height = cache.half_height, standing = cache.standing, tall = cache.tall, view = rot.Yaw }
             source, tracer_actor = (actor == pawn and "pawn" or "view target"), actor
         else
             actor = nil -- stopped answering mid-frame (gone): fall through to the camera-only placement
@@ -2308,6 +2860,13 @@ local function tick()
         p = { x = cx, y = cy, z = cz, yaw = cyaw, vx = vx, vy = vy, falling = false, from_camera = true }
         source, tracer_actor = "camera", pcm
     end
+    -- his lens in her frame (she comes up to it while he is away)
+    do
+        local lx, ly, lz = M.to_local(M.frame, loc.X, loc.Y, loc.Z)
+        local fx, fy, fz = M.rotator_axes(rot.Pitch or 0, rot.Yaw or 0, rot.Roll or 0)
+        local dx, dy, dz = M.dir_to_local(M.frame, fx, fy, fz)
+        p.lens = { x = lx, y = ly, z = lz, yaw = math.deg(math.atan(dy, dx)), pitch = math.deg(math.asin(clamp(dz, -1, 1))) }
+    end
     -- her route to him (M.follow steers only by the path's bends, the corners round what stands between them - her
     -- place beside him is her own)
     local nav = nav_update(tracer_actor, her.x, her.y, her.z, p.x, p.y, p.z, now)
@@ -2317,9 +2876,11 @@ local function tick()
         her.put_said = nil
     end
     -- her teleport in a puff of smoke: her animation set throws it on these cues (astra-companion's teleport_* rows)
-    local cues = M.puff_lines(her, puffs_seen)
+    local rests = M.rest_lines(her)
+    if rests ~= "" then log("her rest: %s(he has been away %.0f s)", rests:gsub("T (%S+)\n", "%1 "), her.away_for or 0) end
+    local cues = rests .. M.puff_lines(her, puffs_seen)
     if cues ~= "" then
-        for token in cues:gmatch("T (%S+)") do log("her teleport: %s at %.0f %.0f %.0f", token, her.x, her.y, her.z) end
+        for token in cues:gmatch("T (teleport%S+)") do log("her teleport: %s at %.0f %.0f %.0f", token, her.x, her.y, her.z) end
     end
     -- his head in the same frame as her placement (after the F line, which makes the add-on forget the old frame's)
     local ex, ey, ez = M.to_local(M.frame, loc.X, loc.Y, loc.Z)
