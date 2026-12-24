@@ -59,7 +59,7 @@ struct Yard
 	double cx = 0, cy = 0, hx = 1.0, hy = 2.35; // the car: its middle, its half sizes
 	Trail trail;
 	double spots_in = 0, way_in = 0, stuck = 0, wx = 0, wy = 0, inside = 0, touching = 0;
-	bool around = false;
+	int lines = 0, most = 0; // line tests in one search
 	Way way = Way::Straight;
 
 	bool car(double x, double y, double round) const { return std::fabs(x - cx) < hx + round && std::fabs(y - cy) < hy + round; }
@@ -76,7 +76,8 @@ struct Yard
 	}
 	void ask(Her &s, Player &p, double dt)
 	{
-		trail.add(p.x, p.y, p.z);
+		auto line = [&](double x0, double y0, double z0, double x1, double y1, double z1) { return ++lines, clear(x0, y0, z0, x1, y1, z1); };
+		trail.add(p.x, p.y, p.z, dt, line);
 		spots_in -= dt, way_in -= dt;
 		if (spots_in <= 0)
 		{
@@ -100,8 +101,9 @@ struct Yard
 		else if (way_in <= 0)
 		{
 			way_in = 0.2;
-			auto line = [&](double x0, double y0, double z0, double x1, double y1, double z1) { return clear(x0, y0, z0, x1, y1, z1); };
+			lines = 0;
 			way = find_way(s.x, s.y, s.z, s.goal_x, s.goal_y, p.z, trail, line, way == Way::Around, wx, wy, p.z, wx, wy);
+			most = std::max(most, lines);
 		}
 		stuck = on_way && way == Way::None ? stuck + dt : 0;
 		if (on_way && way != Way::Straight)
@@ -196,7 +198,7 @@ int main()
 			}
 	// he climbs over a parked car, or walks round it, and stands on its other side: she comes round it on her own feet
 	// (in the yard of 2026-12-24 she was put beside him in a puff each time)
-	int runs = 0, puffs = 0;
+	int runs = 0, puffs = 0, most = 0;
 	for (double hz : { 30.0, 60.0, 144.0 })
 		for (uint32_t seed = 1; seed <= 40; ++seed)
 			for (bool over : { true, false })
@@ -236,13 +238,35 @@ int main()
 						yard.ask(s, p, dt), step(s, p, m, dt, 0);
 						inside += yard.car(s.x, s.y, -0.15) ? dt : 0;
 					}
-					++runs, puffs += s.teleports - put;
+					++runs, puffs += s.teleports - put, most = std::max(most, yard.most);
 					// a corner of it taken too close may brush her as she passes, never more
 					CHECK(inside < 1.0, "over %d along %d: she was in the car for %.2f s", over, along, inside);
 					CHECK(std::hypot(p.x - s.x, p.y - s.y) < 6.5, "over %d along %d: %.1f m off", over, along, std::hypot(p.x - s.x, p.y - s.y));
 				}
-	std::printf("a car between them: %d runs, put beside him %d times\n", runs, puffs);
+	std::printf("a car between them: %d runs, put beside him %d times; a search took %d lines at most\n", runs, puffs, most);
 	CHECK(puffs == 0, "a car between them: put beside him %d times in %d runs", puffs, runs);
+	// his trail: a jump on open ground leaves it whole, a car he went over or a roof he stays on starts it over
+	for (double pace : { 1.5, 3.5 })
+		for (int what = 0; what < 3; ++what) // a jump, over a car, onto a roof
+		{
+			Trail trail;
+			const double dt = 1 / 60.0;
+			double x = 0;
+			for (double t = 0; t < 6; t += dt)
+			{
+				const double in = t - 4;
+				x += pace * dt;
+				double z = 0;
+				if (what == 2 && in > 0)
+					z = std::min(1.5, in * 6);
+				else if (what < 2 && in > 0 && in < 0.8)
+					z = 1.2 * std::sin(PI * in / 0.8);
+				trail.add(x, 0, z, dt, [&](double, double, double, double, double, double) { return what == 0; });
+			}
+			double fx, fy, fz;
+			trail.at(trail.n - 1, fx, fy, fz);
+			CHECK((fx < 1) == (what == 0), "pace %.1f, case %d: the trail begins at %.1f of %.1f m", pace, what, fx, x);
+		}
 	std::printf(g_fail ? "follow tests: %d bad\n" : "follow tests: ok, %d bad\n", g_fail);
 	return g_fail ? 1 : 0;
 }

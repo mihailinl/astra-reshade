@@ -3967,7 +3967,9 @@ void tick()
 	}
 	// her way to her goal (where step() headed her last frame): straight if clear, else around - V's trail, a corner.
 	// None: she waits where she is, and after STUCK_TIME of it she is put at her spot, never walked through a car
-	g_trail.add(p.x, p.y, p.z);
+	g_trail.add(p.x, p.y, p.z, dt, [&](double x0, double y0, double z0, double x1, double y1, double z1) {
+		return line_clear(sq, x0, y0, z0, x1, y1, z1);
+	});
 	if (g_set.paths && g_her.placed && !p.her_blocked)
 	{
 		static ULONGLONG at = 0, stuck_since = 0;

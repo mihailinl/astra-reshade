@@ -174,21 +174,41 @@ struct Trail
 {
 	static constexpr int MAX = 48;
 	static constexpr double STEP = 0.7, JUMP = 10.0; // a step of his longer than JUMP: a fast travel, a load - started over
-	static constexpr double CLIMB = 1.15; // ...and one steeper than any stair: a car's roof, a wall he climbed, not her way
+	static constexpr double CLIMB = 1.15, RISING = 1.0; // off the ground: steeper than any stair, and this fast (m/s)
+	static constexpr double SETTLE = 0.35; // s: no longer rising or falling for this long, he stands (a jump's top is shorter)
+	static constexpr double LEVEL = 0.5;   // m: ...on the ground he left, or a step off it
 	double x[MAX] = {}, y[MAX] = {}, z[MAX] = {};
 	int n = 0, head = 0; // head: where the next point goes
+	bool off = false;    // he is off the ground
+	double still = 0, was_x = 0, was_y = 0, was_z = 0;
 
-	void add(double px, double py, double pz)
+	/// He is at (px, py, pz), `dt` later. A jump leaves no points; where he came down again the trail goes on, if she
+	/// could walk there too (`clear`, as find_way's). What he climbed onto or over is not her way: started over there.
+	template <class Clear>
+	void add(double px, double py, double pz, double dt, Clear clear)
 	{
 		if (n)
 		{
 			const int last = (head + MAX - 1) % MAX;
 			const double d = std::hypot(px - x[last], py - y[last]);
-			if (d < STEP)
+			const double rise = std::fabs(pz - was_z), run = std::hypot(px - was_x, py - was_y);
+			const bool rising = rise > RISING * dt && rise > CLIMB * run;
+			was_x = px, was_y = py, was_z = pz;
+			if (d > JUMP)
+				n = 0, off = false;
+			else if (off || rising)
+			{
+				still = !off || rise > RISING * dt ? 0 : still + dt;
+				off = still < SETTLE;
+				if (off)
+					return;
+				if (std::fabs(pz - z[last]) > std::max(LEVEL, CLIMB * d) || !clear(x[last], y[last], z[last], px, py, pz))
+					n = 0;
+			}
+			if (n && d < STEP)
 				return;
-			if (d > JUMP || std::fabs(pz - z[last]) > CLIMB * d)
-				n = 0;
 		}
+		was_x = px, was_y = py, was_z = pz;
 		x[head] = px, y[head] = py, z[head] = pz;
 		head = (head + 1) % MAX;
 		n = std::min(n + 1, MAX);
@@ -227,14 +247,16 @@ inline Way find_way(double hx, double hy, double hz, double gx, double gy, doubl
 		wx = kx, wy = ky;
 		return Way::Around;
 	}
-	// his trail, newest first (the newest she sees is the furthest along); every other point, past the ones she is on
-	for (int i = 0; i < trail.n && budget > 0; i += 2)
+	// his trail, newest first (the newest she sees is the furthest along); every other point, past the ones she is on.
+	// A share of the budget: a full trail none of which she sees must leave the corners theirs
+	int of_trail = budget / 4;
+	for (int i = 0; i < trail.n && of_trail > 0; i += 2)
 	{
 		double tx, ty, tz;
 		trail.at(i, tx, ty, tz);
 		if (std::hypot(tx - hx, ty - hy) < 0.6)
 			continue;
-		--budget;
+		--budget, --of_trail;
 		if (clear(hx, hy, hz, tx, ty, tz))
 		{
 			wx = tx, wy = ty;
@@ -246,15 +268,16 @@ inline Way find_way(double hx, double hy, double hz, double gx, double gy, doubl
 		return Way::None;
 	static const double kTurns[] = { 45, -45, 25, -25, 90, -90, 135, -135 };
 	static const double kReach[] = { 2.0, 4.0, 6.0 };
+	constexpr int kTwoCorners = 12; // left for the search past both ends
 	for (double r : kReach)
 		for (double t : kTurns)
 		{
-			if (budget < 2)
+			if (budget < 2 + kTwoCorners)
 				break;
 			const double a = t * PI / 180.0, c = std::cos(a), sn = std::sin(a);
 			const double cx = hx + (dx * c - dy * sn) / d * r, cy = hy + (dx * sn + dy * c) / d * r;
-			budget -= 2;
-			if (clear(hx, hy, hz, cx, cy, hz) && clear(cx, cy, hz, gx, gy, gz))
+			--budget;
+			if (clear(hx, hy, hz, cx, cy, hz) && budget-- > 0 && clear(cx, cy, hz, gx, gy, gz))
 			{
 				wx = cx, wy = cy;
 				return Way::Around;
