@@ -100,6 +100,9 @@ M.ACCEL, M.ACCEL_PER, M.ACCEL_TOP = 150.0, 0.22, 300.0 -- cm/s^2: her speeding u
                                  -- harder (at 200 a sprinting V was 17 m off before she matched him)...
 M.BRAKE = 450.0                 -- cm/s^2: ...and slowing down (a person stops quicker than she sets off: a jog to a
                                  -- stand in about a second - at 300 she ran 2.4 m on past him when he stopped)
+M.HARD_BRAKE = 900.0            -- cm/s^2: ...at most, and only to stand short of him (M.halt_short)
+M.SPACE_GIVE = 40.0             -- cm: a halt may carry her this far into his personal space; a step nearer than that is
+                                 -- taken off her
 M.JERK_UP, M.JERK_DOWN = 800.0, 1500.0 -- cm/s^3: how fast that change comes in - gently as she sets off (no jolt),
                                  -- quicker into a stop
 M.SPEED_TAU = 0.6               -- s: the speed she wants is closed over about this long
@@ -1281,6 +1284,74 @@ function M.gait(s, wx, wy, dt, big)
     s.v = sp
 end
 
+--- One step of a HALT, her speed `v` and its change `acc` in, both out: it comes down at BRAKE, that brake coming in at
+--- JERK_DOWN, her heading kept, to a stand - 0.4 m in half a second from a walk. Not M.gait wanting to stand: below
+--- BRAKE x SPEED_TAU its stop is a tail that creeps on, her feet sliding.
+function M.halt_step(v, acc, dt, big)
+    acc = math.min(acc, 0)
+    acc = acc + clamp(-M.BRAKE * big - acc, -M.JERK_DOWN * big * dt, 0)
+    v = v + acc * dt
+    if v < M.STOP_SNAP then return 0, 0 end
+    return v, acc
+end
+
+--- How far a halt takes her from `v` with `acc` already in (frames of 1/60 s), cm.
+function M.halt_distance(v, acc, big)
+    local d = 0
+    for _ = 1, 600 do
+        if v <= 0 then break end
+        v, acc = M.halt_step(v, acc, 1 / 60, big)
+        d = d + v / 60
+    end
+    return d
+end
+
+--- Her line (vx, vy) and his personal space, he at (tx, ty) from her: how fast she closes on it, and the room left along
+--- her line. Passing by outside it, or going away: closing 0.
+function M.line_ahead(tx, ty, vx, vy, keep)
+    local d, v = hypot(tx, ty), hypot(vx, vy)
+    local room = d - keep
+    if v <= 0.01 or d <= 0.01 then return 0, room end
+    local along = (tx * vx + ty * vy) / v
+    if along <= 0 then return 0, room end
+    if room <= 0 then return v * along / d, room end
+    local miss2 = d * d - along * along
+    if miss2 >= keep * keep then return 0, room end
+    return v, along - math.sqrt(keep * keep - miss2)
+end
+
+--- The fastest she nears him `room` cm outside his personal space, he going her way at `his`: should he stand, she sees
+--- it a sample late and still stops at its edge.
+function M.nearing_top(room, his, v, big)
+    if room <= 0 then return math.max(0, his) end
+    local lo, hi = 0, 1400 * big
+    if M.halt_distance(hi, 0, big) + hi * M.SAMPLE_EVERY > room then
+        for _ = 1, 14 do
+            local mid = 0.5 * (lo + hi)
+            if M.halt_distance(mid, 0, big) + mid * M.SAMPLE_EVERY <= room then lo = mid else hi = mid end
+        end
+        hi = lo
+    end
+    if his <= 0 or hi <= his then return hi end
+    local left = room - M.halt_distance(his, 0, big) - his * M.SAMPLE_EVERY - math.max(0, v - his) * M.SPEED_TAU
+    return math.min(hi, his + math.sqrt(2 * M.ARRIVE * big * math.max(0, left)))
+end
+
+--- One step of a halt nearing him: M.halt_step, or, where that would carry her more than `give` into his personal space,
+--- a harder brake at once - never a stop dead in one frame.
+function M.halt_short(v, acc, closing, room, give, dt, big)
+    if closing > 0 and v > 0 then
+        local along, reach = math.min(1, closing / v), room + give
+        if M.halt_distance(v, acc, big) * along > reach then
+            acc = -clamp(closing * closing / (2 * math.max(reach, 5)) / along, M.BRAKE * big, M.HARD_BRAKE * big)
+            v = v + acc * dt
+            if v < M.STOP_SNAP then return 0, 0 end
+            return v, acc
+        end
+    end
+    return M.halt_step(v, acc, dt, big)
+end
+
 --- Put her near him (the first time, or a teleport's puff in): on the ground there (traced at once), facing him.
 --- Fix #3: never inside geometry - every candidate swept from HIM (sweep_place), in order: in front of him at the
 --- side she was on (APPEAR_AHEAD, APPEAR_SIDE); its mirror, in front at his other side; his right side; his left side;
@@ -2189,14 +2260,36 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
         end
     end
 
-    -- her gait carries her toward the velocity she wants
-    M.gait(s, wx, wy, dt, big)
+    -- coming along, she nears him no faster than she can stop short of him should he stand (not where the straight line to
+    -- him is no way of hers: by his trail, round what stands between them, or come to his lens)
+    local direct = trail == nil and reach == math.huge and not visiting
+    if s.mode == "follow" and direct then
+        local w = hypot(wx, wy)
+        local closing, room = M.line_ahead(tx, ty, wx, wy, keep)
+        if w > 0.01 and closing > 0 and room > 0 then
+            local most = M.nearing_top(room, math.max(0, (s.rvx * wx + s.rvy * wy) / w), s.v, big)
+            if closing > most then wx, wy = wx * most / closing, wy * most / closing end
+        end
+    end
+    -- her gait carries her toward the velocity she wants; standing about with her stride still on, or up at his personal
+    -- space while he stands, she halts as a person does
+    local closing, room = M.line_ahead(tx, ty, math.cos(s.heading) * s.v, math.sin(s.heading) * s.v, keep)
+    if s.v <= 0 or not direct or s.mode == "roam" or (closing <= 5 and closing < 0.5 * s.v) then
+        s.bracing = false
+    elseif v < walking and closing > 0 and M.halt_distance(s.v, s.acc, big) * (closing / s.v) + closing * dt >= room then
+        s.bracing = true
+    end
+    if s.bracing or (s.mode == "idle" and s.v > 0) then
+        s.v, s.acc = M.halt_short(s.v, s.acc, direct and closing or 0, room, M.SPACE_GIVE * ds, dt, big)
+    else
+        M.gait(s, wx, wy, dt, big)
+    end
     local mx, my = math.cos(s.heading) * s.v * dt, math.sin(s.heading) * s.v * dt
     local md = hypot(mx, my)
     if md > reach then mx, my = mx * reach / md, my * reach / md end
-    -- inside his personal space no step of hers takes her nearer him (her gait may still be turning away): what is
-    -- left is her speed
-    if away < keep and flat > 1e-3 and not visiting then
+    -- inside his personal space no step of hers takes her nearer him (her gait may still be turning away; a halt may
+    -- carry her SPACE_GIVE in): what is left is her speed
+    if away < keep - M.SPACE_GIVE * ds and flat > 1e-3 and not visiting then
         local closer = mx * ux + my * uy
         if closer > 0 then
             mx, my = mx - ux * closer, my - uy * closer

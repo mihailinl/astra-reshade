@@ -450,6 +450,43 @@ do
 end
 
 do
+    -- HER HALT at him. She comes along behind him, he stops dead (or turns back at her): she stands at the edge of his
+    -- personal space, at most SPACE_GIVE inside it, slowing as a person does - never stopped in one frame, never a
+    -- creep to it - beside a big player the same, times his size
+    local function halt(size, pace, gap, turns_back)
+        local big, dt = math.max(1, size), 1 / 60
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = pace, vy = 0, falling = false, half_height = M.REF_HALF_HEIGHT * size }
+        M.follow(her, p, dt)
+        for _ = 1, 480 do p.x = p.x + pace * dt M.follow(her, p, dt) end
+        her.x, her.y, her.mode = p.x - gap * size, p.y, "follow" -- straight behind him, her stride still on
+        local run = turns_back and -150 * size or 0
+        local hardest, closest, last, creep = 0, 1e9, her.v, 0
+        for i = 1, 8 * 60 do
+            if i <= 60 then p.x = p.x + run * dt end
+            M.follow(her, p, dt)
+            hardest = math.max(hardest, (last - her.v) / dt)
+            closest = math.min(closest, dist(her, p))
+            if her.mode == "idle" and her.v > 0 and her.v < 15 * big then creep = creep + 1 end
+            last = her.v
+        end
+        return hardest / big, closest / size, dist(her, p) / size, creep, her
+    end
+    no_roam(function()
+        for _, c in ipairs({ { 1, 300, 260 }, { 1, 300, 500 }, { 1, 500, 400 }, { 1, 500, 700 }, { 2.26, 780, 400 }, { 2.26, 1300, 800 } }) do
+            local hardest, closest, stands, creep, her = halt(c[1], c[2], c[3])
+            local at = string.format("size %.2f, %d cm/s, %d cm behind when he stops:", c[1], c[2], c[3])
+            check(hardest <= M.HARD_BRAKE + 1, string.format("%s she brakes as a person (%.0f cm/s^2)", at, hardest))
+            check(closest >= M.KEEP - M.SPACE_GIVE - 1, string.format("%s never deep in his personal space (%.0f cm)", at, closest))
+            check(her.v == 0 and stands <= M.FOLLOW_START, string.format("%s she stands by him (%.0f cm)", at, stands))
+            check(creep <= 12, string.format("%s no creep at the end of it (%d frames)", at, creep))
+        end
+        -- he comes at her himself, into the space she keeps: she stands, no dash off
+        local _, _, stands, _, her = halt(1, 300, 350, true)
+        check(her.v == 0 and stands <= M.FOLLOW_START, string.format("he turns back at her: she stands by him (%.0f cm)", stands))
+    end)
+end
+
+do
     -- STANDING ABOUT beside him: slow strolls that keep clear of him, and never one the moment after she turned to him
     local slowest, fastest, nearest, strolls, soonest = 1e9, 0, 1e9, 0, 1e9
     for seed = 1, 4 do
