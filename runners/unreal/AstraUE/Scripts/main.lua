@@ -1230,7 +1230,9 @@ end
 --- stands). A camera nearer him than that is his own eyes, or pressed to his back by a wall: he turns his head, any
 --- place will do. Without it she strolled off behind the camera and stood there, out of sight (The Witcher 3: every
 --- sixth moment of his standing).
-M.PICTURE_IN, M.PICTURE_NEAR, M.PICTURE_CLEAR = 35.0, 200.0, 110.0
+--- Nor, farther off than he is, behind his own back: PICTURE_HIDES to either side of the camera's line to him, at his
+--- distance from it, he covers her.
+M.PICTURE_IN, M.PICTURE_NEAR, M.PICTURE_CLEAR, M.PICTURE_HIDES = 35.0, 200.0, 110.0, 70.0
 function M.filmed(p, ds)
     return p.lens ~= nil and hypot(p.x - p.lens.x, p.y - p.lens.y) >= M.PICTURE_CLEAR * ds
 end
@@ -1238,8 +1240,10 @@ function M.stroll_in_picture(s, p, x, y, ds)
     if not M.filmed(p, ds) then return true end
     local cx, cy = p.lens.x, p.lens.y
     local lx, ly, dx, dy = p.x - cx, p.y - cy, x - cx, y - cy
-    local d = hypot(dx, dy)
-    if not (d >= M.PICTURE_NEAR * ds and (dx * lx + dy * ly) / (d * hypot(lx, ly)) >= math.cos(math.rad(M.PICTURE_IN))) then return false end
+    local d, l = hypot(dx, dy), hypot(lx, ly)
+    local along = (dx * lx + dy * ly) / l
+    if not (d >= M.PICTURE_NEAR * ds and along / d >= math.cos(math.rad(M.PICTURE_IN))) then return false end
+    if along > l and math.abs(dx * ly - dy * lx) / along < M.PICTURE_HIDES * ds then return false end
     local sx, sy = x - s.x, y - s.y
     local u = clamp(((cx - s.x) * sx + (cy - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
     return hypot(s.x + sx * u - cx, s.y + sy * u - cy) >= math.min(hypot(s.x - cx, s.y - cy), M.PICTURE_CLEAR * ds) - 5

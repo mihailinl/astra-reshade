@@ -528,28 +528,30 @@ do
         if size > 1 then p.half_height = 88 * size end
         local ds = M.his_scale(p)
         her.rng = seed * 7919
-        local strolls, unseen, last = 0, 0, nil
+        local strolls, unseen, hidden, last = 0, 0, 0, nil
         for i = 1, 180 * 60 do
             M.follow(her, p, 1 / 60, i / 60)
             if last == "roam" and her.mode ~= "roam" then
                 local x, y = her.x + back, her.y
                 strolls = strolls + 1
                 if x < 140 * ds or math.abs(y) > x then unseen = unseen + 1 end
+                if x > back + 30 * ds and math.abs(y) / x * back < 50 * ds then hidden = hidden + 1 end
             end
             last = her.mode
         end
-        return strolls, unseen, ds
+        return strolls, unseen, ds, hidden
     end
     local rest = M.REST
     M.REST = false
     for _, c in ipairs({ { 1, 260 }, { 2.26, 590 } }) do
         for _, faces in ipairs({ 0, 90, 180 }) do
-            local least, unseen, ds = 1e9, 0, nil
+            local least, unseen, ds, hidden = 1e9, 0, nil, 0
             for seed = 1, 10 do
-                local n, out, d = stand(faces, c[2], c[1], seed)
-                least, unseen, ds = math.min(least, n), unseen + out, d
+                local n, out, d, back = stand(faces, c[2], c[1], seed)
+                least, unseen, ds, hidden = math.min(least, n), unseen + out, d, hidden + back
             end
             check(least >= 3 and unseen == 0, string.format("filmed from behind, size %.2f, facing %d: %d strolls at least in 3 min, %d end out of the picture", ds, faces, least, unseen))
+            check(hidden == 0, string.format("filmed from behind, size %.2f, facing %d: %d strolls end behind his back", ds, faces, hidden))
         end
     end
     local own = { x = 0, y = 0, lens = { x = -30, y = 0 } }
