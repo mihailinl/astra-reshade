@@ -33,7 +33,8 @@
 using namespace reshade::api;
 
 static std::shared_mutex s_mutex;
-// Astra: held while the depth is picked for a run of the effects (which may be on a recording thread), and while it is bound at Present
+// Astra: held while the depth is picked for a run of the effects (which may be on a recording thread), while that run is ended, and while
+// the depth is bound at Present
 static std::mutex s_run_mutex;
 
 enum class draw_stats_heuristic : unsigned int
@@ -240,6 +241,8 @@ struct __declspec(uuid("7c6363c7-f94e-437a-9160-141782c44a98")) generic_depth_da
 
 	// Astra: the view "DEPTH" is bound to. Another one than the selected one from a run on a recording thread to the next Present
 	resource_view bound_shader_resource = { 0 };
+	// Astra: the effects are being drawn on a recording thread, from their begin to their finish: nothing is bound meanwhile
+	bool recording_run = false;
 	// Astra: the texture of that view while such a run reads it, when it is not the selected one's
 	resource still_bound_texture = { 0 };
 };
@@ -1006,11 +1009,11 @@ static void on_present(command_queue *, swapchain *swapchain, const rect *, cons
 	device *const device = swapchain->get_device();
 	generic_depth_device_data *const device_data = device->get_private_data<generic_depth_device_data>();
 
-	// Astra: bind what a run on a recording thread has selected. Not while another one is picking (never wait for it here): next time then
+	// Astra: bind what a run on a recording thread has selected. Not while another one is being drawn (never wait for it here): next time then
 	if (const std::unique_lock<std::mutex> run_lock(s_run_mutex, std::try_to_lock); run_lock.owns_lock())
 	{
 		for (effect_runtime *const runtime : device_data->runtimes)
-			if (const auto &data = *runtime->get_private_data<generic_depth_data>(); data.bound_shader_resource != data.selected_shader_resource)
+			if (const auto &data = *runtime->get_private_data<generic_depth_data>(); !data.recording_run && data.bound_shader_resource != data.selected_shader_resource)
 				update_effect_runtime(runtime);
 	}
 
@@ -1112,6 +1115,7 @@ static void on_begin_render_effects(effect_runtime *runtime, command_list *cmd_l
 	const std::unique_lock<std::mutex> run_lock(s_run_mutex);
 
 	auto &data = *runtime->get_private_data<generic_depth_data>();
+	data.recording_run = on_recording_thread(runtime, cmd_list);
 
 	resource selected_depth_stencil = { 0 };
 	const depth_stencil_resource *selected_depth_stencil_info = nullptr;
@@ -1379,7 +1383,10 @@ static void on_begin_render_effects(effect_runtime *runtime, command_list *cmd_l
 }
 static void on_finish_render_effects(effect_runtime *runtime, command_list *cmd_list, resource_view, resource_view)
 {
+	const std::unique_lock<std::mutex> run_lock(s_run_mutex);
+
 	auto &data = *runtime->get_private_data<generic_depth_data>();
+	data.recording_run = false;
 
 	if (data.still_bound_texture != 0)
 	{
