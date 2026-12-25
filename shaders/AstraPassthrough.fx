@@ -930,6 +930,15 @@ float light_level(float y)
 	return min(s.x, min(s.y, s.z));
 }
 
+/// ...and the game's own white: how much more light the other channels need to be shown grey, read where the curve is
+/// measured best, in its middle. Without it the star was as white as the scene's light, and the game's grade showed that
+/// yellow on a blue sky (The Witcher 3).
+float3 light_white()
+{
+	const float3 s = display_to_scene_raw(0.6);
+	return clamp(s / max(min(s.x, min(s.y, s.z)), 1e-6), 1.0, 4.0);
+}
+
 float3 light_scene(float3 game, float3 own, float cover)
 {
 	if (cover <= 0.0)
@@ -937,7 +946,7 @@ float3 light_scene(float3 game, float3 own, float cover)
 	const float3 c = saturate(own), l = srgb_decode(c);
 	const float yd = max(c.x, max(c.y, c.z)), y0 = luma(saturate(host_display(game)));
 	const float at = light_level(yd), from = light_level(y0);
-	const float3 her = l / max(max(l.x, max(l.y, l.z)), 1e-6) * at * ToneExposure;
+	const float3 her = l / max(max(l.x, max(l.y, l.z)), 1e-6) * at * light_white() * ToneExposure;
 	const float span = at - from;
 	const float w = abs(span) > 1e-3 * max(at, from) ? saturate((light_level(lerp(y0, yd, cover)) - from) / span) : cover;
 	return max(lerp(game, her, w), game);
@@ -1772,6 +1781,8 @@ float4 PS_Bloom(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 		if (at.w > 0.0)
 			cover += her_colour(at.xy).a * saturate(tex2Dlod(sAstraMask, float4(suv, 0, 0)).x);
 	}
+	// her star hides nothing: with the sky's bloom taken from under it, it was a grey smudge darker than the sky
+	cover *= 1.0 - ASTRA_FRAME(AstraFrameLight).x;
 	return float4(bloom.rgb * saturate(1.0 - 0.25 * cover), bloom.a);
 }
 
