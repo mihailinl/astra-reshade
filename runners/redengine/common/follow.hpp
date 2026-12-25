@@ -59,8 +59,9 @@ constexpr double CATCH_UP = 0.5;  // 1/s: behind her place beside him she goes t
 constexpr double CATCH_UP_BASE = 0.6, CATCH_UP_PER_PACE = 0.25, CATCH_UP_PER_M = 0.06, CATCH_UP_TOP = 2.0;
                                   // ...by at most 0.6 m/s + 25 % of his pace + 0.06 per metre past 3 m (2 at most):
                                   // a brisk walk after a walker, a jog after a runner - never a sprint to his heels
-constexpr double WALK_UP = 1.2, WALK_UP_PER_M = 0.35, WALK_UP_TOP = 3.8; // he stopped: she walks up at 1.2 m/s,
-                                  // a little faster the further she is, a jog at most
+constexpr double WALK_UP = 0.55, WALK_UP_PER_M = 0.35, WALK_UP_NEAR = 0.45, WALK_UP_TOP = 1.7; // he stopped: she
+                                  // walks up at 0.55 m/s, faster by 0.35 per metre past 0.45, a brisk walk at most
+                                  // (her size 1: the pace seen and accepted in Astroneer, by her size there)
 constexpr double ARRIVE = 1.5;    // m/s²: she slows into where she stops, gently, from this far ahead
 constexpr double VANISH = 0.12;   // s: a teleport's first puff covers her this long before she is put (the dress
                                   // smoke's own swap lead, astra-companion app/dress.rs)
@@ -68,8 +69,8 @@ constexpr double PUFF_DONE = 1.0; // s: after her second puff, its effect is let
 // she means to go once she wants this fast (m/s); she stops below STOP_SNAP when she wants to stand
 constexpr double SET_OFF = 0.05, STOP_SNAP = 0.02;
 // Standing about and stopping, as the Unity foundation has them (StandLaw.cs, GaitLaw.cs):
-constexpr double STROLL_SLOWEST = 0.9, STROLL_FASTEST = 1.3; // m/s: a slow walk about a person who stands (at 1.1 to
-                                  // 1.9 it was a brisk walk round him)
+constexpr double STROLL_SLOWEST = 0.5, STROLL_FASTEST = 0.85; // m/s, her size 1: a slow walk about a person who
+                                  // stands (at 0.9 to 1.3 it looked hurried)
 constexpr double STROLL_CLEAR = 0.2;       // m: a stroll's way keeps this far outside his personal space
 constexpr double LOOK_BEFORE_STROLL = 1.2; // s: turned to him, she looks at him this long before she strolls off
 constexpr double HARD_BRAKE = 9.0; // m/s²: braking at most this hard, and only to stand short of him
@@ -111,9 +112,6 @@ struct Player
 	// > 0: her top speed while he goes at no run and she is within far_off of him - a jog beside him, not a run to
 	// catch him up (Unity's RunTop, 4); 0: max_speed
 	double jog = 0, far_off = 10;
-	// her own paces (a stroll, walking up to him) times this: beside a player of her own size, seen from close by, the
-	// common ones look hurried (in Astroneer or PEAK she stands 2.3 and 1.6 times as tall: fewer strides a second)
-	double own_pace = 1;
 	double over = 1.25; // he outruns her top speed: she may go this much past it, to stay with him (1: never past it)
 	// the game's word that her goal (nominal_spot) is blocked - a fence, a wall, a parked car - and where the nearest
 	// free one is: she heads there instead
@@ -593,8 +591,8 @@ inline bool pick_roam(Her &s, const Player &p)
 		if (!stroll_in_picture(s, p, x, y))
 			continue;
 		s.roam_x = x, s.roam_y = y;
-		s.roam_speed = range(s, STROLL_SLOWEST, STROLL_FASTEST) * p.own_pace;
-		s.roam_left = 10 / std::clamp(p.own_pace, 0.25, 1.0);
+		s.roam_speed = range(s, STROLL_SLOWEST, STROLL_FASTEST);
+		s.roam_left = 15;
 		return true;
 	}
 	return false;
@@ -1106,7 +1104,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 				}
 				else
 				{
-					double sp = std::min(p.own_pace * std::min(WALK_UP_TOP, WALK_UP + std::max(0.0, left - 1.0) * WALK_UP_PER_M), p.max_speed);
+					double sp = std::min({WALK_UP_TOP, WALK_UP + std::max(0.0, left - WALK_UP_NEAR) * WALK_UP_PER_M, p.max_speed});
 					sp = std::min(sp, arrive_speed(s, left) + 0.2);
 					const double to_him = std::atan2(uy, ux);
 					double turned = std::remainder(std::atan2(dy, dx) - to_him, 2 * PI);
@@ -1122,7 +1120,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			{
 				gx = p.has_free_spot ? p.free_x : nx, gy = p.has_free_spot ? p.free_y : ny;
 				const double left = flat - at;
-				double sp = std::min(p.own_pace * std::min(WALK_UP_TOP, WALK_UP + std::max(0.0, left - 1.0) * WALK_UP_PER_M), p.max_speed);
+				double sp = std::min({WALK_UP_TOP, WALK_UP + std::max(0.0, left - WALK_UP_NEAR) * WALK_UP_PER_M, p.max_speed});
 				sp = std::min(sp, arrive_speed(s, left) + 0.3);
 				wx = ux * sp, wy = uy * sp;
 			}

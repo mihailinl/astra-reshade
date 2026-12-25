@@ -43,7 +43,7 @@ Both read their ini every 2 s, so the knobs below can be tried in a running game
 - `[her] Follow` (0: she stays where she is), `Scale`, `Ground`, `FreeSpot`, the follow brain's `KeepDistance` (1.6),
   `FollowStart` (3.5), `RoamRadius` (Cyberpunk 4, W3 5; 0: no strolls), `MaxSpeed` (5.2), `RunOff` (4.5: the player
   faster than this runs off, she comes at once), `Calm` (1.6: how fast she walks after him while he has only just set
-  off; 0: at his pace at once), `OwnPace` (0.65: her strolls and her walking up to him, times this), `Jog` (4: her top speed beside him while he does not run and she is within 10 m),
+  off; 0: at his pace at once), `Jog` (4: her top speed beside him while he does not run and she is within 10 m),
   `FootGround` (0: no rays under her feet); Cyberpunk also `CrouchSpeed` (1.2: her top speed
   while V crouches), `Ride`, `WorldTime` (0: her body never slows
   with the world), `PhotoMode`; W3 also `Back`, `Side` (where she appears), `HideOnHorse`
