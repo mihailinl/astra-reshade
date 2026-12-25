@@ -28,17 +28,28 @@ namespace astra::early
 			return compared ? sum[i] / compared : 0.0;
 		}
 
-		/// s: the whole block, its tick's record whole; used: the number of the record the last frame was drawn by. Puts
+		/// s: the whole block, its tick's record whole; used: the number of the record the last frame was drawn by; draws: this is
+		/// asked for a picture the game draws, not for a generated one (it is asked for both). Puts
 		/// the record ahead in the tick's place when the tick's own is used already. True: it did.
-		bool pick(float *s, float used)
+		bool pick(float *s, float used, bool draws)
 		{
+			if (s[kNumber] == next(used))
+				row = 0; // in step: a tick for every frame
 			if (!(s[kAhead] > 0.0f) || s[kAhead] != s[kAheadEnd])
 				return false;
 			if (s[kAhead] == s[kNumber])
 				compare(s);
 			if (s[kAhead] != next(s[kNumber]) || (used != s[kNumber] && used != s[kAhead]))
 				return false;
-			taken += used != s[kAhead];
+			if (used != s[kAhead])
+			{
+				// a frame drawn without a tick at all (a load, a pause) looks the same, and she would stay a frame ahead of
+				// the picture for good: ticks are not late more than twice in a row, so the third time the tick's own again
+				if (!draws || row >= 2)
+					return false;
+				++row;
+				++taken;
+			}
 			std::copy(s + kAhead + 1, s + kAhead + 1 + kViewLen, s + kView);
 			s[kClock] = s[kAheadClock];
 			s[kNumber] = s[kNumberEnd] = s[kAhead];
@@ -46,6 +57,8 @@ namespace astra::early
 		}
 
 	private:
+		int row = 0; // frames in a row drawn by the record ahead
+
 		static float apart(const float *a, const float *b)
 		{
 			return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));

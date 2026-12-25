@@ -59,6 +59,7 @@ namespace
 	device *g_presenter = nullptr; // the device whose swap chain started the threads
 	std::mutex g_frameLock;
 	bool g_frameBegun = false; // the engine link's frame ran for the frame being drawn (at its tonemapper)
+	unsigned g_sinceEarly = 1000; // Presents since a frame that began at its tonemapper
 	bool g_begunEarly = false; // ...and it ran there, before Present
 	uint64_t g_camerasAtBegin = 0;
 	// how often the game's newest camera changed between her pass (at the tonemapper) and Present: her picture's
@@ -153,14 +154,20 @@ namespace
 
 	/// The engine link's frame - her placement and the newest camera out, the presented camera to the compositor -
 	/// once per frame: at the game's tonemapper when her pass is drawn there (pretone.cpp), else at Present.
-	void begin_frame()
+	void begin_frame_as(bool draws)
 	{
 		std::lock_guard<std::mutex> lock(g_frameLock);
 		if (g_frameBegun)
 			return;
 		g_frameBegun = true;
 		g_camerasAtBegin = provider::state().cameras.count();
+		provider::draws() = draws;
 		enginelink::frame(int(g_bbWidth), int(g_bbHeight));
+	}
+
+	void begin_frame()
+	{
+		begin_frame_as(true);
 	}
 
 	/// At the start of Present, before ReShade renders its effects: her placement and the newest camera go to
@@ -234,9 +241,11 @@ namespace
 		{
 			std::lock_guard<std::mutex> lock(g_frameLock);
 			g_begunEarly = g_frameBegun;
+			g_sinceEarly = g_begunEarly ? 0 : g_sinceEarly + 1;
 		}
 		since(mark);
-		begin_frame(); // nothing if it ran at this frame's tonemapper
+		// her pass is drawn within the frames, and this Present had none: a generated picture
+		begin_frame_as(g_sinceEarly > 8); // nothing if it ran at this frame's tonemapper
 		g_linkMs += since(mark);
 		g_callbackMs += enginelink::stats().callback_ms;
 		{

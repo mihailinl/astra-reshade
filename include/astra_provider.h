@@ -302,6 +302,11 @@ ASTRA_PROVIDER_API void astra_provider_link_world(int alone);
  * (`pace:`) and warns when it passes a millisecond. */
 ASTRA_PROVIDER_API void astra_provider_on_present(void (*callback)(void *context), void *context);
 
+/* In that callback: is a picture of the game's own about to be drawn with this camera (1), or is this a Present of frame
+ * generation, which shows another picture of the one already drawn (0)? With frame generation the callback runs about
+ * twice for every frame the game makes. Whatever is counted by the game's frames is counted where this says 1. Version 14. */
+ASTRA_PROVIDER_API int astra_provider_draws(void);
+
 #ifdef __cplusplus
 }
 #endif

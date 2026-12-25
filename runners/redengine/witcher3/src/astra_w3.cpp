@@ -645,7 +645,7 @@ void frame()
 	}
 	else
 	{
-		g_early.pick(s, g_last_seq);
+		g_early.pick(s, g_last_seq, g_addon.draws && g_addon.draws());
 		std::memcpy(g_last, s, sizeof s), g_have_last = true;
 	}
 	if (s[kSeq] != g_last_seq)

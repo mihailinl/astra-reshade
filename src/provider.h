@@ -12,6 +12,9 @@ namespace provider
 	/// astra_provider_camera2 with the game's own clock at that camera (carry::between; NaN: not told): the pipe's, or astra_provider_clock's.
 	void camera(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg, int fov_is_horizontal,
 		float aspect, float near_m, float far_m, double game_s);
+	/// The present callback that runs now is for a picture the game draws, not for a generated one (astra_provider_draws).
+	bool &draws();
+
 	/// Calls refused for bad values (NaN, parallel basis...), for the overlay.
 	unsigned long long refused();
 	/// Calls the provider's present callback, if one is registered (fault-contained). True: one was called.

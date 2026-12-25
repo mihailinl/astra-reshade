@@ -49,7 +49,7 @@ int main()
 			if (!late)
 				s.tick(float(n));
 			std::copy(s.b, s.b + 128, block);
-			e.pick(block, used);
+			e.pick(block, used, true);
 			twice += block[4] == used, skipped += block[4] > used + 1;
 			wrong += block[5] != block[4] || block[15] != block[4] || block[61] != block[4] / 50 || block[4] != block[95];
 			used = block[4];
@@ -66,11 +66,35 @@ int main()
 		expect(!ahead || (e.compared > 1000 && e.worst[0] == 0.0f && e.worst[3] == 0.0f), "the records ahead are the ticks' own");
 	}
 
+	// frames drawn without a tick (a load, a pause): soon every frame is by its tick's own record again
+	{
+		Script s;
+		Early e;
+		float used = 0, block[128];
+		int ahead = 0;
+		for (int n = 1; n < 400; ++n)
+			for (int drawn = 0; drawn < (n % 100 == 0 ? 6 : 1); ++drawn)
+			{
+				if (drawn == 0)
+					s.tick(float(n));
+				s.end(float(n)); // the game is done with the frame before it is drawn
+				// asked once more for the picture frame generation makes of it
+				for (const bool draws : {true, false})
+				{
+					std::copy(s.b, s.b + 128, block);
+					e.pick(block, used, draws);
+					used = block[4];
+				}
+				ahead += n % 100 > 10 && block[4] != float(n);
+			}
+		expect(ahead == 0 && e.taken < 20, "no frame stays ahead of its tick");
+	}
+
 	Script s;
 	Early e;
 	s.tick(7), s.end(7);
 	float b[128];
-	const auto at = [&](float used) { std::copy(s.b, s.b + 128, b); return e.pick(b, used); };
+	const auto at = [&](float used) { std::copy(s.b, s.b + 128, b); return e.pick(b, used, true); };
 	expect(!at(6) && b[4] == 7, "the tick's own record goes first");
 	expect(at(7) && b[4] == 8 && b[5] == 8, "used: the one ahead");
 	expect(at(8) && b[4] == 8 && e.taken == 1, "still no tick: the same again, never back");

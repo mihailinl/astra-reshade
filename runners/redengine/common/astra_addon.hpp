@@ -20,6 +20,7 @@ struct Addon
 	void (*camera2)(unsigned long long, const double[3], const float[3], const float[3], float, int, float, float,
 		float) = nullptr;
 	void (*clock)(double) = nullptr;
+	int (*draws)(void) = nullptr;
 	void (*avatar)(const double[3], const float[3], const float[3], const float[3], float, int, float) = nullptr;
 	void (*visible)(int) = nullptr;
 	void (*light)(const float[3], const float[3], float, float) = nullptr;
@@ -73,6 +74,7 @@ struct Addon
 		get(camera, "astra_provider_camera");
 		get(camera2, "astra_provider_camera2");
 		get(clock, "astra_provider_clock");
+		get(draws, "astra_provider_draws");
 		get(avatar, "astra_provider_avatar");
 		get(visible, "astra_provider_visible");
 		get(light, "astra_provider_light");
