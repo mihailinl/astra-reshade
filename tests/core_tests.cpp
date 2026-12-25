@@ -1619,6 +1619,43 @@ static void test_pretone_rules()
 		}
 	}
 
+	// the window made anew every 3.5 s, twenty times: the effects reload in 0.7 s, her pass's own size compiles 0.4 s after
+	// its first try. Each time she is back at the tonemapper within a second and a half, not held for longer and longer
+	{
+		pretone_rules::Fallback fb;
+		uint64_t compiled = 0, late = 0;
+		int back = 0;
+		for (int n = 0; n < 20; ++n)
+		{
+			compiled = 0;
+			bool drew = false;
+			for (uint64_t at = 0; at < 3500; at += 16)
+			{
+				const uint64_t ms = uint64_t(n) * 3500 + at;
+				if (at >= 700 && at < 716)
+					fb.reloaded();
+				if (fb.holding(ms))
+					continue;
+				if (at >= 700 && compiled == 0)
+					compiled = ms + 400;
+				const bool drawn = at >= 700 && ms >= compiled;
+				fb.result(ms, drawn);
+				if (drawn && !drew)
+				{
+					drew = true;
+					++back;
+					late = std::max(late, at);
+				}
+			}
+		}
+		CHECK(back == 20 && late <= 1500 && !fb.given_up);
+		// a pass Present went on over still holds her for as long, whatever is loaded meanwhile
+		pretone_rules::Fallback over;
+		over.overran(0);
+		over.reloaded();
+		CHECK(over.holding(pretone_rules::Fallback::kMaxHold - 1) && !over.holding(pretone_rules::Fallback::kMaxHold));
+	}
+
 	// her textures grow with room to spare and never shrink: her picture walking through its sizes asks for a new one a few times
 	{
 		uint32_t w = 0, made = 0;

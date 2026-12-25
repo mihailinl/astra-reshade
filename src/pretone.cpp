@@ -162,6 +162,7 @@ namespace pretone
 		resource_view g_copyRtv = {0};
 		resource_desc g_copyDesc;
 		pretone_rules::Retired<Copy> g_retired;
+		std::atomic<bool> g_reloaded{false}; // the effects were loaded anew: for g_fallback
 		pretone_rules::Fallback g_fallback;   // touched only by the thread holding g_recording
 		pretone_rules::Stability g_stability; // touched only by the thread holding g_recording
 
@@ -1157,6 +1158,8 @@ namespace pretone
 				return;
 			}
 			frame = g_presents.load(); // that Present may have ended in the wait
+			if (g_reloaded.exchange(false))
+				g_fallback.reloaded();
 			if (g_drawnAt.load() == frame || !pretone_rules::should_try(g_fallback, GetTickCount64(), runtime->get_effects_state()))
 				return;
 			// g_stability (like g_fallback above) is touched only here, past the Recording guard: one thread at a time.
@@ -1585,6 +1588,11 @@ namespace pretone
 		reshade::register_event<reshade::addon_event::init_effect_runtime>(on_init_effect_runtime);
 		reshade::register_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_effect_runtime);
 		reshade::register_event<reshade::addon_event::reshade_present>(on_reshade_present);
+	}
+
+	void effects_reloaded()
+	{
+		g_reloaded = true;
 	}
 
 	void upscaler_seen()

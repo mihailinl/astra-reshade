@@ -4,6 +4,7 @@
 #include "guard.h"
 #include "link.h"
 #include "log.h"
+#include "pretone.h"
 #include "pretone_rules.h"
 #include "provider.h"
 #include "ring.h"
@@ -983,6 +984,7 @@ namespace layer
 		void on_reloaded_effects(effect_runtime *runtime)
 		{
 			bind(runtime, true);
+			pretone::effects_reloaded();
 		}
 
 		void on_render_technique(effect_runtime *runtime, effect_technique technique, command_list *, resource_view, resource_view)

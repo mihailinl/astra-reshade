@@ -53,6 +53,8 @@ namespace pretone
 	/// upscaler (copied in step through `cmd`; none tagged: ReShade's depth add-on's pick), her motion written into the
 	/// game's motion vectors `mv` where she is (none tagged: not). PRE-TAA-PLAN.md (the lane's).
 	void at_upscaler(reshade::api::command_list *cmd, const Tagged &colour, const Tagged &depth, const Tagged &mv);
+	/// ReShade has loaded the effects anew: her pass is tried again at once.
+	void effects_reloaded();
 	/// 0: auto - before the tonemapper where the game's engine allows (default), 1: always at Present, 2: before the
 	/// game's upscaler ([tone] Path=upscaler, a prototype).
 	int &path();

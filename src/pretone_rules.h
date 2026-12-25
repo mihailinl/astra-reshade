@@ -112,9 +112,12 @@ namespace pretone_rules
 	struct Fallback
 	{
 		static constexpr uint64_t kFirstHold = 1000, kMaxHold = 16000; // ms
+		static constexpr uint64_t kReloadedHold = 250; // ms: after a reload only her pass's own size is left to compile
 		static constexpr int kGiveUp = 8;
 		static constexpr int kOverruns = 3; // Presents gone on over a pass, in one session
 		uint64_t until = 0, hold = 0; // ms
+		uint64_t first = kFirstHold; // ms
+		uint64_t overran_until = 0;	 // ms
 		int misses = 0;
 		int overruns = 0;
 		bool given_up = false;
@@ -131,10 +134,11 @@ namespace pretone_rules
 			{
 				misses = 0;
 				hold = 0;
+				first = kFirstHold;
 				return false;
 			}
 			++misses;
-			hold = hold == 0 ? kFirstHold : std::min(hold * 2, kMaxHold);
+			hold = hold == 0 ? first : std::min(hold * 2, kMaxHold);
 			until = now_ms + hold;
 			given_up = given_up || misses >= kGiveUp;
 			return true;
@@ -145,8 +149,17 @@ namespace pretone_rules
 		void overran(uint64_t now_ms)
 		{
 			++overruns;
-			until = now_ms + kMaxHold;
+			until = overran_until = now_ms + kMaxHold;
 			given_up = given_up || overruns >= kOverruns;
+		}
+		/// The effects were loaded anew (the swap chain made again): the misses before were the old ones' - a window made
+		/// again a few times in a row held her at presentation for 16 s. What Present went on over stays counted.
+		void reloaded()
+		{
+			misses = 0;
+			hold = 0;
+			first = kReloadedHold;
+			until = overran_until;
 		}
 	};
 
