@@ -534,6 +534,39 @@ do
         check(n > 20 and short == 0 and slow >= M.STROLL_SLOWEST * her.scale - 1e-6 and fast <= M.STROLL_FASTEST * her.scale + 1e-6,
             string.format("size %.2f: %d strolls, %.0f to %.0f cm/s, %d cut short", her.scale, n, slow, fast, short))
     end
+    -- the slowest stroll straight into a wall ends soon at half her size too: she does not step on the spot at it until
+    -- the stroll's time is out
+    for _, size in ipairs({ 0.5, 1 }) do
+        local her, p, now = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false,
+            half_height = M.REF_HALF_HEIGHT * size }, 0
+        local fastest, rest = M.STROLL_FASTEST, M.REST
+        M.STROLL_FASTEST, M.REST = M.STROLL_SLOWEST, false
+        local wall, since, n, longest = nil, 0, 0, 0
+        -- (an endless wall across her way; a step along it or off it is free)
+        local function sweep(x0, y0, x1, y1)
+            if not wall then return false end
+            local from, to = (x0 - wall.x) * wall.nx + (y0 - wall.y) * wall.ny, (x1 - wall.x) * wall.nx + (y1 - wall.y) * wall.ny
+            return to > 0 and to > from
+        end
+        for _ = 1, 240 * 60 do
+            now = now + 1 / 60
+            local mode = her.mode
+            M.follow(her, p, 1 / 60, now, nil, sweep)
+            if her.mode == "roam" and mode ~= "roam" then
+                -- 40 cm of her own ahead of where she sets off
+                local dx, dy = her.roam_x - her.x, her.roam_y - her.y
+                local d = math.sqrt(dx * dx + dy * dy)
+                wall = { nx = dx / d, ny = dy / d, x = her.x + dx / d * 40 * size, y = her.y + dy / d * 40 * size }
+                since = now
+            elseif wall and her.mode == "roam" then
+                longest = math.max(longest, now - since)
+            elseif wall then
+                wall, n = nil, n + 1
+            end
+        end
+        M.STROLL_FASTEST, M.REST = fastest, rest
+        check(n > 10 and longest <= 4, string.format("size %.2f: a stroll into a wall ends (%d of them, the longest %.1f s)", size, n, longest))
+    end
 end
 
 do
