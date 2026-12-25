@@ -1,5 +1,5 @@
 // Astra in The Witcher 3 (astra-reshade, runners/redengine/witcher3): every frame this hands the game's camera and the
-// player to AstraW3.addon64, through an array of 96 floats the provider finds in the game's memory by its first four
+// player to AstraW3.addon64, through an array of 128 floats the provider finds in the game's memory by its first four
 // values (a marker no game value has). The provider writes back where she stands ([28..30]); the script answers with
 // the ground's height there ([31], [32]). A new file only, no vanilla script overridden: it needs no Script Merger.
 //
@@ -95,10 +95,10 @@ var astraPrevLooks : int;
 {
 	var i : int;
 
-	if (astraOut.Size() != 96)
+	if (astraOut.Size() != 128)
 	{
 		astraOut.Clear();
-		for (i = 0; i < 96; i += 1)
+		for (i = 0; i < 128; i += 1)
 		{
 			astraOut.PushBack(0.0);
 		}
@@ -115,27 +115,17 @@ var astraPrevLooks : int;
 	// and forth (measured in all six groups; the others agree as well, but with a camera one frame newer)
 	RemoveTimer('AstraTick', TICK_PrePhysics);
 	AddTimer('AstraTick', 0.0, true, false, TICK_PrePhysics);
+	// ...and the same record at the end of its own frame: now and then a frame is drawn before the next one's tick
+	RemoveTimer('AstraEarly', TICK_PostUpdateTransform);
+	AddTimer('AstraEarly', 0.0, true, false, TICK_PostUpdateTransform);
 }
 
-@addMethod(CR4Player) timer function AstraTick(dt : float, id : int)
+// The next tick's camera, player and clock ahead of it: [96] its number, [97..119] = [5..27], [120] = [61], [121] = [96].
+@addMethod(CR4Player) timer function AstraEarly(dt : float, id : int)
 {
-	var cam : CCameraDirector;
-	var p, f, u, r, v, q, her : Vector;
-	var x, y, z, seq, flags : float;
-	var mac : CMovingAgentComponent;
-	var cc : CCameraComponent;
-	var spot, safe, goal, way : Vector;
-	var plan, onNav : bool;
-	var status : int;
-	var gt : GameTime;
-	var hit, nrm : Vector;
+	var seq : float;
 
-	if (astraOut.Size() != 96)
-	{
-		return;
-	}
-	cam = theGame.GetWorld().GetCameraDirector();
-	if (!cam)
+	if (astraOut.Size() != 128 || !theGame.GetWorld().GetCameraDirector())
 	{
 		return;
 	}
@@ -144,29 +134,35 @@ var astraPrevLooks : int;
 	{
 		seq = 1.0;
 	}
-	astraOut[4] = seq;
-	// the clock of the camera below: the world's steps before this one (the camera is the last frame's), 2 to 66 s, over again
-	astraOut[61] = astraClock + 2.0;
-	astraClock += dt;
-	if (astraClock >= 64.0)
-	{
-		astraClock -= 64.0;
-	}
+	astraOut[96] = seq;
+	AstraView(92);
+	astraOut[120] = astraClock + 2.0;
+	astraOut[121] = seq;
+}
 
+// The camera and the player into [5..27], `at` further on.
+@addMethod(CR4Player) function AstraView(at : int)
+{
+	var cam : CCameraDirector;
+	var p, f, u, r, v, q : Vector;
+	var x, y, flags : float;
+	var mac : CMovingAgentComponent;
+
+	cam = theGame.GetWorld().GetCameraDirector();
 	p = cam.GetCameraPosition();
 	f = cam.GetCameraForward();
 	u = cam.GetCameraUp();
 	r = cam.GetCameraRight();
-	astraOut[5] = p.X;
-	astraOut[6] = p.Y;
-	astraOut[7] = p.Z;
-	astraOut[8] = f.X;
-	astraOut[9] = f.Y;
-	astraOut[10] = f.Z;
-	astraOut[11] = u.X;
-	astraOut[12] = u.Y;
-	astraOut[13] = u.Z;
-	astraOut[14] = cam.GetFov();
+	astraOut[at + 5] = p.X;
+	astraOut[at + 6] = p.Y;
+	astraOut[at + 7] = p.Z;
+	astraOut[at + 8] = f.X;
+	astraOut[at + 9] = f.Y;
+	astraOut[at + 10] = f.Z;
+	astraOut[at + 11] = u.X;
+	astraOut[at + 12] = u.Y;
+	astraOut[at + 13] = u.Z;
+	astraOut[at + 14] = cam.GetFov();
 
 	q = p + f * 10.0 + r + u;
 	q.W = 1.0;
@@ -174,30 +170,30 @@ var astraPrevLooks : int;
 	y = 0.0;
 	if (cam.WorldVectorToViewRatio(q, x, y))
 	{
-		astraOut[25] = x;
-		astraOut[26] = y;
-		astraOut[27] = 1.0;
+		astraOut[at + 25] = x;
+		astraOut[at + 26] = y;
+		astraOut[at + 27] = 1.0;
 	}
 	else
 	{
-		astraOut[27] = 0.0;
+		astraOut[at + 27] = 0.0;
 	}
 
 	p = GetWorldPosition();
 	f = GetWorldForward();
-	astraOut[15] = p.X;
-	astraOut[16] = p.Y;
-	astraOut[17] = p.Z;
-	astraOut[18] = f.X;
-	astraOut[19] = f.Y;
-	astraOut[20] = f.Z;
+	astraOut[at + 15] = p.X;
+	astraOut[at + 16] = p.Y;
+	astraOut[at + 17] = p.Z;
+	astraOut[at + 18] = f.X;
+	astraOut[at + 19] = f.Y;
+	astraOut[at + 20] = f.Z;
 	mac = GetMovingAgentComponent();
 	if (mac)
 	{
 		v = mac.GetVelocity();
-		astraOut[21] = v.X;
-		astraOut[22] = v.Y;
-		astraOut[23] = v.Z;
+		astraOut[at + 21] = v.X;
+		astraOut[at + 22] = v.Y;
+		astraOut[at + 23] = v.Z;
 	}
 
 	flags = 0.0;
@@ -233,7 +229,48 @@ var astraPrevLooks : int;
 	{
 		flags += 128.0;
 	}
-	astraOut[24] = flags;
+	astraOut[at + 24] = flags;
+}
+
+@addMethod(CR4Player) timer function AstraTick(dt : float, id : int)
+{
+	var cam : CCameraDirector;
+	var p, f, u, r, v, q, her : Vector;
+	var x, y, z, seq, flags : float;
+	var mac : CMovingAgentComponent;
+	var cc : CCameraComponent;
+	var spot, safe, goal, way : Vector;
+	var plan, onNav : bool;
+	var status : int;
+	var gt : GameTime;
+	var hit, nrm : Vector;
+
+	if (astraOut.Size() != 128)
+	{
+		return;
+	}
+	cam = theGame.GetWorld().GetCameraDirector();
+	if (!cam)
+	{
+		return;
+	}
+	seq = astraOut[4] + 1.0;
+	if (seq > 1000000.0)
+	{
+		seq = 1.0;
+	}
+	astraOut[4] = seq;
+	// the clock of the camera below: the world's steps before this one (the camera is the last frame's), 2 to 66 s, over again
+	astraOut[61] = astraClock + 2.0;
+	astraClock += dt;
+	if (astraClock >= 64.0)
+	{
+		astraClock -= 64.0;
+	}
+
+	AstraView(0);
+	p = GetWorldPosition();
+	f = GetWorldForward();
 	AstraTrailAdd(p);
 	gt = theGame.GetGameTime();
 	astraOut[52] = (float)GameTimeHours(gt) + (float)GameTimeMinutes(gt) / 60.0 + (float)GameTimeSeconds(gt) / 3600.0;

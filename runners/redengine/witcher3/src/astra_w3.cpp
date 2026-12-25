@@ -1,7 +1,7 @@
 // astra_w3.cpp - AstraW3.addon64, the provider of the astra-reshade add-on for The Witcher 3 (REDengine 3, 5.x).
 //
 // The game has no native mod framework we can ship with, so the data comes from a script mod (mod/modAstra: astra.ws)
-// that every frame writes the camera and the player into an array of 96 floats starting with a marker. This module
+// that every frame writes the camera and the player into an array of 128 floats starting with a marker. This module
 // is a ReShade add-on only so that ReShade loads it (it registers and uses nothing of ReShade's): a background
 // thread finds the array once (VirtualQuery over the game's committed private memory), and astra.addon64 calls us at
 // the start of every Present (astra_provider_on_present), where we read the newest frame of it, walk Astra beside
@@ -13,6 +13,7 @@
 // field of view from it ([25..27]); GetFov() is the fallback, taken as horizontal.
 
 #include "../../common/astra_addon.hpp"
+#include "../../common/early.hpp"
 #include "../../common/feet_ground.hpp"
 #include "../../common/follow.hpp"
 #include "../../common/health_rules.hpp"
@@ -38,9 +39,9 @@ void on_present(void *);
 
 namespace
 {
-constexpr int kLen = 96;
+constexpr int kLen = 128;
 // The marker's last value names the array's layout: a script from before her feet ([64..85]) wrote 64 floats ending
-// with -2718.75 - read as 96 its frame number never matched, so she never came and nothing said why; it is told apart.
+// with -2718.75 - read as 96 floats its frame number never matched, so she never came and nothing said why; it is told apart.
 constexpr float kMarker[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.5f };
 constexpr float kMarker64[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.75f };
 enum Slot
@@ -77,7 +78,7 @@ enum Slot
 	kRegion = 88,
 	kGoals = 89,
 	kLinkOk = 90,
-	kSeqEnd = 95,
+	kSeqEnd = 95,    // [96..121]: the next tick's record ahead of it (early.hpp)
 };
 enum Flag
 {
@@ -260,7 +261,7 @@ bool has_marker(const float *b, const float (&marker)[4] = kMarker)
 	return diff == 0;
 }
 
-/// The block's payload ([4..95]) into out (out[0..3] = 0), if b still starts with the marker.
+/// The block's payload ([4..127]) into out (out[0..3] = 0), if b still starts with the marker.
 bool read_block(const float *b, float out[kLen])
 {
 	if (!has_marker(b) || !safe_read(b + 4, out + 4, sizeof(float) * (kLen - 4)))
@@ -423,6 +424,7 @@ int g_asked_spot = -1;            // ...and which place of g_gather it was about
 astra::follow::PuffsSeen g_puffs; // her teleport's puffs the engine was told of
 astra::follow::Motion g_motion;
 float g_last[kLen];
+astra::early::Early g_early;      // the script's record taken ahead of a tick that is late
 bool g_have_last = false;
 float g_last_seq = -1;
 ULONGLONG g_seq_moved_at = 0;
@@ -642,7 +644,10 @@ void frame()
 		std::memcpy(s, g_last, sizeof s);
 	}
 	else
+	{
+		g_early.pick(s, g_last_seq);
 		std::memcpy(g_last, s, sizeof s), g_have_last = true;
+	}
 	if (s[kSeq] != g_last_seq)
 		g_last_seq = s[kSeq], g_seq_moved_at = now_ms;
 	const bool stalled = now_ms - g_seq_moved_at > 400;
@@ -663,6 +668,17 @@ void frame()
 				s[kProbe + 1], s[kProbe + 2], s[kPos], s[kPos + 1], s[kPos + 2], flags, s[kSeq], stalled ? " (stalled)" : "",
 				g_her.x, g_her.y, g_her.z, g_ground, s[kNavZ] > -9999.0f ? s[kNavZ] : NAN, s[kCamComp], s[kCamComp + 1], s[kCamComp + 2],
 				s[kSpotAnswer + 2] > 0.5f ? "free" : s[kSpotAnswer + 5] > 0.5f ? "blocked, moved to a free one" : "blocked, none free near");
+		}
+	}
+	{
+		static ULONGLONG said = 0;
+		if (now_ms >= said)
+		{
+			said = now_ms + 30000;
+			const auto &e = g_early;
+			logf("the script's record ahead of its tick: %u taken so far, %u compared with the tick's own, apart (mean / worst): camera "
+				 "%.4f / %.4f m, its aim %.5f / %.5f, Geralt %.4f / %.4f m, the clock %.5f / %.5f s",
+				e.taken, e.compared, e.mean(0), e.worst[0], e.mean(1), e.worst[1], e.mean(2), e.worst[2], e.mean(3), e.worst[3]);
 		}
 	}
 	send_link(s, flags, !stalled && !(flags & kLoading), now_ms);
