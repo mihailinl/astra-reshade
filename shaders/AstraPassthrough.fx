@@ -369,6 +369,7 @@ bool reproject(float2 uv, float zFar, out float2 suv, out float zs)
 		return zs < 1e8 && zs < zFar + 0.05;
 	}
 	float zprev = zNear;
+	float behind = 0.0; // how deep the ray was at its last step, once it is known to be behind her there; 0: it is not
 	for (int i = 0; i < AstraLoops.x; ++i)
 	{
 		const float z = zNear * pow(zFar / zNear, i / (AstraLoops.x - 1.0));
@@ -382,7 +383,15 @@ bool reproject(float2 uv, float zFar, out float2 suv, out float zs)
 		if (zmv > -pm.z + 0.03)
 		{
 			zprev = z;
+			behind = 0.0;
 			continue; // still in front of whatever she is there
+		}
+		// behind her already, and her surface here is no deeper than the ray was a step ago: it met nothing between
+		if (behind > 0.0 && zmv < behind + 0.03)
+		{
+			zprev = z;
+			behind = -pm.z;
+			continue;
 		}
 		// the step went from in front of her to behind: find where (halving), then is it her surface or a gap behind?
 		float lo = zprev, hi = z;
@@ -406,6 +415,7 @@ bool reproject(float2 uv, float zFar, out float2 suv, out float zs)
 			if (zh2 > 1e8 || -mh.z - zh2 > ReprojectThickness)
 			{
 				zprev = z;
+				behind = -pm.z;
 				continue; // the ray passes behind her (taking it would smear her along the motion)
 			}
 			// ...or it came in from beside her, already behind her edge: that is no surface it met, and the edge's own
@@ -416,6 +426,7 @@ bool reproject(float2 uv, float zFar, out float2 suv, out float zs)
 			if (beside && -mh.z - zh2 > 0.02)
 			{
 				zprev = z;
+				behind = -pm.z;
 				continue;
 			}
 		}
