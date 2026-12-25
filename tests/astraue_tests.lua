@@ -3429,6 +3429,54 @@ do
     end
     check(rests >= total / 12 and rests <= total / 4 and plays >= total / 20 and plays <= total / 7, string.format("away: a rest now and then, not all the time (%d rests, %d of her own, in %d minutes)", rests, plays, total))
     check(ends >= rests - 6 and ends <= rests, string.format("away: she gets up from each (%d of %d)", ends, rests))
+    -- never the same twice on end, where there is another; she sits more than she lies down
+    do
+        local function rests(count, ...)
+            local fit, taken, share, last, twice, seed = { rest_play = true }, 0, {}, nil, 0, 7919
+            for _, token in ipairs({ ... }) do fit[token] = true end
+            local function roll()
+                seed = (seed * 48271) % 2147483647
+                return seed / 2147483647
+            end
+            for _ = 1, count do
+                for _, token in ipairs(M.rest_order(last, roll() < M.WALL_CHANCE, roll() < M.LIE_CHANCE, roll() < 0.4, roll())) do
+                    if fit[token] then
+                        taken, share[token] = taken + 1, (share[token] or 0) + 1 / count
+                        if token == last then twice = twice + 1 end
+                        last = token
+                        break
+                    end
+                end
+            end
+            return taken, twice, share
+        end
+        for _, c in ipairs({ { "rest_floor" }, { "rest_floor", "rest_lie" }, { "rest_floor", "rest_wall" }, { "rest_wall", "rest_lean" },
+            { "rest_floor", "rest_lie", "rest_wall", "rest_lean" } }) do
+            local taken, twice = rests(1000, table.unpack(c))
+            check(taken == 1000 and twice == 0, string.format("away: not the same twice on end (%s: %d rests, %d on end)", table.concat(c, " "), taken, twice))
+        end
+        local taken, twice = rests(1000, "rest_wall")
+        check(taken == 1000 and twice == 999, "away: the only rest there is comes again and again")
+        local _, _, open = rests(4000, "rest_floor", "rest_lie")
+        check(open.rest_lie > 0.17 and open.rest_lie < 0.27 and open.rest_floor > 0.4 and open.rest_floor < 0.6,
+            string.format("away: on open floor she sits more than she lies down (%.0f %%, %.0f %%)", open.rest_floor * 100, open.rest_lie * 100))
+        local _, _, walled = rests(4000, "rest_floor", "rest_lie", "rest_wall", "rest_lean")
+        check(walled.rest_lie < 0.15, string.format("away: by a wall she seldom lies down (%.0f %%)", walled.rest_lie * 100))
+        -- in her follow itself: what she takes up on open floor, one after another
+        local on_end, all = 0, 0
+        for seed = 1, 4 do
+            local before
+            local _, _, tokens = away(nil, 3600, seed * 7919)
+            for _, token in ipairs(tokens) do
+                if token ~= "rest_end" then
+                    all = all + 1
+                    if token == before then on_end = on_end + 1 end
+                    before = token
+                end
+            end
+        end
+        check(all >= 30 and on_end == 0, string.format("away: an hour of it, four times: %d pastimes, %d the same on end", all, on_end))
+    end
     -- by a wall: her back to it, at the distance her set's poses are made for
     local met, right, stood = 0, true, true
     for seed = 1, 6 do
