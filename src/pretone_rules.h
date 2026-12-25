@@ -135,6 +135,27 @@ namespace pretone_rules
 		}
 	};
 
+	/// How long her pass before the upscaler waits for a Present that is in ReShade. A Present that binds a texture (the
+	/// depth buffer another one now) waits for the GPU: about ten ms, a dozen times a second in The Witcher 3. A pass that
+	/// gave up after two left the frame without her: presentation drew her, in another colour, and the frame the game
+	/// generated beside it tore her - she flickered. The limit stays a hard one, and after a wait that came to nothing the
+	/// next ones are short until one succeeds: a Present that does not end costs the game one long frame, not every frame.
+	struct PresentWait
+	{
+		static constexpr double kLongMs = 20.0, kShortMs = 2.0;
+		bool in_vain = false; // the last wait ran out
+
+		double limit() const
+		{
+			return in_vain ? kShortMs : kLongMs;
+		}
+
+		void ended(bool held)
+		{
+			in_vain = !held;
+		}
+	};
+
 	/// Whether her pass before this one is the frame before's to the upscaler, by the presents the two ran in: one apart,
 	/// or as many as the game's frame generation shows for each frame it makes (DLSS-G up to 4, and its pacing may slip).
 	inline bool next_pass(uint64_t before, uint64_t now)
