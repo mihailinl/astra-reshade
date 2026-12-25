@@ -51,10 +51,12 @@ M.RUN_TOP = 520.0                -- cm/s times her size: the pace her run is mad
                                  -- dragged behind her: she never goes faster, falls behind a faster run and is put near him
                                  -- once she is far (FAR_WALKING; Astroneer, 2.26: 11.8 m/s behind his 13.3). At 400 behind
                                  -- a 6 m/s run, the common one in these games, that was 4 times a minute
-M.STROLL_SLOWEST, M.STROLL_FASTEST = 90.0, 130.0 -- cm/s, times her size beside a big player: a slow walk about a person who stands (at
+M.STROLL_SLOWEST, M.STROLL_FASTEST = 90.0, 110.0 -- cm/s, times her size beside a big player: a slow walk about a person who stands (at
                                  -- 110 to 190 it was a brisk walk round him)
 M.STROLL_CLEAR = 20.0            -- a stroll's way keeps this far outside his personal space: through it, what her steps
                                  -- took toward him was taken off each frame, and she slid round him sideways
+M.STAND_MIN, M.STAND_MAX = 10.0, 20.0 -- s: she stands this long between two strolls (one a wall ended too), and once she has
+                                 -- come to stand beside him: at 3 to 8 she walked about half of the time
 M.LOOK_BEFORE_STROLL = 1.2       -- s: just turned to him, she looks at him this long before she strolls off (a stroll due
                                  -- the moment after went on round the same way: one turn of 200-310 degrees)
 M.TELEPORT = 3000.0             -- further than this from him: she is put near him, in a puff (times his size, never
@@ -272,8 +274,9 @@ M.REST = true
 M.AFK_AFTER = 45.0              -- seconds he stood without moving his view
 M.AFK_TURN = 5.0                -- degrees: his view moved
 M.AFK_STEP = 15.0               -- cm of a person's size: he moved from where he stood, too slowly for a walk by its pace
-M.REST_CHANCE = 0.12            -- each time a stroll is due: she sits down instead...
-M.OWN_CHANCE = 0.35             -- ...or does something of her own
+M.REST_CHANCE = 0.21            -- each time a stroll is due: she sits down instead...
+M.OWN_CHANCE = 0.55             -- ...or does something of her own
+                                -- (both go with STAND_MIN and STAND_MAX: a longer pause is fewer throws)
 M.REST_EVERY = 240.0            -- seconds from one rest's beginning to the next at least
 M.OWN_AFTER = 60.0              -- something of her own: not before he has been away this long (early: a game's own
                                 -- character soon takes something out or turns the view)...
@@ -1206,10 +1209,11 @@ local function appear_spot(s, p, ds, mirror)
     return p.x + fx * ahead + rx * aside, p.y + fy * ahead + ry * aside
 end
 
-local function begin_idle(s, look_around)
+--- `calm`: she has come to stand beside him, or ended a stroll: the long pause.
+local function begin_idle(s, look_around, calm)
     s.mode, s.turning = "idle", false
     s.rest_to, s.rest_phase = nil, nil
-    s.idle_left = range(s, 3, 8)
+    s.idle_left = calm and range(s, M.STAND_MIN, M.STAND_MAX) or range(s, 3, 8)
     s.look_around_left = look_around and range(s, 0.8, 2.5) or 0
 end
 
@@ -2268,7 +2272,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             s.behind_for = 0
             if away <= at then
                 s.from_rest = nil
-                begin_idle(s, false)
+                begin_idle(s, false, true)
             else
                 gx, gy = p.x - ux * at, p.y - uy * at
                 local left = away - at
@@ -2329,7 +2333,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             s.mode, s.rest_phase, s.rest_left = "rest", "back", 4
             gx, gy = s.x, s.y
         elseif d < 30 or s.roam_left <= 0 then
-            begin_idle(s, true)
+            begin_idle(s, true, true)
             gx, gy = s.x, s.y
         else
             local sp = math.min(s.roam_speed, arrive_speed(s, d, big) + 20)
@@ -2402,7 +2406,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             return s
         end
         if s.stuck_giveup > M.STUCK_GIVEUP and (s.mode == "roam" or (v < walking and to_goal <= M.STUCK_DISTANCE)) then
-            begin_idle(s, s.mode == "roam")
+            begin_idle(s, s.mode == "roam", s.mode == "roam")
             wx, wy, gx, gy = 0, 0, s.x, s.y
         end
     end
