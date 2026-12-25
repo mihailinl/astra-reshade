@@ -395,7 +395,8 @@ namespace layer
 			d.row_pitch = w * texel_bytes;
 			d.slice_pitch = w * h * texel_bytes;
 			imm->barrier(l.tex, resource_usage::shader_resource, resource_usage::copy_dest);
-			imm->update_texture_region(d, l.tex, 0);
+			const subresource_box box = {0, 0, 0, w, h, 1}; // her textures may be larger than her picture
+			imm->update_texture_region(d, l.tex, 0, &box);
 			imm->barrier(l.tex, resource_usage::copy_dest, resource_usage::shader_resource);
 		}
 
@@ -493,7 +494,8 @@ namespace layer
 			for (int i = 0; i < n; ++i)
 			{
 				cmd->barrier(planes[i].layer->tex, resource_usage::shader_resource, resource_usage::copy_dest);
-				cmd->copy_buffer_to_texture(buf, offsets[i], 0, 0, planes[i].layer->tex, 0, nullptr);
+				const subresource_box box = {0, 0, 0, planes[i].w, planes[i].h, 1};
+				cmd->copy_buffer_to_texture(buf, offsets[i], 0, 0, planes[i].layer->tex, 0, &box);
 				cmd->barrier(planes[i].layer->tex, resource_usage::copy_dest, resource_usage::shader_resource);
 			}
 			g_slots.use(slot, frame);
@@ -542,7 +544,7 @@ namespace layer
 			device *dev = runtime->get_device();
 			if (!f.empty)
 			{
-				const bool resized = f.rw != g_texW || f.rh != g_texH;
+				const bool resized = f.rw > g_texW || f.rh > g_texH;
 				if (on_recording_thread(runtime) && (resized || (f.sun.valid && f.sun.n != g_sunN)))
 				{
 					// the picture before stays for this pass; the next Present makes the textures and takes this one
@@ -554,15 +556,16 @@ namespace layer
 				{
 					retire(g_world);
 					retire(g_depth);
+					const uint32_t w = pretone_rules::room(g_texW, f.rw, f.w), h = pretone_rules::room(g_texH, f.rh, f.h);
 					g_texW = g_texH = 0;
-					if (!create_layer(dev, g_world, f.rw, f.rh, format::r8g8b8a8_unorm) || !create_layer(dev, g_depth, f.rw, f.rh, format::r32_float))
+					if (!create_layer(dev, g_world, w, h, format::r8g8b8a8_unorm) || !create_layer(dev, g_depth, w, h, format::r32_float))
 					{
 						destroy(dev, g_world); // never used by the GPU
 						destroy(dev, g_depth);
 						return;
 					}
-					g_texW = f.rw;
-					g_texH = f.rh;
+					g_texW = w;
+					g_texH = h;
 					bind(runtime);
 				}
 				if (f.sun.valid && f.sun.n != g_sunN)
@@ -862,6 +865,8 @@ namespace layer
 				v.rect[1] = float(shown.ry) / float(shown.h);
 				v.rect[2] = float(shown.rw) / float(shown.w);
 				v.rect[3] = float(shown.rh) / float(shown.h);
+				v.room[0] = float(shown.rw) / float(g_texW);
+				v.room[1] = float(shown.rh) / float(g_texH);
 				v.identity = w.identity;
 				for (int i = 0; i < 3; ++i)
 				{

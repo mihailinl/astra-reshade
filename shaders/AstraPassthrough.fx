@@ -201,6 +201,7 @@ static const int AstraFrameBloom = 25;
 // tonemapper's viewport / ReShade's own depth add-on's pick) - (0, 0) when not measured (the Present path, or no
 // depth add-on bound one yet), in which case EffectiveDepthUvScale falls back to the user's own knob below
 #define AstraDepthScaleAuto ASTRA_FRAME(AstraFrameDepthScale).xy
+#define AstraRoom ASTRA_FRAME(AstraFrameDepthScale).zw
 // the game's upscaler (DLSS/DLAA, FSR, XeSS), as the add-on saw the game call it (src/upscaler.h): the sub-pixel jitter
 // this frame's depth was drawn with, in the game's render pixels as the game handed it over, and which upscaler (0:
 // none known - she is tested as with no upscaler); ...Prev: what was handed over at the present before
@@ -296,13 +297,26 @@ bool rect_uv(float2 uv, out float2 r)
 	return all(r >= 0.0) && all(r <= 1.0);
 }
 
+/// How many texels of her textures her rectangle takes, from their corner: they are made with room to spare.
+int2 rect_size()
+{
+	return int2(float2(tex2Dsize(sAstraDepth)) * AstraRoom + 0.5);
+}
+
+/// A point of her rectangle in her textures, never nearer to its end than half a texel: beyond it lies an older picture.
+float4 rect_texel(float2 r)
+{
+	const float2 n = float2(rect_size());
+	return float4(clamp(r * n, 0.5, n - 0.5) / float2(tex2Dsize(sAstraDepth)), 0, 0);
+}
+
 /// Her depth (metres) at a point of the whole picture; 1e9 where she isn't.
 float her_depth(float2 uv)
 {
 	float2 r;
 	if (!rect_uv(uv, r))
 		return 1e9;
-	return src_linear(tex2Dlod(sAstraDepth, float4(r, 0, 0)).r, AstraPlanes);
+	return src_linear(tex2Dlod(sAstraDepth, rect_texel(r)).r, AstraPlanes);
 }
 
 /// Her depth wherever her colour's bilinear footprint holds her: the nearest of its four texels. Her picture is filtered
@@ -313,7 +327,7 @@ float her_depth_footprint(float2 uv)
 	float2 r;
 	if (!rect_uv(uv, r))
 		return 1e9;
-	const int2 size = tex2Dsize(sAstraDepth);
+	const int2 size = rect_size();
 	const int2 i = int2(floor(r * float2(size) - 0.5));
 	float z = 1e9;
 	[unroll] for (int y = 0; y <= 1; ++y)
@@ -328,7 +342,7 @@ float4 her_colour(float2 uv)
 	float2 r;
 	if (!rect_uv(uv, r))
 		return 0.0;
-	return tex2Dlod(sAstraWorld, float4(r, 0, 0));
+	return tex2Dlod(sAstraWorld, rect_texel(r));
 }
 
 float3 warp_point(float3 p)

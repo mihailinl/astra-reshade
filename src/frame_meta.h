@@ -84,6 +84,7 @@ namespace frame_meta
 		bool sun = false;
 		uint64_t run = 0;
 		float depth_scale[2] = {0, 0}; // viewport / depth-buffer size this run (hdr only); (0, 0): not measured
+		float room[2] = {1, 1};		   // the part of her textures her rectangle takes, from their corner (pretone_rules::room)
 		float jitter[2] = {0, 0}, jitter_prev[2] = {0, 0};
 		int jitter_api = 0, jitter_prev_api = 0;
 		bool input = false;       // into the upscaler's input (hdr only)
@@ -137,7 +138,7 @@ namespace frame_meta
 		put(out, kSunDir, v.sun_dir[0], v.sun_dir[1], v.sun_dir[2], 0.0f);
 		put(out, kSunParams, v.sun_half, v.sun_near, v.sun_n, v.sun ? 1.0f : 0.0f);
 		put(out, kRun, float(v.run & 0xFFFFFF), 0.0f, 0.0f, 0.0f);
-		put(out, kDepthScale, v.depth_scale[0], v.depth_scale[1], 0.0f, 0.0f);
+		put(out, kDepthScale, v.depth_scale[0], v.depth_scale[1], v.room[0], v.room[1]);
 		put(out, kJitter, v.jitter[0], v.jitter[1], float(v.jitter_api), 0.0f);
 		put(out, kJitterPrev, v.jitter_prev[0], v.jitter_prev[1], float(v.jitter_prev_api), 0.0f);
 		put(out, kInput, v.input ? 1.0f : 0.0f, v.input && v.input_depth ? 1.0f : 0.0f, v.input && v.tone_pair ? 1.0f : 0.0f,

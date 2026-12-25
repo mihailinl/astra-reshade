@@ -212,6 +212,17 @@ namespace pretone_rules
 		return effects_on && !f.holding(now_ms);
 	}
 
+	/// The side of her textures that holds a picture's side `need`, of `whole` (the side of the whole picture it is cut from),
+	/// when they are `have` now: they only grow, in steps of 256 with a quarter to spare. The engine cuts her picture to what
+	/// she covers, another size every second or so, and on Direct3D 12 a new texture is bound - which waits for the GPU.
+	inline uint32_t room(uint32_t have, uint32_t need, uint32_t whole)
+	{
+		if (need <= have)
+			return have;
+		const uint32_t spare = (need + need / 4 + 255) / 256 * 256;
+		return std::max(need, std::min(spare, whole));
+	}
+
 	/// How many presents the GPU may still be behind the CPU with something we handed it - frames in flight are 2-3 (a
 	/// game's, vkd3d's): every resource of ours a frame used waits this long before it is reused or freed.
 	constexpr uint64_t kGpuFrames = 8;

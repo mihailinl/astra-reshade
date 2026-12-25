@@ -1619,6 +1619,23 @@ static void test_pretone_rules()
 		}
 	}
 
+	// her textures grow with room to spare and never shrink: her picture walking through its sizes asks for a new one a few times
+	{
+		uint32_t w = 0, made = 0;
+		for (int pass = 0; pass < 20; ++pass)
+			for (uint32_t need = 320; need <= 1280; need += 64)
+			{
+				const uint32_t n = pretone_rules::room(w, need, 2560);
+				made += n != w;
+				CHECK(n >= need && n >= w && n <= 2560);
+				w = n;
+			}
+		CHECK(made <= 6);
+		CHECK(pretone_rules::room(0, 1700, 1920) == 1920); // never past the whole picture
+		CHECK(pretone_rules::room(1024, 900, 1920) == 1024);
+		CHECK(pretone_rules::room(1024, 2000, 1920) == 2000); // a picture larger than it says still fits
+	}
+
 	// ReShade's effects switched off by the user: no tries (each would be a miss - 8 gave pretone up for the session);
 	// switched on again, her pass is drawn at the tonemapper at once
 	{
@@ -3030,7 +3047,7 @@ static void test_frame_meta()
 		{"AstraRect", "Rect", ""}, {"AstraWarpRow0", "Warp0", "xyz"}, {"AstraWarpRow1", "Warp1", "xyz"}, {"AstraWarpRow2", "Warp2", "xyz"},
 		{"AstraWarpT", "WarpT", "xyz"}, {"AstraWarpIdentity", "Host", "w"}, {"AstraWarpTan", "WarpTan", "xyz"}, {"SunVActive", "SunParams", "w"},
 		{"SunVCenter", "SunCenter", "xyz"}, {"SunVRight", "SunRight", "xyz"}, {"SunVUp", "SunUp", "xyz"}, {"SunVDir", "SunDir", "xyz"},
-		{"SunVParams", "SunParams", "xyz"}, {"AstraShadow", "SunCenter", "w"}, {"AstraDepthScaleAuto", "DepthScale", "xy"},
+		{"SunVParams", "SunParams", "xyz"}, {"AstraShadow", "SunCenter", "w"}, {"AstraDepthScaleAuto", "DepthScale", "xy"}, {"AstraRoom", "DepthScale", "zw"},
 		{"AstraJitter", "Jitter", "xy"}, {"AstraJitterApi", "Jitter", "z"}, {"AstraJitterPrev", "JitterPrev", "xy"}, {"AstraJitterPrevApi", "JitterPrev", "z"},
 		{"AstraInput", "Input", "x"}, {"AstraInputDepth", "Input", "y"}, {"AstraTonePair", "Input", "z"}, {"AstraInputMv", "Input", "w"},
 		{"AstraPrevClip0", "PrevClip0", ""}, {"AstraPrevClip1", "PrevClip1", ""}, {"AstraPrevClip2", "PrevClip2", ""},
