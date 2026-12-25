@@ -137,7 +137,8 @@ namespace pretone
 		// present event until reshade_present (and waits there for a pass in flight); a recording thread draws her pass
 		// only while it holds g_recording - one at a time - and Present is not in progress (else: Present path).
 		std::atomic<bool> g_presenting{false}, g_recording{false};
-		std::atomic<uint64_t> g_contendedBinding{0}; // passes that met a Present binding textures, since the last 30-s line
+		std::atomic<uint64_t> g_contendedBinding{0}; // passes that gave up at a Present binding textures, since the last 30-s line
+		std::atomic<uint64_t> g_waitedOut{0};		 // ... of those, the ones that had waited for it up to the limit
 		std::atomic<bool> g_overran{false};   // Present went on over the pass being recorded: taken at a pass's end
 		std::atomic<uint64_t> g_overruns{0};  // ... how often, this session
 		std::atomic<uint64_t> g_longestUs{0}; // the longest pass since the last 30-s line
@@ -1053,23 +1054,41 @@ namespace pretone
 			ctx->OMSetDepthStencilState(s.depth_state, s.stencil_ref);
 		}
 
-		/// Holds g_recording for one pass (released when it goes out of scope).
+		/// Holds g_recording for one pass (released when it goes out of scope). A pass that meets a Present in ReShade gives
+		/// up at once - unless that Present is binding textures of hers (layer::present_work), which waits for the GPU: that
+		/// one it waits out, kBindingEndsUs at most, g_recording not held meanwhile. The limit is a hard one: the GPU may be
+		/// waiting for what this very thread is yet to record. Without a binding there is no wait at all.
 		struct Recording
 		{
+			static constexpr uint64_t kBindingEndsUs = 20000;
 			bool held = false;
 			uint64_t began = 0;
 			Recording()
 			{
+				if (take() || !layer::binding())
+					return;
+				const uint64_t met = now_us();
+				while (now_us() - met < kBindingEndsUs)
+				{
+					SwitchToThread();
+					if (take())
+						return;
+				}
+				++g_waitedOut;
+			}
+			bool take()
+			{
 				bool idle = false;
 				if (g_presenting.load() || !g_recording.compare_exchange_strong(idle, true))
-					return;
+					return false;
 				if (g_presenting.load()) // Present began between the two: it waits for us, but let it go first
 				{
 					g_recording.store(false);
-					return;
+					return false;
 				}
 				held = true;
 				began = now_us();
+				return true;
 			}
 			~Recording()
 			{
@@ -1091,7 +1110,7 @@ namespace pretone
 		{
 			const bool upscaler = !at_tonemapper();
 			++g_found;
-			const uint64_t frame = g_presents.load();
+			uint64_t frame = g_presents.load();
 			if (g_drawnAt.load() == frame || !on())
 				return; // tried this frame already (a second view, a scene capture); pretone off
 			device *dev = cmd->get_device();
@@ -1137,6 +1156,7 @@ namespace pretone
 					++g_contendedBinding;
 				return;
 			}
+			frame = g_presents.load(); // that Present may have ended in the wait
 			if (g_drawnAt.load() == frame || !pretone_rules::should_try(g_fallback, GetTickCount64(), runtime->get_effects_state()))
 				return;
 			// g_stability (like g_fallback above) is touched only here, past the Recording guard: one thread at a time.
@@ -1667,11 +1687,12 @@ namespace pretone
 					 "passes met Present in progress; the game's bloom dimmed under her in %llu (none read in %llu, in no state seen in %llu); "
 					 "her longest pass %.1f ms, Present waited for one %.1f ms at most, went on over one %llu times so far; textures bound in "
 					 "Present %u times in %u bindings (her picture's new size %u, her sun map's %u, others %u), %.1f ms at most, %llu passes "
-					 "met that",
+					 "gave up at that, %llu of them after waiting to the limit",
 					(unsigned long long)b, at_tonemapper() ? "tonemapper" : "upscaler", (unsigned long long)p, (unsigned long long)l,
 					(unsigned long long)c, bloom_period, (unsigned long long)no_bloom, (unsigned long long)unseen,
 					double(g_longestUs.exchange(0)) / 1000.0, double(g_longestWaitUs) / 1000.0, (unsigned long long)g_overruns.load(), binds.times,
-					binds.bindings, binds.picture, binds.sun, binds.other, binds.worst_ms, (unsigned long long)g_contendedBinding.exchange(0));
+					binds.bindings, binds.picture, binds.sun, binds.other, binds.worst_ms, (unsigned long long)g_contendedBinding.exchange(0),
+					(unsigned long long)g_waitedOut.exchange(0));
 				g_longestWaitUs = 0;
 			}
 			if (g_found == 0 && !g_loggedNone && g_on.load() && at_tonemapper())
