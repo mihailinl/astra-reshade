@@ -249,7 +249,7 @@ do
             fastest = math.max(fastest, her.v)
         end
         local d = dist(her, p)
-        check(fastest <= M.WALK_UP_TOP + 1e-6 and fastest > M.WALK_UP, string.format("far while he stands: she walks up, a jog at most (fastest %.0f cm/s)", fastest))
+        check(fastest <= M.WALK_UP_TOP + 1e-6 and fastest > M.WALK_UP, string.format("far while he stands: she walks up, never a run (fastest %.0f cm/s)", fastest))
         check(near(her.x, 0, 1) and her.y < 0 and d >= M.KEEP and d <= (M.KEEP + (M.FOLLOW_START - M.KEEP) * 0.7) + 50 + 5 and her.speed == 0,
             string.format("far while he stands: she stops on her own bearing, beside-walking distance from him (%.0f cm, at %.0f/%.0f)", d, her.x, her.y))
         local cx, cy = her.x, her.y
@@ -499,6 +499,42 @@ do
 end
 
 do
+    -- HER PACES ABOUT HIM WHO STANDS go by her size alone: a giant's beside a giant (2.26 of her own size) are 1.1 to 1.9
+    -- m/s strolling and 1.2 to 3.8 walking up, and every other size's are the same of her own metres
+    local giant = 2.26
+    check(near(M.STROLL_SLOWEST * giant, 112, 8) and near(M.STROLL_FASTEST * giant, 190, 8), "a giant's strolls: 1.1 to 1.9 m/s")
+    check(near(M.walk_up(50, giant), 122, 8) and near(M.walk_up(300, giant), 190, 8) and near(M.walk_up(3000, giant), 380, 8), "a giant walks up at 1.2 to 3.8 m/s")
+    local worst, slower = 0, 0
+    for _, size in ipairs({ 0.5, 1, 1.1, 1.64, giant }) do
+        for left = 0, 1200, 25 do
+            worst = math.max(worst, math.abs(M.walk_up(left * size, size) / size - M.walk_up(left, 1)))
+            slower = math.max(slower, M.walk_up(left, size) - M.walk_up(left + 25, size))
+        end
+    end
+    check(worst < 1e-6 and slower <= 0, string.format("walking up goes by her size (%.3f cm/s off), never slower for being further", worst))
+    -- and in the brain itself: her strolls beside players of three sizes, each reached before its time is up
+    for _, size in ipairs({ 0.6, 1, giant }) do
+        local her, p, now = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false,
+            half_height = M.REF_HALF_HEIGHT * size }, 0
+        local rest, n, short, slow, fast, last = M.REST, 0, 0, 1e9, 0, nil
+        M.REST = false
+        for _ = 1, 600 * 60 do
+            now = now + 1 / 60
+            local mode, x, y = her.mode, her.roam_x, her.roam_y
+            M.follow(her, p, 1 / 60, now)
+            if her.mode == "roam" and mode ~= "roam" then
+                n, slow, fast = n + 1, math.min(slow, her.roam_speed), math.max(fast, her.roam_speed)
+            elseif mode == "roam" and her.mode ~= "roam" and math.sqrt((her.x - x) ^ 2 + (her.y - y) ^ 2) > 60 * math.max(1, size) then
+                short = short + 1
+            end
+        end
+        M.REST = rest
+        check(n > 20 and short == 0 and slow >= M.STROLL_SLOWEST * her.scale - 1e-6 and fast <= M.STROLL_FASTEST * her.scale + 1e-6,
+            string.format("size %.2f: %d strolls, %.0f to %.0f cm/s, %d cut short", her.scale, n, slow, fast, short))
+    end
+end
+
+do
     -- STANDING ABOUT beside him: slow strolls that keep clear of him, and never one the moment after she turned to him
     local slowest, fastest, nearest, strolls, soonest = 1e9, 0, 1e9, 0, 1e9
     for seed = 1, 4 do
@@ -526,7 +562,7 @@ do
         end
         M.REST = rest
     end
-    check(strolls > 40 and slowest >= 90 and fastest <= 130, string.format("strolls: a slow walk (%.0f to %.0f cm/s, %d of them)", slowest, fastest, strolls))
+    check(strolls > 40 and slowest >= M.STROLL_SLOWEST and fastest <= M.STROLL_FASTEST, string.format("strolls: a slow walk (%.0f to %.0f cm/s, %d of them)", slowest, fastest, strolls))
     check(nearest >= -5.01, string.format("strolls: their way keeps clear of his personal space (%.1f cm)", nearest))
     check(soonest >= M.LOOK_BEFORE_STROLL - 0.02 and soonest < 5, string.format("strolls: turned to him, she looks at him a moment first (%.2f s)", soonest))
 end

@@ -51,8 +51,8 @@ M.RUN_TOP = 520.0                -- cm/s times her size: the pace her run is mad
                                  -- dragged behind her: she never goes faster, falls behind a faster run and is put near him
                                  -- once she is far (FAR_WALKING; Astroneer, 2.26: 11.8 m/s behind his 13.3). At 400 behind
                                  -- a 6 m/s run, the common one in these games, that was 4 times a minute
-M.STROLL_SLOWEST, M.STROLL_FASTEST = 90.0, 130.0 -- cm/s, times her size beside a big player: a slow walk about a person who stands (at
-                                 -- 110 to 190 it was a brisk walk round him)
+M.STROLL_SLOWEST, M.STROLL_FASTEST = 50.0, 85.0 -- cm/s, times her size: an unhurried walk about a person who stands, of
+                                 -- her own metres the same in every game (StandLaw of astra-bepinex)
 M.STROLL_CLEAR = 20.0            -- a stroll's way keeps this far outside his personal space: through it, what her steps
                                  -- took toward him was taken off each frame, and she slid round him sideways
 M.LOOK_BEFORE_STROLL = 1.2       -- s: just turned to him, she looks at him this long before she strolls off (a stroll due
@@ -119,8 +119,9 @@ M.CATCH_UP = 0.5                -- 1/s: behind her place beside him she goes thi
 M.CATCH_UP_BASE, M.CATCH_UP_PER_PACE, M.CATCH_UP_PER_M, M.CATCH_UP_TOP = 60.0, 0.25, 0.06, 200.0
                                  -- ...by at most 60 cm/s + 25 % of his pace + 0.06 per cm past 3 m (200 at most): a
                                  -- brisk walk after a walker, a jog after a runner - never a sprint to his heels
-M.WALK_UP, M.WALK_UP_PER_M, M.WALK_UP_TOP = 120.0, 0.35, 380.0 -- he stopped: she walks up at 120 cm/s, a little
-                                 -- faster the further she is (0.35 per cm past 1 m), a jog at most
+M.WALK_UP, M.WALK_UP_PER_M, M.WALK_UP_FROM, M.WALK_UP_TOP = 55.0, 0.35, 45.0, 170.0 -- he stopped: she walks up at 55 cm/s,
+                                 -- a little faster the further she is (0.35 per cm past 45 cm), 170 at most; all but the
+                                 -- 0.35 times her size (StandLaw.WalkUp)
 M.ARRIVE = 150.0                -- cm/s^2: she slows into where she stops, gently, from this far ahead
 M.VANISH = 0.12                 -- s: a teleport's first puff covers her this long before she is put (the dress smoke's
                                  -- own swap lead, astra-companion app/dress.rs): a burst of smoke where she
@@ -1225,7 +1226,12 @@ end
 
 --- A stroll's pace, cm/s.
 local function stroll_pace(s)
-    return range(s, M.STROLL_SLOWEST, M.STROLL_FASTEST) * math.max(1, s.scale or 1)
+    return range(s, M.STROLL_SLOWEST, M.STROLL_FASTEST) * (s.scale or 1)
+end
+
+--- Her pace walking up to him who stands, cm/s, `left` cm to go, she `size` times her own.
+function M.walk_up(left, size)
+    return math.min(size * M.WALK_UP_TOP, size * M.WALK_UP + math.max(0, left - size * M.WALK_UP_FROM) * M.WALK_UP_PER_M)
 end
 
 --- Her way, `nearest` to him, keeps clear of him: out of his personal space and STROLL_CLEAR, or, when she sets off
@@ -1277,7 +1283,7 @@ local function pick_roam(s, p, keep, roam_radius, ds)
                 and M.stroll_in_picture(s, p, x, y, ds) then
                 s.roam_x, s.roam_y = x, y
                 s.roam_speed = stroll_pace(s)
-                s.roam_left = 10
+                s.roam_left = math.max(10, 1.5 * hypot(sx, sy) / s.roam_speed + 4)
                 return true
             end
         end
@@ -2279,7 +2285,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
                     begin_teleport(s, false)
                     return s
                 end
-                local sp = math.min(M.WALK_UP_TOP, M.WALK_UP + math.max(0, left - 100) * M.WALK_UP_PER_M, top_speed(s, 0, flat, big))
+                local sp = math.min(M.walk_up(left, s.scale or 1), top_speed(s, 0, flat, big))
                 sp = math.min(sp, arrive_speed(s, left, big) + 30)
                 wx, wy = ux * sp, uy * sp
             end
