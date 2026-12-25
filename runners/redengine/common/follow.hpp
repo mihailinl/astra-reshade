@@ -71,8 +71,10 @@ constexpr double PUFF_DONE = 1.0; // s: after her second puff, its effect is let
 // she means to go once she wants this fast (m/s); she stops below STOP_SNAP when she wants to stand
 constexpr double SET_OFF = 0.05, STOP_SNAP = 0.02;
 // Standing about and stopping, as the Unity foundation has them (StandLaw.cs, GaitLaw.cs):
-constexpr double STROLL_SLOWEST = 0.60, STROLL_FASTEST = 1.03; // m/s, her size 1: a slow walk about a person who
-                                  // stands (at 0.9 to 1.3 it looked hurried, at 0.5 to 0.85 sluggish)
+constexpr double STROLL_SLOWEST = 0.90, STROLL_FASTEST = 1.10; // m/s, her size 1: a slow walk about a person who
+                                  // stands, picked anew for each stroll (up to 1.3 some of them looked hurried)
+constexpr double IDLE_SHORTEST = 12, IDLE_LONGEST = 25; // s: she stands this long between two strolls (at 3 to 8 she
+                                  // was on her feet half the time)
 constexpr double STROLL_CLEAR = 0.2;       // m: a stroll's way keeps this far outside his personal space
 constexpr double LOOK_BEFORE_STROLL = 1.2; // s: turned to him, she looks at him this long before she strolls off
 constexpr double HARD_BRAKE = 9.0; // m/s²: braking at most this hard, and only to stand short of him
@@ -533,7 +535,7 @@ inline void halt(Her &s)
 	s.vx = s.vy = s.speed = 0;
 	s.mode = Mode::Idle;
 	s.turning = false;
-	s.idle_left = range(s, 3, 8);
+	s.idle_left = range(s, IDLE_SHORTEST, IDLE_LONGEST);
 	s.look_around_left = 0;
 }
 
@@ -541,7 +543,7 @@ inline void begin_idle(Her &s, bool look_around)
 {
 	s.mode = Mode::Idle;
 	s.turning = false;
-	s.idle_left = range(s, 3, 8);
+	s.idle_left = range(s, IDLE_SHORTEST, IDLE_LONGEST);
 	s.look_around_left = look_around ? range(s, 0.8, 2.5) : 0;
 }
 

@@ -363,6 +363,32 @@ int main()
 			CHECK(!unseen, "he stands facing %.0f: %d of %d strolls end out of the picture", faces, unseen, strolls);
 			CHECK(!hidden, "he stands facing %.0f: %d of %d strolls end behind his back", faces, hidden, strolls);
 		}
+	// he stands: she stands most of the time too, a good while between two strolls, each at a pace of its own
+	for (const Player &like : { cp, w3 })
+		for (uint32_t seed = 1; seed <= 40; ++seed)
+		{
+			World w(like, 60, seed * 7919);
+			double stood = 0, shortest = 1e9, longest = 0, walked = 0, slowest = 1e9, fastest = 0;
+			int strolls = 0;
+			for (double t = 0; t < 300; t += w.dt)
+			{
+				const bool was = w.s.mode == Mode::Roam;
+				w.run(0, w.dt);
+				const bool roams = w.s.mode == Mode::Roam;
+				if (roams && !was)
+				{
+					if (strolls++)
+						shortest = std::min(shortest, stood), longest = std::max(longest, stood);
+					slowest = std::min(slowest, w.s.roam_speed), fastest = std::max(fastest, w.s.roam_speed);
+				}
+				stood = roams ? 0 : stood + w.dt;
+				walked += roams ? w.dt : 0;
+			}
+			CHECK(strolls >= 5, "he stands: %d strolls in 5 minutes", strolls);
+			CHECK(shortest >= 10 && longest <= 35, "he stands: she stood %.1f to %.1f s between strolls", shortest, longest);
+			CHECK(walked < 300 * 0.35, "he stands: she walked %.0f s of 300", walked);
+			CHECK(slowest >= 0.9 && fastest <= 1.1 && fastest - slowest > 0.02, "he stands: strolls at %.2f to %.2f m/s", slowest, fastest);
+		}
 	// a slow stroll with no way to where it goes: she stands, she does not walk on the spot
 	{
 		World w(w3, 60, 7919);
