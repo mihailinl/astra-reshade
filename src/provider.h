@@ -9,7 +9,7 @@ namespace provider
 	/// The add-on's clock (ms, monotonic).
 	int64_t now_ms();
 	double now_s(); // a finer clock (its own zero): seconds between two moments
-	/// astra_provider_camera2 with the game's own clock at that camera (carry::between; NaN: not told). The pipe's.
+	/// astra_provider_camera2 with the game's own clock at that camera (carry::between; NaN: not told): the pipe's, or astra_provider_clock's.
 	void camera(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg, int fov_is_horizontal,
 		float aspect, float near_m, float far_m, double game_s);
 	/// Calls refused for bad values (NaN, parallel basis...), for the overlay.

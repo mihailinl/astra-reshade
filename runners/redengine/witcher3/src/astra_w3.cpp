@@ -65,7 +65,8 @@ enum Slot
 	kClock = 52,      // the game's clock (hours), how clear the sky is
 	kSunDir = 54,     // toward the sun or the moon, 1 if it is (written by us)
 	kInSun = 58,      // 1 if nothing stands between her chest and it, 1 if answered
-	kNavZ = 60,       // the navmesh's height where she stands, 1 if found (the log: her ground is the static world's)
+	kNavZ = 60,       // the navmesh's height where she stands, -100000: none (the log: her ground is the static world's)
+	kSteps = 61,      // the world's steps before this camera, seconds: 2 to 66, over again (below 2: a script without it)
 	kAsk = 62,        // where she may gather: x, y (written by us), then the question's number [91], last; the answer:
 	kAskN = 91,       // [93] the floor's height, [94] 0 not free / 1 free, by a drop / 2 free, then [92] its number, last
 	kAskAnswer = 92,
@@ -660,7 +661,7 @@ void frame()
 				 "seq %g%s | her (%.2f %.2f %.2f) ground %.2f (navmesh %.2f) | camera component: nearPlane %g, custom near %.3f, fov %.1f | her spot %s",
 				s[kCamPos], s[kCamPos + 1], s[kCamPos + 2], s[kCamFwd], s[kCamFwd + 1], s[kCamFwd + 2], s[kFov], s[kProbe],
 				s[kProbe + 1], s[kProbe + 2], s[kPos], s[kPos + 1], s[kPos + 2], flags, s[kSeq], stalled ? " (stalled)" : "",
-				g_her.x, g_her.y, g_her.z, g_ground, s[kNavZ + 1] > 0.5f ? s[kNavZ] : NAN, s[kCamComp], s[kCamComp + 1], s[kCamComp + 2],
+				g_her.x, g_her.y, g_her.z, g_ground, s[kNavZ] > -9999.0f ? s[kNavZ] : NAN, s[kCamComp], s[kCamComp + 1], s[kCamComp + 2],
 				s[kSpotAnswer + 2] > 0.5f ? "free" : s[kSpotAnswer + 5] > 0.5f ? "blocked, moved to a free one" : "blocked, none free near");
 		}
 	}
@@ -855,6 +856,15 @@ void frame()
 		horizontal = 0;
 	fov *= g_set.fov_scale;
 	g_frame++;
+	if (g_addon.clock && s[kSteps] >= 2.0f)
+	{
+		static double steps = 0.0;
+		static float last = 0.0f;
+		const float by = s[kSteps] - last;
+		steps += by < 0.0f ? by + 64.0f : by;
+		last = s[kSteps];
+		g_addon.clock(steps);
+	}
 	if (g_addon.camera2)
 		g_addon.camera2(g_frame, eye, cf, cu, fov, horizontal, 0.0f, g_set.near_m, g_set.far_m);
 	else

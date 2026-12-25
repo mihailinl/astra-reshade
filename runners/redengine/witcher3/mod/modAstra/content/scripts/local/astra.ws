@@ -39,6 +39,9 @@
 @addField(CR4Player)
 var astraOut : array<float>;
 
+@addField(CR4Player)
+var astraClock : float;
+
 // Geralt's trail (a point every 0.7 m, the newest 48): he got through there, so it is a way around a fence for her
 @addField(CR4Player)
 var astraTrail : array<Vector>;
@@ -122,7 +125,7 @@ var astraPrevLooks : int;
 	var mac : CMovingAgentComponent;
 	var cc : CCameraComponent;
 	var spot, safe, goal, way : Vector;
-	var plan : bool;
+	var plan, onNav : bool;
 	var status : int;
 	var gt : GameTime;
 	var hit, nrm : Vector;
@@ -142,6 +145,13 @@ var astraPrevLooks : int;
 		seq = 1.0;
 	}
 	astraOut[4] = seq;
+	// the clock of the camera below: the world's steps before this one (the camera is the last frame's), 2 to 66 s, over again
+	astraOut[61] = astraClock + 2.0;
+	astraClock += dt;
+	if (astraClock >= 64.0)
+	{
+		astraClock -= 64.0;
+	}
 
 	p = cam.GetCameraPosition();
 	f = cam.GetCameraForward();
@@ -254,11 +264,11 @@ var astraPrevLooks : int;
 		if (theGame.GetWorld().NavigationComputeZ(her, astraOut[30] - 3.0, astraOut[30] + 1.5, z))
 		{
 			astraOut[60] = z;
-			astraOut[61] = 1.0;
+			onNav = true;
 		}
 		else
 		{
-			astraOut[61] = 0.0;
+			astraOut[60] = -100000.0;
 		}
 		// the drawn ground is the static world's collision (the navmesh floats over it): a ray down from 1 m over her
 		q = Vector(astraOut[28], astraOut[29], astraOut[30] + 1.0, 1.0);
@@ -268,7 +278,7 @@ var astraPrevLooks : int;
 			astraOut[31] = hit.Z;
 			astraOut[32] = 1.0;
 		}
-		else if (astraOut[61] > 0.5)
+		else if (onNav)
 		{
 			astraOut[31] = astraOut[60];
 			astraOut[32] = 1.0;
