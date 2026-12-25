@@ -35,6 +35,8 @@ namespace layer
 		{
 			resource tex = {0};
 			resource_view srv = {0};
+			resource_view given = {0}; // what the effect's semantic was last bound to (bind_one), once `told`
+			bool told = false;
 		};
 
 		std::atomic<bool> g_active{false}, g_hdrPass{false}, g_inputPass{false}; // input: into the upscaler's input (hdr only)
@@ -337,18 +339,28 @@ namespace layer
 			return g_hdrPass && runtime->get_device()->get_api() == device_api::d3d12;
 		}
 
-		void bind(effect_runtime *runtime)
+		/// `l` bound to `semantic`, if it is not already: on Direct3D 12 every binding waits for the GPU. `again`: in any case.
+		void bind_one(effect_runtime *runtime, const char *semantic, Layer &l, bool again = false)
 		{
-			runtime->update_texture_bindings("ASTRAWORLD", g_world.srv, g_world.srv);
-			runtime->update_texture_bindings("ASTRADEPTH", g_depth.srv, g_depth.srv);
-			runtime->update_texture_bindings("ASTRASUN", g_sunMap.srv, g_sunMap.srv);
-			runtime->update_texture_bindings("ASTRATONE", g_toneLut.srv, g_toneLut.srv);
-			runtime->update_texture_bindings("ASTRAFRAME", g_frameMeta.srv, g_frameMeta.srv);
-			runtime->update_texture_bindings(g_inDepth.semantic, g_inDepth.layer.srv, g_inDepth.layer.srv);
-			runtime->update_texture_bindings(g_inMv.semantic, g_inMv.layer.srv, g_inMv.layer.srv);
-			runtime->update_texture_bindings(g_bloom.semantic, g_bloom.layer.srv, g_bloom.layer.srv);
-			runtime->update_texture_bindings("ASTRASHOWN", g_shown.srv, g_shown.srv);
-			g_bindCalls += 9;
+			if (l.told && l.given.handle == l.srv.handle && !again)
+				return;
+			runtime->update_texture_bindings(semantic, l.srv, l.srv);
+			l.given = l.srv;
+			l.told = true;
+			++g_bindCalls;
+		}
+
+		/// Every texture that is a new one since it was last bound; `again`: all of them.
+		void bind(effect_runtime *runtime, bool again = false)
+		{
+			bind_one(runtime, "ASTRAWORLD", g_world, again);
+			bind_one(runtime, "ASTRADEPTH", g_depth, again);
+			bind_one(runtime, "ASTRASUN", g_sunMap, again);
+			bind_one(runtime, "ASTRATONE", g_toneLut, again);
+			bind_one(runtime, "ASTRAFRAME", g_frameMeta, again);
+			for (InputCopy *c : {&g_inDepth, &g_inMv, &g_bloom})
+				bind_one(runtime, c->semantic, c->layer, again);
+			bind_one(runtime, "ASTRASHOWN", g_shown, again);
 			g_shownBind = false;
 		}
 
@@ -786,7 +798,7 @@ namespace layer
 				return; // the effect reads zeros: she is not drawn, the game passes through
 			if (g_shownBind && !on_recording_thread(runtime))
 			{
-				runtime->update_texture_bindings("ASTRASHOWN", g_shown.srv, g_shown.srv); // made at a Present (no runtime there)
+				bind_one(runtime, "ASTRASHOWN", g_shown); // made at a Present (no runtime there)
 				g_shownBind = false;
 			}
 			bool on = g_active && (!hdr || g_toneLut.tex.handle != 0) && open_mapping();
@@ -965,7 +977,7 @@ namespace layer
 
 		void on_reloaded_effects(effect_runtime *runtime)
 		{
-			bind(runtime);
+			bind(runtime, true);
 		}
 
 		void on_render_technique(effect_runtime *runtime, effect_technique technique, command_list *, resource_view, resource_view)
@@ -1306,7 +1318,7 @@ namespace layer
 			if (dev->get_api() == device_api::d3d12)
 				g_presentWork = true;
 			else
-				runtime->update_texture_bindings(c.semantic, c.layer.srv, c.layer.srv);
+				bind_one(runtime, c.semantic, c.layer);
 			logf("layer: the game's bloom (%ux%u of %ux%u, 1/%u of the scene colour, format %u) is dimmed under her before its tonemapper", w, h,
 				d.texture.width, d.texture.height, div, uint32_t(d.texture.format));
 		}
