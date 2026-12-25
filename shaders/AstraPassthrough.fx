@@ -919,38 +919,26 @@ float3 cover_scene(float3 game, float3 her, float cover)
 	return display_to_scene_raw(lerp(gd, hd, cover)) + (game - display_to_scene_raw(gd)) * (1.0 - cover) + (her - display_to_scene_raw(hd)) * cover;
 }
 
-/// Her star over the game's scene colour, before its tonemapper: a light, so it only ever adds. Never through the inverse
-/// curve channel by channel: at its very top the channels part by stops, and a star as white as a bright sky came out
-/// turquoise and green (The Witcher 3, 2026-12-24). One curve for all three - a grey of that brightness, in the channel
-/// that asks for the least light - gives the star's level and how much of it a coverage is in the shown space; the hue is
-/// its own colour's, and a pixel's lies between the game's and that.
-float light_level(float y, float3 white)
+/// Her star's light in the scene: ADDED to what is behind it, as much as takes the pixel from the game's brightness to its
+/// place between that and hers, in the shown space (as her coverage is). Its hue is her own; over a lit background - a
+/// sky - the background's, whiter towards her middle, so that her glow only brightens it. A game may compress all three
+/// channels by the pixel's luminance (The Witcher 3): there a white glow over a blue sky takes blue AWAY from it and
+/// shows yellow, and the curve measured channel by channel says a different white with every turn of the camera - so no
+/// channel's own curve decides the hue here, only how much light.
+float light_level(float y)
 {
-	const float3 s = display_to_scene_raw(y.xxx) / white;
-	return min(s.x, min(s.y, s.z));
-}
-
-/// The game's own white: how much more light the other channels need to be shown grey, read where the curve is measured
-/// best, below its top. Without it the star was as white as the scene's light, which the game's grade shows yellow on a
-/// blue sky; and the channel that asks for the least light changed as the curve was measured anew, so the star turned
-/// green, then orange for a moment (The Witcher 3).
-float3 light_white()
-{
-	const float3 s = display_to_scene_raw(0.7);
-	return clamp(s / max(min(s.x, min(s.y, s.z)), 1e-6), 1.0, 4.0);
+	return luma(display_to_scene_raw(y.xxx));
 }
 
 float3 light_scene(float3 game, float3 own, float cover)
 {
 	if (cover <= 0.0)
 		return game;
-	const float3 c = saturate(own), l = srgb_decode(c), white = light_white();
+	const float3 c = saturate(own), l = srgb_decode(c);
 	const float yd = max(c.x, max(c.y, c.z)), y0 = luma(saturate(host_display(game)));
-	const float at = light_level(yd, white), from = light_level(y0, white);
-	const float3 her = l / max(max(l.x, max(l.y, l.z)), 1e-6) * at * white * ToneExposure;
-	const float span = at - from;
-	const float w = abs(span) > 1e-3 * max(at, from) ? saturate((light_level(lerp(y0, yd, cover), white) - from) / span) : cover;
-	return max(lerp(game, her, w), game);
+	const float add = max(light_level(lerp(y0, max(yd, y0), cover)) - light_level(y0), 0.0) * ToneExposure;
+	const float lit = smoothstep(0.35, 0.7, y0) * (1.0 - 0.75 * cover * cover);
+	return game + lerp(l / max(luma(l), 1e-6), game / max(luma(game), 1e-6), lit) * add;
 }
 
 /// Her shadow: this game surface point in the engine's view of her from the sun; shadowed where it lies further
