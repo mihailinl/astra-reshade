@@ -1642,8 +1642,10 @@ namespace pretone
 		}
 		decide();
 		{
-			std::lock_guard<std::mutex> lock(g_targetLock);
-			g_retired.collect(frame, destroy_now);
+			// the pass holds it to its end: one this Present goes on over (present_begins) may be waiting for this Present
+			const std::unique_lock<std::mutex> lock(g_targetLock, std::try_to_lock);
+			if (lock.owns_lock()) // else at the next Present
+				g_retired.collect(frame, destroy_now);
 		}
 		const ULONGLONG now = GetTickCount64();
 		if (g_nextStats == 0)

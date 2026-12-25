@@ -105,9 +105,8 @@ namespace layer
 		bool g_inputRan = false, g_shownPair = false, g_shownBind = false, g_shownFailSaid = false;
 		// ReShade's update_texture_bindings waits for the graphics queue on Direct3D 12, under the queue's lock - and its
 		// Present holds that lock all along, while it waits for a pass on a recording thread to end (pretone's
-		// present_begins). A pass that binds is the other half of a deadlock: The Witcher 3 with frame generation froze for
-		// good at the first pass after its swap chain was made anew. So on a recording thread nothing is
-		// bound: what a pass finds missing is asked for here, and made and bound at the next Present (present_work).
+		// present_begins). A pass that binds is the other half of a deadlock. So on a recording thread nothing is bound:
+		// what a pass finds missing is asked for here, and made and bound at the next Present (present_work).
 		std::atomic<bool> g_presentWork{false};
 		std::atomic<DWORD> g_overThread{0}; // the present thread, while its Present goes on over a pass (set_present_over_pass)
 
