@@ -32,6 +32,17 @@ namespace layer
 	/// On the present thread, in ReShade's Present, with no pass on a recording thread: the textures such a pass found
 	/// missing are made and bound (a binding on its thread would wait for a lock Present holds, and Present for the pass).
 	void present_work(reshade::api::effect_runtime *runtime);
+	/// Whether present_work has something to bind at this Present: ReShade waits for the GPU there, so it takes a while.
+	bool present_work_due();
+	/// Whether it is binding now, on the present thread. Read by a pass that met this Present.
+	bool binding();
+	/// What present_work bound since the last call: how often, in how many bindings, why, and the longest time it took.
+	struct PresentBinds
+	{
+		unsigned times = 0, bindings = 0, picture = 0, sun = 0, other = 0;
+		double worst_ms = 0.0;
+	};
+	PresentBinds present_binds();
 	/// On the present thread: this Present goes on over a pass that did not end (pretone::present_begins). What `layer`
 	/// keeps is that pass's: until the next call with false, nothing here is touched on this thread.
 	void set_present_over_pass(bool over);

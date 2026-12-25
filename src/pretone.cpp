@@ -137,6 +137,7 @@ namespace pretone
 		// present event until reshade_present (and waits there for a pass in flight); a recording thread draws her pass
 		// only while it holds g_recording - one at a time - and Present is not in progress (else: Present path).
 		std::atomic<bool> g_presenting{false}, g_recording{false};
+		std::atomic<uint64_t> g_contendedBinding{0}; // passes that met a Present binding textures, since the last 30-s line
 		std::atomic<bool> g_overran{false};   // Present went on over the pass being recorded: taken at a pass's end
 		std::atomic<uint64_t> g_overruns{0};  // ... how often, this session
 		std::atomic<uint64_t> g_longestUs{0}; // the longest pass since the last 30-s line
@@ -1132,6 +1133,8 @@ namespace pretone
 			if (!rec.held)
 			{
 				++g_contended; // Present is in ReShade now, or another thread draws her pass: at Present this frame
+				if (layer::binding())
+					++g_contendedBinding;
 				return;
 			}
 			if (g_drawnAt.load() == frame || !pretone_rules::should_try(g_fallback, GetTickCount64(), runtime->get_effects_state()))
@@ -1656,15 +1659,19 @@ namespace pretone
 			const uint64_t b = g_periodBefore.exchange(0), p = g_periodPresent.exchange(0), l = g_periodLost.exchange(0), c = g_contended.exchange(0);
 			if (b + p + l > 0)
 			{
+				const layer::PresentBinds binds = layer::present_binds();
 				const unsigned long long bloom = layer::bloom_writes(), bloom_period = bloom - g_bloomLogged;
 				g_bloomLogged = bloom;
 				const uint64_t no_bloom = g_periodNoBloom.exchange(0), unseen = g_periodBloomUnseen.exchange(0);
 				logf("pretone: last 30 s: %llu frames drawn before the %s, %llu at presentation, %llu without effects (compiling); %llu "
 					 "passes met Present in progress; the game's bloom dimmed under her in %llu (none read in %llu, in no state seen in %llu); "
-					 "her longest pass %.1f ms, Present waited for one %.1f ms at most, went on over one %llu times so far",
+					 "her longest pass %.1f ms, Present waited for one %.1f ms at most, went on over one %llu times so far; textures bound in "
+					 "Present %u times in %u bindings (her picture's new size %u, her sun map's %u, others %u), %.1f ms at most, %llu passes "
+					 "met that",
 					(unsigned long long)b, at_tonemapper() ? "tonemapper" : "upscaler", (unsigned long long)p, (unsigned long long)l,
 					(unsigned long long)c, bloom_period, (unsigned long long)no_bloom, (unsigned long long)unseen,
-					double(g_longestUs.exchange(0)) / 1000.0, double(g_longestWaitUs) / 1000.0, (unsigned long long)g_overruns.load());
+					double(g_longestUs.exchange(0)) / 1000.0, double(g_longestWaitUs) / 1000.0, (unsigned long long)g_overruns.load(), binds.times,
+					binds.bindings, binds.picture, binds.sun, binds.other, binds.worst_ms, (unsigned long long)g_contendedBinding.exchange(0));
 				g_longestWaitUs = 0;
 			}
 			if (g_found == 0 && !g_loggedNone && g_on.load() && at_tonemapper())

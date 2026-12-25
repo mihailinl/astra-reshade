@@ -108,6 +108,17 @@ namespace layer
 		// present_begins). A pass that binds is the other half of a deadlock. So on a recording thread nothing is bound:
 		// what a pass finds missing is asked for here, and made and bound at the next Present (present_work).
 		std::atomic<bool> g_presentWork{false};
+		std::atomic<bool> g_whyPicture{false}, g_whySun{false}; // ... asked for by a new size of her picture, of her sun map
+		PresentBinds g_binds;									 // the present thread's
+		unsigned g_bindCalls = 0;
+		std::atomic<bool> g_binding{false};
+
+		/// g_binding, for as long as present_work binds: down again on every way out of it.
+		struct Binding
+		{
+			Binding() { g_binding = true; }
+			~Binding() { g_binding = false; }
+		};
 		std::atomic<DWORD> g_overThread{0}; // the present thread, while its Present goes on over a pass (set_present_over_pass)
 
 		bool over_pass()
@@ -337,6 +348,7 @@ namespace layer
 			runtime->update_texture_bindings(g_inMv.semantic, g_inMv.layer.srv, g_inMv.layer.srv);
 			runtime->update_texture_bindings(g_bloom.semantic, g_bloom.layer.srv, g_bloom.layer.srv);
 			runtime->update_texture_bindings("ASTRASHOWN", g_shown.srv, g_shown.srv);
+			g_bindCalls += 9;
 			g_shownBind = false;
 		}
 
@@ -522,6 +534,7 @@ namespace layer
 				if (on_recording_thread(runtime) && (resized || (f.sun.valid && f.sun.n != g_sunN)))
 				{
 					// the picture before stays for this pass; the next Present makes the textures and takes this one
+					(resized ? g_whyPicture : g_whySun) = true;
 					g_presentWork = true;
 					return;
 				}
@@ -989,8 +1002,11 @@ namespace layer
 
 	void present_work(effect_runtime *runtime)
 	{
-		if (over_pass() || (!g_presentWork && !g_shownBind))
+		if (over_pass() || !present_work_due())
 			return;
+		const Binding now;
+		const double began = now_ms();
+		const unsigned calls = g_bindCalls;
 		make_frame_meta(runtime);
 		Fetched next; // the picture whose size the textures are not made for: they are, here, and it goes into them at once
 		if (g_active && open_mapping())
@@ -999,6 +1015,28 @@ namespace layer
 			commit(runtime, runtime->get_command_queue()->get_immediate_command_list(), next, g_metaHeld);
 		bind(runtime);
 		g_presentWork = false;
+		++g_binds.times;
+		g_binds.bindings += g_bindCalls - calls;
+		const bool picture = g_whyPicture.exchange(false), sun = g_whySun.exchange(false);
+		++(picture ? g_binds.picture : sun ? g_binds.sun : g_binds.other);
+		g_binds.worst_ms = std::max(g_binds.worst_ms, now_ms() - began);
+	}
+
+	bool present_work_due()
+	{
+		return g_presentWork || g_shownBind;
+	}
+
+	bool binding()
+	{
+		return g_binding;
+	}
+
+	PresentBinds present_binds()
+	{
+		const PresentBinds b = g_binds;
+		g_binds = PresentBinds();
+		return b;
 	}
 
 	void set_active(bool active)
