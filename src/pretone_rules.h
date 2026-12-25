@@ -153,8 +153,10 @@ namespace pretone_rules
 	{
 		static constexpr uint64_t kFirstHold = 1000, kMaxHold = 16000; // ms
 		static constexpr int kGiveUp = 8;
+		static constexpr int kOverruns = 3; // Presents gone on over a pass, in one session
 		uint64_t until = 0, hold = 0; // ms
 		int misses = 0;
+		int overruns = 0;
 		bool given_up = false;
 
 		/// The Present path is held at this time (ms, any monotonic clock).
@@ -176,6 +178,15 @@ namespace pretone_rules
 			until = now_ms + hold;
 			given_up = given_up || misses >= kGiveUp;
 			return true;
+		}
+		/// Present went on over her pass (pretone's present_begins): each one stood the game still for the whole limit, and
+		/// what held the pass (another add-on's binding) comes again. The longest hold at once, and the count is kept by a
+		/// pass that draws: the kOverruns-th is the last of the session.
+		void overran(uint64_t now_ms)
+		{
+			++overruns;
+			until = now_ms + kMaxHold;
+			given_up = given_up || overruns >= kOverruns;
 		}
 	};
 
