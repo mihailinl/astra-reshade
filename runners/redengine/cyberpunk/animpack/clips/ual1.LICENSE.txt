@@ -1,5 +1,6 @@
 clips/ual1.glb — Astra beside V: `Crouch_Idle_Loop` and `Crouch_Fwd_Loop` (she crouches and sneaks when V does)
-and `Hit_Chest` (she flinches when V is hurt), as they are.
+and `Hit_Chest` (she flinches when V is hurt). Changed here (2026-12-25): in `Crouch_Fwd_Loop` the legs, so that the
+standing foot goes back at one speed from landing to lift-off. The rest as it is.
 
 Cut from Quaternius' "Universal Animation Library [Standard]" (UAL1_Standard.glb, the in-place version) by
 astra-companion tools/anims/extract_glb_clips.py (2026-12-08): the three animations and the skeleton they drive,
