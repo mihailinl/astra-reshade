@@ -718,7 +718,7 @@ float3 srgb_encode(float3 c)
 // frames (AstraToneCurve). What is used is not the bins but the film curve fitted to all of them at once (tone_fit): an
 // exposure and a contrast, eased. She follows no single bin and no single channel. A curve per channel, bin by bin,
 // took its colour from whatever coloured things were in view: in Cyberpunk 2077 her white went green, blue and orange
-// as the camera turned, several times a second (2026-12-25). So the game's grade is not undone on her: it tints her as
+// as the camera turned, several times a second. So the game's grade is not undone on her: it tints her as
 // it tints everything (GradeMatch, which stands in for it at Presentation, is off), and the game's antialiasing, bloom
 // and UI come after her.
 #define TONE_W 48
@@ -747,7 +747,8 @@ sampler sAstraToneShown { Texture = AstraToneShownTex; MinFilter = POINT; MagFil
 texture AstraToneSumTex { Width = TONE_BINS; Height = TONE_H; Format = RG32F; };
 sampler sAstraToneSum { Texture = AstraToneSumTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
 // per bin: the shown luma (linear; 0: none yet), w: frames since a pair last came into it. The last texel is the fit
-// (tone_fit): log2 of the film curve's input at ToneMid, the contrast, 1 once known
+// (tone_fit): log2 of the film curve's input at ToneMid, the contrast, 1 once known, how far it has
+// taken over from the model (tone_share)
 texture AstraToneCurveTex { Width = TONE_BINS + 1; Height = 1; Format = RGBA32F; };
 sampler sAstraToneCurve { Texture = AstraToneCurveTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
 texture AstraToneCurvePrevTex { Width = TONE_BINS + 1; Height = 1; Format = RGBA32F; };
@@ -773,6 +774,14 @@ float3 tone_measured_forward(float3 c)
 	return saturate(float3(tone_curve(u.x), tone_curve(u.y), tone_curve(u.z)));
 }
 
+/// How much of what is used is measured, the rest the model of an ACES curve: she goes from one to the other over
+/// kShare frames once the fit is known, not in one.
+static const float kShare = 40.0;
+float tone_share()
+{
+	return tone_measured() ? saturate(tex2Dfetch(sAstraToneCurve, int2(TONE_BINS, 0)).a) : 0.0;
+}
+
 /// The shown value (linear) -> the scene value, as measured. The curve is flat at its top: past ToneWhite no brighter.
 static const float ToneWhite = 0.985;
 float3 tone_measured_inverse(float3 d)
@@ -787,15 +796,17 @@ float3 tone_measured_inverse(float3 d)
 /// inverted, no exposure trim.
 float3 display_to_scene_raw(float3 d)
 {
-	if (tone_measured())
-		return tone_measured_inverse(srgb_decode(d));
+	const float share = tone_share();
+	const float3 measured = share > 0.0 ? tone_measured_inverse(srgb_decode(d)) : 0.0;
+	if (share >= 1.0)
+		return measured;
 	float3 c = clamp(tone_mul(ToneInvIn0, ToneInvIn1, ToneInvIn2, srgb_decode(d)), 0.0, ToneLut.x);
 	c = float3(tone_curve_inverse(c.x), tone_curve_inverse(c.y), tone_curve_inverse(c.z));
 	c = tone_mul(ToneInvOut0, ToneInvOut1, ToneInvOut2, c);
 	const float3 target = c;
 	[unroll] for (int k = 0; k < ToneUnexpand; ++k)
 		c = target - tone_expand_amount(c) * (tone_mul(ToneExpand0, ToneExpand1, ToneExpand2, c) - c);
-	return max(tone_mul(ToneFromAp1_0, ToneFromAp1_1, ToneFromAp1_2, c), 0.0);
+	return lerp(max(tone_mul(ToneFromAp1_0, ToneFromAp1_1, ToneFromAp1_2, c), 0.0), measured, share);
 }
 
 /// ...times her exposure trim (tone::display_to_scene).
@@ -811,13 +822,15 @@ float3 host_display(float3 c)
 {
 	if (!AstraHdr)
 		return c;
-	if (tone_measured())
-		return srgb_encode(tone_measured_forward(c));
+	const float share = tone_share();
+	const float3 measured = share > 0.0 ? tone_measured_forward(c) : 0.0;
+	if (share >= 1.0)
+		return srgb_encode(measured);
 	c = tone_mul(ToneToAp1_0, ToneToAp1_1, ToneToAp1_2, c);
 	c += (tone_mul(ToneExpand0, ToneExpand1, ToneExpand2, c) - c) * tone_expand_amount(c);
 	c = max(tone_mul(ToneFwdIn0, ToneFwdIn1, ToneFwdIn2, c), 0.0);
 	c = float3(tone_curve(c.x), tone_curve(c.y), tone_curve(c.z));
-	return srgb_encode(tone_mul(ToneFwdOut0, ToneFwdOut1, ToneFwdOut2, c));
+	return srgb_encode(lerp(tone_mul(ToneFwdOut0, ToneFwdOut1, ToneFwdOut2, c), measured, share));
 }
 
 float3 bands(float z)
@@ -1395,7 +1408,7 @@ float4 tone_fit(float4 prev)
 	const float mx = wx / w, mu = wu / w;
 	const float k = clamp((wxu - w * mx * mu + ToneHold) / (wxx - w * mx * mx + ToneHold), 0.7, 1.7);
 	const float at = mu - k * mx;
-	return prev.b < 0.5 ? float4(at, k, 1.0, 0.0) : float4(lerp(prev.r, at, ToneLearn), lerp(prev.g, k, 0.03), 1.0, 0.0);
+	return prev.b < 0.5 ? float4(at, k, 1.0, 0.0) : float4(lerp(prev.r, at, ToneLearn), lerp(prev.g, k, 0.03), 1.0, min(prev.a + 1.0 / kShare, 1.0));
 }
 
 float4 PS_ToneCurve(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
