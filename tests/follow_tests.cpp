@@ -251,6 +251,9 @@ static void gathers()
 
 int main()
 {
+	// the walk up to him: slow near him, a brisk walk to 6 m, faster past it, a jog at most (the same numbers as Unity's)
+	for (const auto &[left, want] : { std::pair{ 0.2, 0.55 }, { 3.0, 1.4425 }, { 6.0, 1.7 }, { 8.0, 2.4 }, { 18.0, 3.8 } })
+		CHECK(std::fabs(walk_up(left) - want) < 1e-9, "%.1f m to go: %.3f m/s, not %.3f", left, walk_up(left), want);
 	Player cp; // Cyberpunk's numbers (core.cpp)
 	cp.roam_radius = 4, cp.max_speed = 5.2, cp.over = 1, cp.run_off = 4.5, cp.calm = 1.6, cp.jog = 4.0;
 	Player w3 = cp; // The Witcher 3's (astra_w3.cpp)
