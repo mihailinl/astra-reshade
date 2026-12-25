@@ -292,6 +292,8 @@ M.PLAY_SECONDS = 20.5           -- how long she stands for the warm-up
 M.VISIT_SECONDS = 12.0          -- how long she stands before his lens
 M.LIE_CHANCE = 0.15             -- on open floor she lies down rather than sits, this often, where there is room...
 M.LIE_ROOM = 75.0               -- ...so far to each side of her feet
+M.LIE_AFTER_SITTING = 0.45      -- having sat on the floor last, no wall near: she lies down this often, else the warm-up
+                                -- takes the rest's turn. So she does not sit twice on end, and lies down in one of four or five
 M.LENS_OFF, M.LENS_FAR = 40.0, 75.0 -- before his lens she stands this far from it, or farther, up to so far, where a lens
 M.CROWN, M.LENS_SEES = 130.0, 27.0  -- over her would see nothing of her: her feet stay on the ground, so the top of her head,
                                 -- so high, is no lower than so many degrees under the middle of its picture...
@@ -1854,7 +1856,7 @@ end
 local function rest_down(s, token)
     s.mode, s.rest_phase = "rest", "down"
     s.rest_said = (s.rest_said or "") .. "T " .. token .. "\n"
-    s.rest_token = token
+    s.rest_token, s.rest_last = token, token
     if token == "rest_camera" then
         s.rest_left = M.VISIT_SECONDS
     else
@@ -1903,6 +1905,34 @@ local function search_step(s, sweep, ground)
     return false
 end
 
+--- She warms up where she stands.
+local function warm_up(s)
+    s.rest_said = (s.rest_said or "") .. "T rest_play\n"
+    s.idle_left, s.rest_last = M.PLAY_SECONDS, "rest_play"
+end
+
+--- The rests to try for, the first that has a place near him is the one: by a wall before the floor or not, one that
+--- `lies` or `leans` or not, as the rolls fell. The `last` she did comes after all the others: again only where nothing
+--- else has a place. After sitting on the floor: a wall, else she lies down or warms up, by `after`, a roll of 0..1
+--- (rest_play needs no place).
+function M.rest_order(last, wall_first, lies, leans, after)
+    local order = leans and { "rest_lean", "rest_wall" } or last == "rest_wall" and { "rest_wall", "rest_lean" } or { "rest_wall" }
+    if last == "rest_floor" then
+        if after < M.LIE_AFTER_SITTING then order[#order + 1] = "rest_lie" end
+        order[#order + 1] = "rest_play"
+        return order
+    end
+    local floors = lies and { "rest_lie", "rest_floor" } or { "rest_floor" }
+    for i, token in ipairs(floors) do table.insert(order, wall_first and #order + 1 or i, token) end
+    for i, token in ipairs(order) do
+        if token == last then
+            table.insert(order, table.remove(order, i))
+            break
+        end
+    end
+    return order
+end
+
 --- A stroll is due and he is away: now and then something else. True when she took it up (her mode is set), nil while
 --- she looks for a place for it (she stands on: ask again the next frame).
 local function pick_rest(s, p, sweep, ground, keep, roam_radius, ds)
@@ -1911,7 +1941,12 @@ local function pick_rest(s, p, sweep, ground, keep, roam_radius, ds)
         local done, to = search_step(s, sweep, ground)
         if not done then return nil end
         if to == nil then return false end
-        go_rest(s, to)
+        if to.token == "rest_play" then
+            warm_up(s)
+            s.rest_again = M.REST_EVERY
+        else
+            go_rest(s, to)
+        end
         return true
     end
     if not M.REST or (s.away_for or 0) < M.AFK_AFTER or not M.engine_rests() then return false end
@@ -1919,23 +1954,30 @@ local function pick_rest(s, p, sweep, ground, keep, roam_radius, ds)
     if r < M.REST_CHANCE then
         if (s.rest_again or 0) > 0 then return false end
         search_start(s, sweep, ground, function(sweep, ground)
-            local function wall()
-                local to = M.find_wall(s, p, sweep, ground, keep, M.REST_FAR * ds)
-                if to ~= nil then to.token = (to.tall and rand01(s) < 0.4) and "rest_lean" or "rest_wall" end
-                return to
+            local lies, leans = rand01(s) < M.LIE_CHANCE, rand01(s) < 0.4
+            local wall -- looked for once: the place by a wall is the same for both ways to rest there
+            for _, token in ipairs(M.rest_order(s.rest_last, rand01(s) < M.WALL_CHANCE, lies, leans, rand01(s))) do
+                if token == "rest_play" then return { token = token } end
+                if token == "rest_wall" or token == "rest_lean" then
+                    if wall == nil then wall = M.find_wall(s, p, sweep, ground, keep, M.REST_FAR * ds) or false end
+                    if wall and (token == "rest_wall" or wall.tall) then
+                        wall.token = token
+                        return wall
+                    end
+                else
+                    local to = M.find_floor(s, p, sweep, ground, keep, roam_radius, token == "rest_lie")
+                    if to ~= nil then return to end
+                end
             end
-            local lies = rand01(s) < M.LIE_CHANCE
-            local function floor()
-                return lies and M.find_floor(s, p, sweep, ground, keep, roam_radius, true)
-                    or M.find_floor(s, p, sweep, ground, keep, roam_radius)
-            end
-            if rand01(s) < M.WALL_CHANCE then return wall() or floor() end
-            return floor() or wall()
         end)
         return nil
     elseif r < M.REST_CHANCE + M.OWN_CHANCE and s.away_for >= M.OWN_AFTER and (s.own_again or 0) <= 0 then
-        if rand01(s) < M.CAMERA_CHANCE and s.visit_since == nil then s.visit_since = s.away_for end
-        if s.visit_since ~= nil and s.away_for - s.visit_since <= M.VISIT_WAITS then
+        if (rand01(s) < M.CAMERA_CHANCE or s.rest_last == "rest_play") and s.rest_last ~= "rest_camera" and s.visit_since == nil then
+            s.visit_since = s.away_for
+        end
+        -- (warmed up last: she tries for his lens long enough for a rest to come between, before she warms up again)
+        local waits = M.VISIT_WAITS + (s.rest_last == "rest_play" and 2 * M.REST_EVERY or 0)
+        if s.visit_since ~= nil and s.away_for - s.visit_since <= waits then
             local to = M.find_lens(s, p, sweep, ground)
             if to == nil then return false end
             s.own_again, s.visit_since = M.OWN_EVERY, nil
@@ -1943,8 +1985,7 @@ local function pick_rest(s, p, sweep, ground, keep, roam_radius, ds)
             return true
         end
         s.own_again, s.visit_since = M.OWN_EVERY, nil
-        s.rest_said = (s.rest_said or "") .. "T rest_play\n"
-        s.idle_left = M.PLAY_SECONDS
+        warm_up(s)
         return true
     end
     return false
