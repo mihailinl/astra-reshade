@@ -363,6 +363,43 @@ int main()
 			CHECK(!unseen, "he stands facing %.0f: %d of %d strolls end out of the picture", faces, unseen, strolls);
 			CHECK(!hidden, "he stands facing %.0f: %d of %d strolls end behind his back", faces, hidden, strolls);
 		}
+	// he stands: she stands most of the time too, a good while between two strolls, each at a pace of its own; the first
+	// one comes sooner where she has just appeared, not where she has walked up to him
+	for (const Player &like : { cp, w3 })
+		for (uint32_t seed = 1; seed <= 40; ++seed)
+		{
+			World w(like, 60, seed * 7919);
+			double stood = 0, first = 0, shortest = 1e9, longest = 0, walked = 0, slowest = 1e9, fastest = 0;
+			int strolls = 0;
+			for (double t = 0; t < 300; t += w.dt)
+			{
+				const bool was = w.s.mode == Mode::Roam;
+				w.run(0, w.dt);
+				const bool roams = w.s.mode == Mode::Roam;
+				if (roams && !was)
+				{
+					if (strolls++)
+						shortest = std::min(shortest, stood), longest = std::max(longest, stood);
+					else
+						first = stood;
+					slowest = std::min(slowest, w.s.roam_speed), fastest = std::max(fastest, w.s.roam_speed);
+				}
+				stood = roams ? 0 : stood + w.dt;
+				walked += roams ? w.dt : 0;
+			}
+			CHECK(strolls >= 6, "he stands: %d strolls in 5 minutes", strolls);
+			CHECK(first <= 14, "just appeared: her first stroll after %.1f s", first);
+			CHECK(shortest >= 9.9 && longest <= 30, "he stands: she stood %.1f to %.1f s between strolls", shortest, longest);
+			CHECK(walked < 300 * 0.4, "he stands: she walked %.0f s of 300", walked);
+			CHECK(slowest >= 0.9 && fastest <= 1.1 && fastest - slowest > 0.02, "he stands: strolls at %.2f to %.2f m/s", slowest, fastest);
+
+			World v(like, 60, seed * 7919);
+			v.run(1.5, 8); // he walks on and stops: she comes up to him and stands
+			double up = 0;
+			for (double t = 0; t < 40 && v.s.mode != Mode::Roam; t += v.dt)
+				v.run(0, v.dt), up = v.s.mode == Mode::Follow ? 0 : up + v.dt;
+			CHECK(up >= 9.9 && up <= 30, "she came up to him: a stroll %.1f s later", up);
+		}
 	// a slow stroll with no way to where it goes: she stands, she does not walk on the spot
 	{
 		World w(w3, 60, 7919);
@@ -386,6 +423,9 @@ int main()
 			w.run(6.7, 25);
 			CHECK(w.s.put_running, "the long run never left her behind");
 			w.run(1.8, 10);
+			for (double t = 0; t < 10 && w.s.put_running; t += w.dt) // now and then she still has a step to go
+				w.run(1.8, w.dt);
+			CHECK(!w.s.put_running, "20 s of a walk: she never caught him up");
 			const int puts = w.s.teleports;
 			w.run(6.7, dash);
 			w.run(0, 8);

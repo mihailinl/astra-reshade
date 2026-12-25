@@ -71,8 +71,11 @@ constexpr double PUFF_DONE = 1.0; // s: after her second puff, its effect is let
 // she means to go once she wants this fast (m/s); she stops below STOP_SNAP when she wants to stand
 constexpr double SET_OFF = 0.05, STOP_SNAP = 0.02;
 // Standing about and stopping, as the Unity foundation has them (StandLaw.cs, GaitLaw.cs):
-constexpr double STROLL_SLOWEST = 0.5, STROLL_FASTEST = 0.85; // m/s, her size 1: a slow walk about a person who
-                                  // stands (at 0.9 to 1.3 it looked hurried)
+constexpr double STROLL_SLOWEST = 0.90, STROLL_FASTEST = 1.10; // m/s, her size 1: a slow walk about a person who
+                                  // stands, picked anew for each stroll (up to 1.3 some of them looked hurried)
+constexpr double STAND_SHORTEST = 10, STAND_LONGEST = 20; // s: she has come to a stop, off a stroll or up to him: she
+                                  // stands this long before the next stroll (at 3 to 8 she was hardly ever still)...
+constexpr double ARRIVED_SHORTEST = 3, ARRIVED_LONGEST = 8; // ...and this long where she has just appeared
 constexpr double STROLL_CLEAR = 0.2;       // m: a stroll's way keeps this far outside his personal space
 constexpr double LOOK_BEFORE_STROLL = 1.2; // s: turned to him, she looks at him this long before she strolls off
 constexpr double HARD_BRAKE = 9.0; // m/s²: braking at most this hard, and only to stand short of him
@@ -533,7 +536,7 @@ inline void halt(Her &s)
 	s.vx = s.vy = s.speed = 0;
 	s.mode = Mode::Idle;
 	s.turning = false;
-	s.idle_left = range(s, 3, 8);
+	s.idle_left = range(s, ARRIVED_SHORTEST, ARRIVED_LONGEST);
 	s.look_around_left = 0;
 }
 
@@ -541,7 +544,7 @@ inline void begin_idle(Her &s, bool look_around)
 {
 	s.mode = Mode::Idle;
 	s.turning = false;
-	s.idle_left = range(s, 3, 8);
+	s.idle_left = range(s, STAND_SHORTEST, STAND_LONGEST);
 	s.look_around_left = look_around ? range(s, 0.8, 2.5) : 0;
 }
 
@@ -618,6 +621,7 @@ inline void place(Her &s, const Player &p, double x, double y, double z)
 	s.goal_x = x, s.goal_y = y;
 	s.look_x = p.x, s.look_y = p.y;
 	begin_idle(s, false);
+	s.idle_left = range(s, ARRIVED_SHORTEST, ARRIVED_LONGEST);
 	s.floor_apart = 0;
 	s.vx = s.vy = s.speed = 0;
 	s.acc = 0, s.heading = s.yaw * PI / 180.0;
