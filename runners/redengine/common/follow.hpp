@@ -61,7 +61,9 @@ constexpr double CATCH_UP_BASE = 0.6, CATCH_UP_PER_PACE = 0.25, CATCH_UP_PER_M =
                                   // a brisk walk after a walker, a jog after a runner - never a sprint to his heels
 constexpr double WALK_UP = 0.55, WALK_UP_PER_M = 0.35, WALK_UP_NEAR = 0.45, WALK_UP_TOP = 1.7; // he stopped: she
                                   // walks up at 0.55 m/s, faster by 0.35 per metre past 0.45, a brisk walk at most
-                                  // (her size 1: the pace seen and accepted in Astroneer, by her size there)
+                                  // (her size 1: the pace seen and accepted in Astroneer, by her size there)...
+constexpr double WALK_UP_FAR = 6.0, WALK_UP_FAR_TOP = 3.8; // ...and further off than this faster again, a jog at most:
+                                  // 18 m at the walk alone took her 14 s
 constexpr double ARRIVE = 1.5;    // m/s²: she slows into where she stops, gently, from this far ahead
 constexpr double VANISH = 0.12;   // s: a teleport's first puff covers her this long before she is put (the dress
                                   // smoke's own swap lead, astra-companion app/dress.rs)
@@ -85,6 +87,13 @@ constexpr double LENS_NEAR = 2.0;     // m: ...and no nearer the camera than thi
 constexpr double LENS_HIDES = 0.7;    // m to either side of the camera's line through him: past him he covers her there
 constexpr double LENS_SETTLE = 0.2;   // s: ...once the game has said whether that place is free
 constexpr double PI = 3.14159265358979323846;
+
+/// He stands: how fast she walks up to her place `left` metres off (StandLaw.WalkUp of astra-bepinex, her size 1).
+inline double walk_up(double left)
+{
+	const double near_him = std::min(WALK_UP_TOP, WALK_UP + WALK_UP_PER_M * std::max(0.0, left - WALK_UP_NEAR));
+	return std::min(WALK_UP_FAR_TOP, near_him + WALK_UP_PER_M * std::max(0.0, left - WALK_UP_FAR));
+}
 
 /// What the game says about the player this frame (Z-up metres, degrees: yaw 0 = +X, 90 = +Y).
 struct Player
@@ -592,7 +601,7 @@ inline bool pick_roam(Her &s, const Player &p)
 			continue;
 		s.roam_x = x, s.roam_y = y;
 		s.roam_speed = range(s, STROLL_SLOWEST, STROLL_FASTEST);
-		s.roam_left = 15;
+		s.roam_left = std::max(10.0, 1.5 * std::hypot(x - s.x, y - s.y) / s.roam_speed + 4); // a long one ends there too
 		return true;
 	}
 	return false;
@@ -1104,7 +1113,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 				}
 				else
 				{
-					double sp = std::min({WALK_UP_TOP, WALK_UP + std::max(0.0, left - WALK_UP_NEAR) * WALK_UP_PER_M, p.max_speed});
+					double sp = std::min(walk_up(left), p.max_speed);
 					sp = std::min(sp, arrive_speed(s, left) + 0.2);
 					const double to_him = std::atan2(uy, ux);
 					double turned = std::remainder(std::atan2(dy, dx) - to_him, 2 * PI);
@@ -1120,7 +1129,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			{
 				gx = p.has_free_spot ? p.free_x : nx, gy = p.has_free_spot ? p.free_y : ny;
 				const double left = flat - at;
-				double sp = std::min({WALK_UP_TOP, WALK_UP + std::max(0.0, left - WALK_UP_NEAR) * WALK_UP_PER_M, p.max_speed});
+				double sp = std::min(walk_up(left), p.max_speed);
 				sp = std::min(sp, arrive_speed(s, left) + 0.3);
 				wx = ux * sp, wy = uy * sp;
 			}
