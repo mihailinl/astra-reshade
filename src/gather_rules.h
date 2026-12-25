@@ -86,6 +86,13 @@ namespace gather_rules
 		return s + '\n';
 	}
 
+	/// A path's last name, for the log: the folders before it hold the player's user name.
+	inline std::string name_of(const std::string &path)
+	{
+		const size_t slash = path.find_last_of("\\/");
+		return slash == std::string::npos ? path : path.substr(slash + 1);
+	}
+
 	/// The file a provider may name: an absolute path whose name is "astra-gather...txt". The add-on writes into it, so
 	/// it takes no other (and it opens the file the provider made, never makes one: link.cpp).
 	inline bool file_ok(const std::string &path)
@@ -93,7 +100,7 @@ namespace gather_rules
 		const size_t slash = path.find_last_of("\\/");
 		if (slash == std::string::npos || path.size() < 3 || path[1] != ':')
 			return false;
-		const std::string name = path.substr(slash + 1);
+		const std::string name = name_of(path);
 		return name.rfind("astra-gather", 0) == 0 && name.size() > 16 && name.compare(name.size() - 4, 4, ".txt") == 0 && name.find(':') == std::string::npos;
 	}
 }

@@ -42,7 +42,7 @@ namespace pipeserver
 			void gather_file(const char *path) override
 			{
 				if (!provider::state().set_gather_file(path))
-					logf("provider: not a file her star's place can go into: %s", path);
+					logf("provider: not a file her star's place can go into: %s", path == nullptr ? "" : gather_rules::name_of(path).c_str());
 			}
 			void param(const char *name, float value) override { astra_provider_param(name, value); }
 			void time(float scale) override { astra_provider_time(scale); }

@@ -27,8 +27,8 @@ public:
 			m_said.clear();
 			m_file = CreateFileA(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
 				FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-			if (m_file == INVALID_HANDLE_VALUE)
-				logf("link: her star's place cannot go into %s (error %lu)", path.c_str(), GetLastError());
+			if (const DWORD error = GetLastError(); m_file == INVALID_HANDLE_VALUE)
+				logf("link: her star's place cannot go into %s (error %lu)", gather_rules::name_of(path).c_str(), error);
 		}
 		if (m_file == INVALID_HANDLE_VALUE)
 			return;
