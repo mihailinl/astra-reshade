@@ -60,8 +60,9 @@ UI. Each pixel there is ONE sample of the frame at its centre moved by the frame
 picture at that very point and tests her against the one depth texel under it - the depth the upscaler is handed,
 copied in step through the game's list (`ASTRAINPUTDEPTH`); the upscaler does the averaging over frames. Her colour
 goes into the scene's light through the game's tone curve MEASURED from the game itself: scene colour cells (her own
-pixels included) paired with the picture the game then presents (`ASTRASHOWN`, copied at Present), per channel, so no
-engine's curve model is needed. Frames the game generates (DLSS-G) hold her already and are left alone. The `pretone:`
+pixels included) paired with the picture the game then presents (`ASTRASHOWN`, copied at Present), by their luma: an
+exposure and a contrast of the film curve, fitted to all the pairs at once and eased. The game's grade tints her as it
+tints everything. Frames the game generates (DLSS-G) hold her already and are left alone. The `pretone:`
 line every 30 s says how many frames went each way: `N drawn before the upscaler, 0 at presentation, N generated` is
 right, any steady count at presentation is not. Not yet: the frame's own camera (hers is a frame older). Measured 2026-12-08 (W3 5.02, DLSS Quality, 2560x1440, 30 s each, the
 `pace:` log line): 122 fps with her against 119 at Present, 1 % lows 85-88 fps against 68-70.

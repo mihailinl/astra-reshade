@@ -393,6 +393,69 @@ namespace tone
 	/// her exposure trim ([tone] Exposure). The effect's display_to_scene. A colour the game's curve cannot show from a
 	/// scene colour (bright and saturated: the curve's pre-desaturation lifts the other channels toward white) comes out
 	/// lighter, as the game's own bright saturated colours do.
+	/// The game's own curve, measured from pairs of a scene value and what the game showed of it (the effect's tone_bin and
+	/// tone_fit, one step a frame): the film curve through an exposure and a contrast, fitted to every bin at once.
+	struct Fit
+	{
+		static constexpr int kBins = 32;
+		static constexpr double kLo = -12, kStep = 0.5, kMid = -3, kLearn = 0.08, kHold = 4, kMaxAge = 900;
+		double y[kBins] = {}, age[kBins] = {}, at = 0, contrast = 1;
+		bool known = false;
+
+		/// One frame's pairs, luma each.
+		void frame(const float *lut, const double (*pairs)[2], int count)
+		{
+			double sum[kBins] = {}, n[kBins] = {};
+			for (int i = 0; i < count; ++i)
+			{
+				const int b = int(std::floor((std::log2(std::max(pairs[i][0], 1e-12)) - kLo) / kStep));
+				if (b >= 0 && b < kBins)
+					sum[b] += pairs[i][1], n[b] += 1;
+			}
+			fit(lut); // from the bins of the frame before, as the effect's passes stand
+			for (int b = 0; b < kBins; ++b)
+			{
+				if (n[b] < 4)
+				{
+					age[b] += 1;
+					continue;
+				}
+				const double now = sum[b] / n[b];
+				y[b] = y[b] > 1e-6 && age[b] <= kMaxAge ? y[b] + (now - y[b]) * kLearn * std::min(n[b] / 24, 1.0) : now;
+				age[b] = 0;
+			}
+		}
+
+		/// The shown value (linear) -> the scene's.
+		double inverse(const float *lut, double d) const
+		{
+			const double u = curve_inverse_from_lut(lut, float(std::min(d, 0.985)));
+			return d > 1e-6 ? std::exp2(kMid + (std::log2(std::max(u, 1e-9)) - at) / std::max(contrast, 0.1)) : 0.0;
+		}
+
+	private:
+		void fit(const float *lut)
+		{
+			double w = 0, wx = 0, wu = 0, wxx = 0, wxu = 0, n = 0;
+			for (int b = 0; b < kBins; ++b)
+			{
+				if (y[b] <= 1e-6)
+					continue;
+				const double q = std::exp(-age[b] / 40) * std::clamp(y[b] / 0.05, 0.0, 1.0) * std::clamp((0.93 - y[b]) / 0.08, 0.0, 1.0);
+				const double x = kLo + (b + 0.5) * kStep - kMid;
+				const double u = std::log2(std::max(double(curve_inverse_from_lut(lut, float(std::min(y[b], 0.95)))), 1e-9));
+				w += q, wx += q * x, wu += q * u, wxx += q * x * x, wxu += q * x * u, n += q >= 0.05;
+			}
+			if (w < 0.05 || (!known && n < 4))
+				return;
+			const double mx = wx / w, mu = wu / w;
+			const double k = std::clamp((wxu - w * mx * mu + kHold) / (wxx - w * mx * mx + kHold), 0.7, 1.7);
+			at += (mu - k * mx - at) * (known ? kLearn : 1.0);
+			contrast += (k - contrast) * (known ? 0.03 : 1.0);
+			known = true;
+		}
+	};
+
 	inline void display_to_scene(const float *lut, const Matrices &m, const float d[3], float exposure, float out[3], const Film &f = Film())
 	{
 		double c[3] = {srgb_decode(d[0]), srgb_decode(d[1]), srgb_decode(d[2])};

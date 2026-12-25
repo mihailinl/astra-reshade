@@ -19,6 +19,7 @@
 #include "tone.h"
 #include "view.h"
 #include "wait_rules.h"
+#include <random>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -2311,6 +2312,45 @@ static void test_tone()
 	CHECK(std::isfinite(sw[0]) && sw[1] > 2.0f && sw[1] < 100.0f && sb[0] == 0.0f && sb[1] == 0.0f && sb[2] == 0.0f);
 }
 
+/// A game's curve measured from what it shows (tone::Fit, the effect's tone_fit): her white keeps its place while the
+/// view turns from the shade to the sun, a car's paint, the sky; no bin's noise and no thing's colour moves it.
+static void test_tone_fit()
+{
+	std::vector<float> lut(size_t(tone::kLutN) * 2);
+	tone::fill_lut(lut.data());
+	std::mt19937 rng(7);
+	std::normal_distribution<double> gauss;
+	double exposure = 1.3;
+	const double contrast = 1.15;
+	const auto shows = [&](double x) { return double(tone::curve_from_lut(lut.data(), float(std::exp2(tone::Fit::kMid + std::log2(exposure) + contrast * (std::log2(x) - tone::Fit::kMid))))); };
+	tone::Fit f;
+	const double white = 0.88;
+	double worst = 0, jump = 0, last = 0;
+	for (int frame = 0; frame < 1500; ++frame)
+	{
+		const int view = frame / 300;                                           // 5 s each
+		const double middle[5] = {-6.5, -3.0, -6.5, -1.5, -7.0}, wide[5] = {1.2, 1.4, 1.0, 0.8, 0.8};
+		exposure += ((view % 2 != 0 ? 0.9 : 1.6) - exposure) * 0.02;            // the game's eye
+		double pairs[500][2];
+		for (int i = 0; i < 500; ++i)
+		{
+			const double x = i < 40 && f.known ? f.inverse(lut.data(), white) * (0.8 + 0.005 * i) : std::exp2(middle[view] + wide[view] * gauss(rng));
+			pairs[i][0] = x;
+			pairs[i][1] = std::clamp(shows(x) * std::exp(0.25 * gauss(rng)), 0.0, 1.0); // antialiasing, grain, a wall's colour
+		}
+		f.frame(lut.data(), pairs, 500);
+		const double shown = std::sqrt(shows(f.inverse(lut.data(), white)));
+		if (frame > 60)
+		{
+			worst = std::max(worst, std::abs(shown - std::sqrt(white)));
+			jump = std::max(jump, std::abs(shown - last));
+		}
+		last = shown;
+	}
+	printf("tone: her white through a measured curve, off by %.3f at worst, %.4f from one frame to the next\n", worst, jump);
+	CHECK(f.known && worst < 0.06 && jump < 0.008);
+}
+
 /// AstraPassthrough.fx takes tone.h's model from the add-on: it must declare every uniform tone.h sets, the curve's
 /// table, the same number of fixed-point steps - and its measure of the world must not use her exposure trim.
 static void test_tone_in_effect()
@@ -3473,6 +3513,7 @@ int main(int argc, char **argv)
 	test_one_version();
 	test_tone();
 	test_tone_in_effect();
+	test_tone_fit();
 	test_frame_meta();
 	test_upscaler_jitter();
 	test_upscaler_motion();
