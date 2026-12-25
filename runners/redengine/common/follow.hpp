@@ -71,8 +71,8 @@ constexpr double PUFF_DONE = 1.0; // s: after her second puff, its effect is let
 // she means to go once she wants this fast (m/s); she stops below STOP_SNAP when she wants to stand
 constexpr double SET_OFF = 0.05, STOP_SNAP = 0.02;
 // Standing about and stopping, as the Unity foundation has them (StandLaw.cs, GaitLaw.cs):
-constexpr double STROLL_SLOWEST = 0.5, STROLL_FASTEST = 0.85; // m/s, her size 1: a slow walk about a person who
-                                  // stands (at 0.9 to 1.3 it looked hurried)
+constexpr double STROLL_SLOWEST = 0.60, STROLL_FASTEST = 1.03; // m/s, her size 1: a slow walk about a person who
+                                  // stands (at 0.9 to 1.3 it looked hurried, at 0.5 to 0.85 sluggish)
 constexpr double STROLL_CLEAR = 0.2;       // m: a stroll's way keeps this far outside his personal space
 constexpr double LOOK_BEFORE_STROLL = 1.2; // s: turned to him, she looks at him this long before she strolls off
 constexpr double HARD_BRAKE = 9.0; // m/s²: braking at most this hard, and only to stand short of him
