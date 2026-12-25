@@ -32,6 +32,9 @@ namespace layer
 	/// On the present thread, in ReShade's Present, with no pass on a recording thread: the textures such a pass found
 	/// missing are made and bound (a binding on its thread would wait for a lock Present holds, and Present for the pass).
 	void present_work(reshade::api::effect_runtime *runtime);
+	/// On the present thread: this Present goes on over a pass that did not end (pretone::present_begins). What `layer`
+	/// keeps is that pass's: until the next call with false, nothing here is touched on this thread.
+	void set_present_over_pass(bool over);
 	/// Her pass into the upscaler's input, right before set_hdr_pass(true, ..., input): the depth the game hands its upscaler
 	/// (`depth`, a D3D12 resource in `state` - D3D12_RESOURCE_STATES; its image w x h at the corner, 0: all of it) copied
 	/// through `cmd` into the effect's own texture (ASTRAINPUTDEPTH), in step with the pass - never bound in its place: a

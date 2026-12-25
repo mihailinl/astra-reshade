@@ -106,9 +106,16 @@ namespace layer
 		// ReShade's update_texture_bindings waits for the graphics queue on Direct3D 12, under the queue's lock - and its
 		// Present holds that lock all along, while it waits for a pass on a recording thread to end (pretone's
 		// present_begins). A pass that binds is the other half of a deadlock: The Witcher 3 with frame generation froze for
-		// good at the first pass after its swap chain was made anew (2026-12-25). So on a recording thread nothing is
+		// good at the first pass after its swap chain was made anew. So on a recording thread nothing is
 		// bound: what a pass finds missing is asked for here, and made and bound at the next Present (present_work).
 		std::atomic<bool> g_presentWork{false};
+		std::atomic<DWORD> g_overThread{0}; // the present thread, while its Present goes on over a pass (set_present_over_pass)
+
+		bool over_pass()
+		{
+			return g_overThread == GetCurrentThreadId();
+		}
+
 		Layer g_frameMeta; // frame_meta.h: what the effect reads in step with the frame it draws (ASTRAFRAME)
 		bool g_frameMetaFailed = false;
 		float g_metaHeld[frame_meta::kTexels * 4] = {}; // what the texture holds (once g_metaKnown)
@@ -740,6 +747,8 @@ namespace layer
 
 		void on_begin_effects(effect_runtime *runtime, command_list *cmd, resource_view, resource_view)
 		{
+			if (over_pass())
+				return; // ReShade itself skips the effects here once the pass has begun them (one run a frame)
 			const double run_began = now_ms();
 			++g_runs;
 			{
@@ -974,9 +983,14 @@ namespace layer
 		reshade::register_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_effect_runtime);
 	}
 
+	void set_present_over_pass(bool over)
+	{
+		g_overThread = over ? GetCurrentThreadId() : 0;
+	}
+
 	void present_work(effect_runtime *runtime)
 	{
-		if (!g_presentWork && !g_shownBind)
+		if (over_pass() || (!g_presentWork && !g_shownBind))
 			return;
 		make_frame_meta(runtime);
 		Fetched next; // the picture whose size the textures are not made for: they are, here, and it goes into them at once
@@ -1335,6 +1349,8 @@ namespace layer
 
 	void shown_at_present(command_queue *queue, swapchain *swap)
 	{
+		if (over_pass())
+			return;
 		const bool ran = g_inputRan;
 		g_inputRan = false;
 		g_shownPair = false;
