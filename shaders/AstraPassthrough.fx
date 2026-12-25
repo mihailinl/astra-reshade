@@ -408,6 +408,16 @@ bool reproject(float2 uv, float zFar, out float2 suv, out float zs)
 				zprev = z;
 				continue; // the ray passes behind her (taking it would smear her along the motion)
 			}
+			// ...or it came in from beside her, already behind her edge: that is no surface it met, and the edge's own
+			// half-covered texel was drawn 3 to 4 pixels on along a sideways step (Cyberpunk 2077 at 110 fps)
+			const float3 ml = warp_point(ray * lo);
+			float2 nl = ml.xy / -ml.z / scale;
+			const bool beside = ml.z > -1e-3 || !on_her_picture(nl) || her_depth(src_uv(nl, planes)) > 1e8;
+			if (beside && -mh.z - zh2 > 0.02)
+			{
+				zprev = z;
+				continue;
+			}
 		}
 		// crossed her surface: settle on it (fixed-point on the surface point's depth in the game's camera)
 		float zg = hi;
