@@ -1470,8 +1470,10 @@ namespace pretone
 		}
 
 		/// After ReShade's Present work (its effects at Present, its overlay): recording threads may draw her pass again.
-		void on_reshade_present(effect_runtime *)
+		void on_reshade_present(effect_runtime *runtime)
 		{
+			if (runtime == g_runtime.load() && !g_recording.load())
+				layer::present_work(runtime);
 			g_presenting.store(false);
 		}
 
@@ -1560,8 +1562,23 @@ namespace pretone
 	void present_begins()
 	{
 		g_presenting.store(true);
-		while (g_recording.load()) // a pass on a recording thread: let it finish before ReShade's Present work
+		// a pass on a recording thread: let it finish before ReShade's Present work. It takes a few ms; one that does not
+		// end waits for the queue's lock, which this Present holds (another add-on's binding, say): it cannot go on before
+		// Present is over, so waiting on would hang the game for good
+		constexpr ULONGLONG kPassEndsMs = 100;
+		static bool said = false;
+		const ULONGLONG began = GetTickCount64();
+		while (g_recording.load())
+		{
+			if (GetTickCount64() - began > kPassEndsMs)
+			{
+				if (!said)
+					logf("pretone: her pass did not end in %llu ms: it waits for this Present, which goes on", kPassEndsMs);
+				said = true;
+				return; // the pass is still its own: its frame's state is left as it set it
+			}
 			SwitchToThread();
+		}
 		layer::set_hdr_pass(false, g_presents.load()); // the staging ring's clock for the effects at Present (layer.cpp commit)
 	}
 

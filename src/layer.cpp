@@ -103,6 +103,12 @@ namespace layer
 		Layer g_shown;
 		resource_desc g_shownDesc;
 		bool g_inputRan = false, g_shownPair = false, g_shownBind = false, g_shownFailSaid = false;
+		// ReShade's update_texture_bindings waits for the graphics queue on Direct3D 12, under the queue's lock - and its
+		// Present holds that lock all along, while it waits for a pass on a recording thread to end (pretone's
+		// present_begins). A pass that binds is the other half of a deadlock: The Witcher 3 with frame generation froze for
+		// good at the first pass after its swap chain was made anew (2026-12-25). So on a recording thread nothing is
+		// bound: what a pass finds missing is asked for here, and made and bound at the next Present (present_work).
+		std::atomic<bool> g_presentWork{false};
 		Layer g_frameMeta; // frame_meta.h: what the effect reads in step with the frame it draws (ASTRAFRAME)
 		bool g_frameMetaFailed = false;
 		float g_metaHeld[frame_meta::kTexels * 4] = {}; // what the texture holds (once g_metaKnown)
@@ -255,6 +261,7 @@ namespace layer
 			destroy(dev, g_shown);
 			g_shownDesc = resource_desc();
 			g_inputRan = g_shownPair = g_shownBind = false;
+			g_presentWork = false;
 			g_frameMetaFailed = false;
 			g_metaKnown = false;
 			g_retiredLayers.collect(~uint64_t(0) >> 1, [dev](Layer &l) { destroy(dev, l); }); // the GPU was waited for
@@ -306,6 +313,11 @@ namespace layer
 			w = d.texture.width;
 			h = d.texture.height;
 			return w != 0 && h != 0;
+		}
+
+		bool on_recording_thread(effect_runtime *runtime)
+		{
+			return g_hdrPass && runtime->get_device()->get_api() == device_api::d3d12;
 		}
 
 		void bind(effect_runtime *runtime)
@@ -500,7 +512,14 @@ namespace layer
 			device *dev = runtime->get_device();
 			if (!f.empty)
 			{
-				if (f.rw != g_texW || f.rh != g_texH)
+				const bool resized = f.rw != g_texW || f.rh != g_texH;
+				if (on_recording_thread(runtime) && (resized || (f.sun.valid && f.sun.n != g_sunN)))
+				{
+					// the picture before stays for this pass; the next Present makes the textures and takes this one
+					g_presentWork = true;
+					return;
+				}
+				if (resized)
 				{
 					retire(g_world);
 					retire(g_depth);
@@ -649,6 +668,11 @@ namespace layer
 				return true;
 			if (g_frameMetaFailed)
 				return false;
+			if (on_recording_thread(runtime))
+			{
+				g_presentWork = true;
+				return false;
+			}
 			if (!create_layer(runtime->get_device(), g_frameMeta, frame_meta::kTexels, 1, format::r32g32b32a32_float))
 			{
 				destroy(runtime->get_device(), g_frameMeta);
@@ -739,7 +763,7 @@ namespace layer
 				make_tone_lut(runtime); // on the present thread only (an upload): pretone waits for it (tone_ready)
 			if (!make_frame_meta(runtime))
 				return; // the effect reads zeros: she is not drawn, the game passes through
-			if (g_shownBind)
+			if (g_shownBind && !on_recording_thread(runtime))
 			{
 				runtime->update_texture_bindings("ASTRASHOWN", g_shown.srv, g_shown.srv); // made at a Present (no runtime there)
 				g_shownBind = false;
@@ -950,6 +974,20 @@ namespace layer
 		reshade::register_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_effect_runtime);
 	}
 
+	void present_work(effect_runtime *runtime)
+	{
+		if (!g_presentWork && !g_shownBind)
+			return;
+		make_frame_meta(runtime);
+		Fetched next; // the picture whose size the textures are not made for: they are, here, and it goes into them at once
+		if (g_active && open_mapping())
+			fetch(runtime, next);
+		if (next.ok)
+			commit(runtime, runtime->get_command_queue()->get_immediate_command_list(), next, g_metaHeld);
+		bind(runtime);
+		g_presentWork = false;
+	}
+
 	void set_active(bool active)
 	{
 		g_active = active;
@@ -1027,11 +1065,12 @@ namespace layer
 					c.desc = resource_desc();
 					return false;
 				}
-				// a new texture: bound once (the descriptor is written now; the copy below fills it in step from here on)
-				runtime->update_texture_bindings(c.semantic, c.layer.srv, c.layer.srv);
+				g_presentWork = true; // a new texture: bound once, at the next Present
 				logf("layer: the %s the game's upscaler takes (%ux%u, format %u) is copied for her pass before it", c.what, d.texture.width,
 					d.texture.height, uint32_t(d.texture.format));
 			}
+			if (g_presentWork)
+				return false; // not bound yet: this pass goes without it
 			const resource_usage was = resource_usage(state);
 			if (was != resource_usage::copy_source)
 				cmd->barrier(game, was, resource_usage::copy_source);
@@ -1213,11 +1252,16 @@ namespace layer
 				c.desc = resource_desc();
 				return false;
 			}
-			runtime->update_texture_bindings(c.semantic, c.layer.srv, c.layer.srv);
+			if (dev->get_api() == device_api::d3d12)
+				g_presentWork = true;
+			else
+				runtime->update_texture_bindings(c.semantic, c.layer.srv, c.layer.srv);
 			logf("layer: the game's bloom (%ux%u of %ux%u, 1/%u of the scene colour, format %u) is dimmed under her before its tonemapper", w, h,
 				d.texture.width, d.texture.height, div, uint32_t(d.texture.format));
 		}
 		const bool d3d12 = dev->get_api() == device_api::d3d12; // D3D11 has no transitions
+		if (d3d12 && g_presentWork)
+			return false; // not bound yet: this pass goes without it
 		const resource_usage was = resource_usage(state);
 		const subresource_box box{0, 0, 0, w, h, 1};
 		if (d3d12)

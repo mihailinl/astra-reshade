@@ -29,6 +29,9 @@ namespace layer
 	/// every run, against whatever size ReShade's own depth add-on actually picked. `input` (hdr only): the scene colour is
 	/// the game's upscaler's input (pretone's Path=upscaler) - frame_meta::kInput.
 	void set_hdr_pass(bool hdr, unsigned long long frame, uint32_t vp_w = 0, uint32_t vp_h = 0, bool input = false);
+	/// On the present thread, in ReShade's Present, with no pass on a recording thread: the textures such a pass found
+	/// missing are made and bound (a binding on its thread would wait for a lock Present holds, and Present for the pass).
+	void present_work(reshade::api::effect_runtime *runtime);
 	/// Her pass into the upscaler's input, right before set_hdr_pass(true, ..., input): the depth the game hands its upscaler
 	/// (`depth`, a D3D12 resource in `state` - D3D12_RESOURCE_STATES; its image w x h at the corner, 0: all of it) copied
 	/// through `cmd` into the effect's own texture (ASTRAINPUTDEPTH), in step with the pass - never bound in its place: a
