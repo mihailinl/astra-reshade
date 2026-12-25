@@ -20,7 +20,12 @@ author. It finds the game's depth buffer and gives it to effects as `DEPTH`; ReS
    command lists have drawn into each buffer since the last run is counted as they are recorded, and the one of the same
    size and format drawn into the most is taken. Only on Direct3D 12, in the middle of a frame, without
    `DepthCopyBeforeClears`. Every 3000 frames ReShade.log says in how many the pick was the frame's own.
-3. **Its name is `Astra Generic Depth`**, so ReShade can tell it from the built-in `Generic Depth`.
+3. **The depth is bound at Present only.** On Direct3D 12 `update_texture_bindings` waits for the graphics queue, under
+   the lock ReShade's Present holds all along. Upstream binds where the effects run; hers run on a thread that records
+   command lists, and Present waits for them to end: each would wait for the other. Now a run there that finds another
+   view (the depth has appeared, gone or changed size) reads the one bound before, and the new one is bound at the next
+   Present, for the run after it.
+4. **Its name is `Astra Generic Depth`**, so ReShade can tell it from the built-in `Generic Depth`.
 
 `diff` against the upstream file shows them all, and a note at the top that says so.
 

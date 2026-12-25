@@ -1,4 +1,4 @@
-// Astra's build of ReShade 6.9.1's examples/09-depth/generic_depth_addon.cpp (BSD-3-Clause, LICENSE.md; README.md beside it), three changes:
+// Astra's build of ReShade 6.9.1's examples/09-depth/generic_depth_addon.cpp (BSD-3-Clause, LICENSE.md; README.md beside it), four changes:
 // - When the pick moves to another depth-stencil but the backup texture stays the same, the view onto it is kept, as
 //   the code meant to ("Avoid recreating shader resource view when the backup texture did not change"). Upstream
 //   fc8ce90cb zeroes data.selected_shader_resource on that move, and nothing put the kept view back: none was bound,
@@ -8,6 +8,8 @@
 //   the last presented frame, which is right for effects drawn at Present. Astra draws hers in the middle of a frame,
 //   before its tonemapper, and a game that takes another buffer every frame (Unreal 5) then got the depth of the frame
 //   before: right while the camera stands, a frame behind as it turns, and nothing at all once that memory was used again.
+// - On Direct3D 12 "DEPTH" is bound at Present only ('on_recording_thread'). Upstream binds where the effects run, which is
+//   at Present for everybody else; on a thread that records command lists it waits for a lock ReShade's Present holds.
 // - NAME is "Astra Generic Depth", so that it registers beside the built-in one, which is disabled
 //   ([ADDON] DisabledAddons=Generic Depth).
 /*
@@ -31,6 +33,9 @@
 using namespace reshade::api;
 
 static std::shared_mutex s_mutex;
+// Astra: held while the depth is picked for a run of the effects (which may be on a recording thread), while that run is ended, and while
+// the depth is bound at Present
+static std::mutex s_run_mutex;
 
 enum class draw_stats_heuristic : unsigned int
 {
@@ -233,6 +238,13 @@ struct __declspec(uuid("7c6363c7-f94e-437a-9160-141782c44a98")) generic_depth_da
 
 	// True when the shader resource view was created from the backup resource, false when it was created from the original depth-stencil
 	bool using_backup_texture = false;
+
+	// Astra: the view "DEPTH" is bound to. Another one than the selected one from a run on a recording thread to the next Present
+	resource_view bound_shader_resource = { 0 };
+	// Astra: the effects are being drawn on a recording thread, from their begin to their finish: nothing is bound meanwhile
+	bool recording_run = false;
+	// Astra: the texture of that view while such a run reads it, when it is not the selected one's
+	resource still_bound_texture = { 0 };
 };
 
 struct depth_stencil_backup
@@ -278,6 +290,9 @@ struct __declspec(uuid("e006e162-33ac-4b9f-b10f-0e15335c7bdb")) generic_depth_de
 
 	// List of queues created for this device
 	std::vector<command_queue *> queues;
+
+	// Astra: list of effect runtimes created for this device
+	std::vector<effect_runtime *> runtimes;
 
 	// List of all encountered depth-stencils of the last frame
 	std::unordered_map<resource, depth_stencil_resource, resource_hash> depth_stencil_resources;
@@ -545,7 +560,7 @@ static void on_clear_depth_impl(command_list *cmd_list, state_tracking &state, r
 
 static void update_effect_runtime(effect_runtime *runtime)
 {
-	const auto &data = *runtime->get_private_data<generic_depth_data>();
+	auto &data = *runtime->get_private_data<generic_depth_data>();
 
 	runtime->update_texture_bindings("DEPTH", data.selected_shader_resource, data.selected_shader_resource);
 
@@ -555,6 +570,20 @@ static void update_effect_runtime(effect_runtime *runtime)
 			std::strcmp(source, "bufready_depth") == 0)
 			runtime->set_uniform_value_bool(variable, data.selected_shader_resource != 0);
 	});
+
+	// Astra: the view that was bound until now is no longer in use
+	const resource_view prev_bound = data.bound_shader_resource;
+	data.bound_shader_resource = data.selected_shader_resource;
+	if (prev_bound != 0 && prev_bound != data.bound_shader_resource)
+		runtime->get_device()->destroy_resource_view(prev_bound);
+}
+
+// Astra: do the effects run on a thread that records command lists, in the middle of a frame (not at Present, in the queue's own list)?
+// Binding there can hang the game: 'update_texture_bindings' waits for the queue, under the lock ReShade's Present holds, and that
+// Present may be waiting for these very effects to end.
+static bool on_recording_thread(effect_runtime *runtime, command_list *cmd_list)
+{
+	return runtime->get_device()->get_api() == device_api::d3d12 && cmd_list != runtime->get_command_queue()->get_immediate_command_list();
 }
 
 static void on_init_device(device *device)
@@ -629,18 +658,27 @@ static void on_destroy_command_queue(command_queue *cmd_queue)
 static void on_init_effect_runtime(effect_runtime *runtime)
 {
 	runtime->create_private_data<generic_depth_data>();
+
+	if (generic_depth_device_data *const device_data = runtime->get_device()->get_private_data<generic_depth_device_data>())
+		device_data->runtimes.push_back(runtime);
 }
 static void on_destroy_effect_runtime(effect_runtime *runtime)
 {
 	const auto &data = *runtime->get_private_data<generic_depth_data>();
 
+	device *const device = runtime->get_device();
+	generic_depth_device_data *const device_data = device->get_private_data<generic_depth_device_data>();
+
+	if (device_data != nullptr)
+		device_data->runtimes.erase(std::remove(device_data->runtimes.begin(), device_data->runtimes.end(), runtime), device_data->runtimes.end());
+
+	if (data.bound_shader_resource != 0 && data.bound_shader_resource != data.selected_shader_resource)
+		device->destroy_resource_view(data.bound_shader_resource);
+
 	if (data.selected_shader_resource != 0)
 	{
-		device *const device = runtime->get_device();
-
 		device->destroy_resource_view(data.selected_shader_resource);
 
-		generic_depth_device_data *const device_data = device->get_private_data<generic_depth_device_data>();
 		device_data->untrack_depth_stencil(device, data.selected_depth_stencil);
 	}
 
@@ -971,6 +1009,14 @@ static void on_present(command_queue *, swapchain *swapchain, const rect *, cons
 	device *const device = swapchain->get_device();
 	generic_depth_device_data *const device_data = device->get_private_data<generic_depth_device_data>();
 
+	// Astra: bind what a run on a recording thread has selected. Not while another one is being drawn (never wait for it here): next time then
+	if (const std::unique_lock<std::mutex> run_lock(s_run_mutex, std::try_to_lock); run_lock.owns_lock())
+	{
+		for (effect_runtime *const runtime : device_data->runtimes)
+			if (const auto &data = *runtime->get_private_data<generic_depth_data>(); !data.recording_run && data.bound_shader_resource != data.selected_shader_resource)
+				update_effect_runtime(runtime);
+	}
+
 	const std::unique_lock<std::shared_mutex> lock(s_mutex);
 
 	state_tracking queue_state(true);
@@ -1066,7 +1112,10 @@ static void on_begin_render_effects(effect_runtime *runtime, command_list *cmd_l
 	if (device_data == nullptr)
 		return;
 
+	const std::unique_lock<std::mutex> run_lock(s_run_mutex);
+
 	auto &data = *runtime->get_private_data<generic_depth_data>();
+	data.recording_run = on_recording_thread(runtime, cmd_list);
 
 	resource selected_depth_stencil = { 0 };
 	const depth_stencil_resource *selected_depth_stencil_info = nullptr;
@@ -1110,7 +1159,7 @@ static void on_begin_render_effects(effect_runtime *runtime, command_list *cmd_l
 	// clears: those are made as the game draws, of the depth-stencil that is tracked already.
 	if (device->get_api() == device_api::d3d12)
 	{
-		if (selected_depth_stencil != 0 && !s_preserve_depth_buffers && cmd_list != runtime->get_command_queue()->get_immediate_command_list())
+		if (selected_depth_stencil != 0 && !s_preserve_depth_buffers && on_recording_thread(runtime, cmd_list))
 		{
 			draw_stats best;
 			resource best_depth_stencil = { 0 };
@@ -1309,16 +1358,41 @@ static void on_begin_render_effects(effect_runtime *runtime, command_list *cmd_l
 		}
 	} while (0);
 
-	if (prev_shader_resource != data.selected_shader_resource)
-	{
-		update_effect_runtime(runtime);
-
+	// Astra: a view that was selected by the run before and never bound is no longer needed, 'update_effect_runtime' destroys the bound one
+	if (prev_shader_resource != 0 && prev_shader_resource != data.selected_shader_resource && prev_shader_resource != data.bound_shader_resource)
 		device->destroy_resource_view(prev_shader_resource);
+
+	if (data.bound_shader_resource != data.selected_shader_resource)
+	{
+		if (!on_recording_thread(runtime, cmd_list))
+		{
+			update_effect_runtime(runtime);
+		}
+		else if (data.bound_shader_resource != 0)
+		{
+			// Astra: bound at the next Present ('on_present'). This run reads the depth of the one before: its backup texture is kept
+			// for 50 frames, and is a copy target between the runs, as every backup texture
+			const resource bound_texture = device->get_resource_from_view(data.bound_shader_resource);
+			if (data.selected_shader_resource == 0 || device->get_resource_from_view(data.selected_shader_resource) != bound_texture)
+			{
+				cmd_list->barrier(bound_texture, resource_usage::copy_dest, resource_usage::shader_resource);
+				data.still_bound_texture = bound_texture;
+			}
+		}
 	}
 }
 static void on_finish_render_effects(effect_runtime *runtime, command_list *cmd_list, resource_view, resource_view)
 {
-	const auto &data = *runtime->get_private_data<generic_depth_data>();
+	const std::unique_lock<std::mutex> run_lock(s_run_mutex);
+
+	auto &data = *runtime->get_private_data<generic_depth_data>();
+	data.recording_run = false;
+
+	if (data.still_bound_texture != 0)
+	{
+		cmd_list->barrier(data.still_bound_texture, resource_usage::shader_resource, resource_usage::copy_dest);
+		data.still_bound_texture = { 0 };
+	}
 
 	if (data.selected_shader_resource != 0)
 	{
@@ -1608,7 +1682,8 @@ static void draw_settings_overlay(effect_runtime *runtime)
 			command_queue *const queue = runtime->get_command_queue();
 
 			queue->wait_idle(); // Ensure resource view is no longer in-use before destroying it
-			device->destroy_resource_view(data.selected_shader_resource);
+			if (data.selected_shader_resource != data.bound_shader_resource) // Astra: 'update_effect_runtime' below destroys the bound one
+				device->destroy_resource_view(data.selected_shader_resource);
 
 			device_data->untrack_depth_stencil(device, data.selected_depth_stencil);
 		}
