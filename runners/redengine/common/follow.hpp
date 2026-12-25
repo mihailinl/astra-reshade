@@ -61,7 +61,7 @@ constexpr double CATCH_UP_BASE = 0.6, CATCH_UP_PER_PACE = 0.25, CATCH_UP_PER_M =
                                   // a brisk walk after a walker, a jog after a runner - never a sprint to his heels
 constexpr double WALK_UP = 0.55, WALK_UP_PER_M = 0.35, WALK_UP_NEAR = 0.45, WALK_UP_TOP = 1.7; // he stopped: she
                                   // walks up at 0.55 m/s, faster by 0.35 per metre past 0.45, a brisk walk at most
-                                  // (her size 1: the pace seen and accepted in Astroneer, by her size there)...
+                                  // (her size 1, the same in every game)...
 constexpr double WALK_UP_FAR = 6.0, WALK_UP_FAR_TOP = 3.8; // ...and further off than this faster again, a jog at most:
                                   // 18 m at the walk alone took her 14 s
 constexpr double ARRIVE = 1.5;    // m/s²: she slows into where she stops, gently, from this far ahead
