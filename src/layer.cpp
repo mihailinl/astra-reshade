@@ -91,6 +91,7 @@ namespace layer
 		unsigned long long g_mvWrites = 0;
 		// her at the last pass into the input and the present it ran in: how far she moved since
 		carry::Seen g_her;
+		bool g_herStar = false; // g_her is her star's place, not her body's
 		uint64_t g_feetFrame = 0;
 		bool g_feetKnown = false;
 		// the last touch on her a provider told (its point, absolute world): what touches her hides her exactly
@@ -791,6 +792,8 @@ namespace layer
 			float aspect = 1.0f;
 			double origin[3] = {};
 			v.active = on && (next.ok || g_hasFrame) && !shown.empty && g_texW != 0 && enginelink::pose_of(shown.host_frame, from, aspect, origin);
+			carry::Carry flown;
+			bool star = false; // her picture is her star's, shown at flown.to
 			if (v.active)
 			{
 				if (!host.valid)
@@ -799,7 +802,7 @@ namespace layer
 				// she moved on since her picture (running, riding): as if its camera had moved along with her
 				carry::Carry moved;
 				if (shown.star.valid) // her body is hidden and goes its own way
-					enginelink::flown_since(shown.host_frame, shown.star.pos, shown.star.vel, moved);
+					star = enginelink::flown_since(shown.host_frame, shown.star.pos, shown.star.vel, moved), flown = moved;
 				else
 					enginelink::carried_since(shown.host_frame, moved);
 				const view::Warp w = view::warp(host, moved.pose(from));
@@ -883,13 +886,16 @@ namespace layer
 				if (v.active && enginelink::shown_her(her))
 				{
 					const uint64_t frame = g_passFrame;
+					if (star)
+						her = carry::star_seen(her, flown, shown.star.vel);
 					const float d[3] = {float(her.feet[0] - g_her.feet[0]), float(her.feet[1] - g_her.feet[1]), float(her.feet[2] - g_her.feet[2])};
-					if (g_feetKnown && pretone_rules::next_pass(g_feetFrame, frame) && carry::went(g_her, her, kStepM))
+					if (g_feetKnown && g_herStar == star && pretone_rules::next_pass(g_feetFrame, frame) && carry::went(g_her, her, kStepM))
 					{
 						to_camera(host, d, v.her_moved);
 						v.her_moved_known = true;
 					}
 					g_her = her;
+					g_herStar = star;
 					g_feetFrame = frame;
 					g_feetKnown = true;
 				}

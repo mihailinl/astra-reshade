@@ -1016,6 +1016,11 @@ static void test_star_carry()
 		provider::Avatar b = av;
 		b.pos[0] += body;
 		const carry::Carry c = carry::flown(then, carry::seen(b, 1016), star, vel, 0.02);
+	{ // the step told to the upscaler and to frame generation is the star's, whatever her hidden body does
+			const carry::Seen shown = carry::star_seen(then, c, vel);
+			CHECK(std::abs(shown.feet[0] - c.to[0]) < 1e-9 && std::abs(shown.feet[1] - c.to[1]) < 1e-9 && std::abs(shown.feet[2] - c.to[2]) < 1e-9);
+			CHECK(std::abs(shown.speed - std::sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2])) < 1e-4 && shown.flight == 0);
+		}
 		c.point(star, at);
 		CHECK(near(at[0], 103.16) && near(at[1], 1.5) && near(at[2], -30.04));
 		const float ahead[3] = {0, 0, 1};

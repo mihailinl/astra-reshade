@@ -215,4 +215,15 @@ namespace carry
 			c.to[i] += double(v[i]) * age;
 		return c;
 	}
+
+	/// What of her moves on the screen while she is a star: the star, at the place `flown` shows it, and not her hidden body
+	/// (which stands, or is put elsewhere). `now`: where she is in the presented frame.
+	inline Seen star_seen(const Seen &now, const Carry &flown, const float vel[3])
+	{
+		Seen s = now;
+		std::copy(flown.to, flown.to + 3, s.feet);
+		s.speed = std::sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
+		s.flight = 0;
+		return s;
+	}
 }
