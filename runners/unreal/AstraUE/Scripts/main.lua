@@ -122,6 +122,8 @@ M.CATCH_UP_BASE, M.CATCH_UP_PER_PACE, M.CATCH_UP_PER_M, M.CATCH_UP_TOP = 60.0, 0
 M.WALK_UP, M.WALK_UP_PER_M, M.WALK_UP_FROM, M.WALK_UP_TOP = 55.0, 0.35, 45.0, 170.0 -- he stopped: she walks up at 55 cm/s,
                                  -- a little faster the further she is (0.35 per cm past 45 cm), 170 at most; all but the
                                  -- 0.35 times her size (StandLaw.WalkUp)
+M.WALK_UP_FAR, M.WALK_UP_FAR_TOP = 600.0, 380.0 -- further than this to go she comes faster again, 0.35 per cm past it, a
+                                 -- jog at most: at a walk the whole way 15 m were 9 s of waiting. Times her size too
 M.ARRIVE = 150.0                -- cm/s^2: she slows into where she stops, gently, from this far ahead
 M.VANISH = 0.12                 -- s: a teleport's first puff covers her this long before she is put (the dress smoke's
                                  -- own swap lead, astra-companion app/dress.rs): a burst of smoke where she
@@ -1231,7 +1233,8 @@ end
 
 --- Her pace walking up to him who stands, cm/s, `left` cm to go, she `size` times her own.
 function M.walk_up(left, size)
-    return math.min(size * M.WALK_UP_TOP, size * M.WALK_UP + math.max(0, left - size * M.WALK_UP_FROM) * M.WALK_UP_PER_M)
+    local near = math.min(size * M.WALK_UP_TOP, size * M.WALK_UP + math.max(0, left - size * M.WALK_UP_FROM) * M.WALK_UP_PER_M)
+    return math.min(size * M.WALK_UP_FAR_TOP, near + math.max(0, left - size * M.WALK_UP_FAR) * M.WALK_UP_PER_M)
 end
 
 --- Her way, `nearest` to him, keeps clear of him: out of his personal space and STROLL_CLEAR, or, when she sets off

@@ -503,7 +503,9 @@ do
     -- m/s strolling and 1.2 to 3.8 walking up, and every other size's are the same of her own metres
     local giant = 2.26
     check(near(M.STROLL_SLOWEST * giant, 112, 8) and near(M.STROLL_FASTEST * giant, 190, 8), "a giant's strolls: 1.1 to 1.9 m/s")
-    check(near(M.walk_up(50, giant), 122, 8) and near(M.walk_up(300, giant), 190, 8) and near(M.walk_up(3000, giant), 380, 8), "a giant walks up at 1.2 to 3.8 m/s")
+    check(near(M.walk_up(50, giant), 122, 8) and near(M.walk_up(300, giant), 190, 8) and near(M.walk_up(600 * giant, giant), 384, 1), "a giant walks up at 1.2 to 3.8 m/s")
+    check(near(M.walk_up(600, 1), 170, 1e-6) and near(M.walk_up(900, 1), 275, 1e-6) and near(M.walk_up(3000, 1), 380, 1e-6),
+        "far behind she jogs up, and walks the last six of her metres")
     local worst, slower = 0, 0
     for _, size in ipairs({ 0.5, 1, 1.1, 1.64, giant }) do
         for left = 0, 1200, 25 do
