@@ -81,6 +81,15 @@ namespace start_win
 		return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
 	}
 
+	/// Nothing is at `path`, for sure. Any other failure to look (access denied, a share gone for a moment) is not that.
+	inline bool absent(const std::wstring &path)
+	{
+		if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
+			return false;
+		const DWORD e = GetLastError();
+		return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+	}
+
 	/// The whole file when it is at most `limit` bytes; false when it is absent, unreadable or bigger.
 	inline bool read_small_file(const std::wstring &path, size_t limit, std::string &out)
 	{
@@ -100,8 +109,9 @@ namespace start_win
 		return ok;
 	}
 
-	/// Replaces `path` whole (a temporary file beside it, then a rename): a reader never sees half of it.
-	inline bool write_atomic(const std::wstring &path, const std::string &data)
+	/// Replaces `path` whole (a temporary file beside it, then a rename): a reader never sees half of it. With `anew` it
+	/// only makes a new file, and fails where one is.
+	inline bool write_atomic(const std::wstring &path, const std::string &data, bool anew = false)
 	{
 		const std::wstring tmp = path + L".tmp-" + std::to_wstring(GetCurrentProcessId());
 		const HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -110,9 +120,11 @@ namespace start_win
 		DWORD put = 0;
 		const bool ok = WriteFile(h, data.data(), DWORD(data.size()), &put, nullptr) && put == data.size();
 		CloseHandle(h);
-		if (ok && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
+		if (ok && MoveFileExW(tmp.c_str(), path.c_str(), anew ? 0 : MOVEFILE_REPLACE_EXISTING))
 			return true;
+		const DWORD e = GetLastError();
 		DeleteFileW(tmp.c_str());
+		SetLastError(e);
 		return false;
 	}
 
@@ -397,15 +409,22 @@ namespace start_win
 
 	/// One generic depth, not two, before ReShade reads its config: with our build of it beside our ReShade
 	/// (loader_rules::kGenericDepthFile) the built-in one is turned off in the profile's ReShade.ini, without it turned
-	/// back on - she needs one of them to be hidden by what stands in front of her. "" or what went wrong.
+	/// back on - she needs one of them to be hidden by what stands in front of her. The file holds the player's own
+	/// settings: one that could not be looked at is left alone, and a new one never replaces another. "" or what went
+	/// wrong.
 	inline std::string settle_generic_depth(const std::wstring &profile)
 	{
 		const std::wstring dir = profile + L"reshade" + std::wstring(1, profile.back()), path = dir + L"ReShade.ini";
 		std::string ini;
-		if (is_file(path) && !read_small_file(path, loader_rules::kReShadeIniMaxBytes, ini))
+		const bool anew = absent(path);
+		if (!anew && !read_small_file(path, loader_rules::kReShadeIniMaxBytes, ini))
 			return "ReShade.ini could not be read: which generic depth runs is left as it is";
-		const std::string settled = loader_rules::with_generic_depth(ini, !is_file(dir + loader_rules::kGenericDepthFile));
-		if (settled == ini || write_atomic(path, settled))
+		const std::wstring own = dir + loader_rules::kGenericDepthFile;
+		const bool ours = is_file(own);
+		if (!ours && !absent(own))
+			return "our generic depth could not be looked at: which one runs is left as it is";
+		const std::string settled = loader_rules::with_generic_depth(ini, !ours);
+		if (settled == ini || write_atomic(path, settled, anew))
 			return "";
 		return error_text("ReShade.ini could not be written: which generic depth runs is left as it is", GetLastError());
 	}
