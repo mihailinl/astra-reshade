@@ -55,9 +55,11 @@ ru = "Astra появляется рядом с тобой в игре на Unrea
 # what changed in this release
 [integration.notes]
 en = """
-- Fixed: a game that runs on DirectX 12 could freeze for good while Astra was with you."""
+- Fixed: a game that runs on DirectX 12 could freeze for good while Astra was with you.
+- She strolls at a calmer pace while you stand still, and stands beside you longer in between."""
 ru = """
-- Исправлено: игра с DirectX 12 могла зависнуть насовсем, пока Astra рядом."""
+- Исправлено: игра с DirectX 12 могла зависнуть насовсем, пока Astra рядом.
+- Пока ты стоишь, Astra спокойнее гуляет и дольше стоит рядом."""
 
 # What this integration asks of Astra: the [[config_writes]] row below hands it the avatar bridge's
 # ${bridge_token}, which only the "presentation" capability allows (the Workshop catalogue refuses a
