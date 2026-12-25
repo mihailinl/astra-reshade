@@ -130,7 +130,7 @@ struct Settings
 	// V's ordinary pace is a jog, 3.5 m/s: running off is above it (the common 2.5 sent her after him at a run at his
 	// every step), and while he has only just set off she walks after him (follow.hpp Player::calm)
 	float run_off = 4.5f, calm = 1.6f, jog = 4.0f;
-	float crouch_speed = 1.5f; // her top speed while V crouches: his own sneak (at 1.2 she fell 0.3 m further behind every second)
+	float crouch_speed = 1.6f; // her top speed while V crouches: a little over his own sneak, 1.5 (at 1.2 she fell 0.3 m further behind every second)
 	// the camera handed over at the game's Present instead of at the tick: the camera of the tick this many ticks before
 	// the newest (-1: off, the tick hands it over and the add-on picks one by its age). 0, measured 2026-12-06: ticks and
 	// Presents alternate 1:1 and the Present comes 1-12 ms after its tick, whose camera IS the presented frame's - with it
@@ -197,7 +197,7 @@ void read_settings()
 	g_set.run_off = ini_float(L"her", L"RunOff", 4.5f, p);
 	g_set.calm = ini_float(L"her", L"Calm", 1.6f, p);
 	g_set.jog = ini_float(L"her", L"Jog", 4.0f, p);
-	g_set.crouch_speed = ini_float(L"her", L"CrouchSpeed", 1.5f, p);
+	g_set.crouch_speed = ini_float(L"her", L"CrouchSpeed", 1.6f, p);
 	g_set.present = static_cast<int>(ini_float(L"camera", L"Present", 0, p));
 	g_set.present_timing = static_cast<int>(ini_float(L"debug", L"PresentTiming", 0, p));
 	g_set.sun = static_cast<int>(ini_float(L"sun", L"Sun", 1, p));

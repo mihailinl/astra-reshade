@@ -373,7 +373,7 @@ to   = "@default"
 # him, and sneaks crouched when he moves. Quaternius, Universal Animation Library (CC0), the in-place
 # clips. The sneak's tempo follows her speed as her walk's does: its own pace is 0.75 m/s against
 # the walk's 0.975 (measured on the clips' root motion, UAL1_Standard_RM.glb): 0.54 of hers. V sneaks at
-# 1.5 m/s and so does she, so its tempo may go to 3.3 times: held to the default 1.5 her steps were
+# 1.5 m/s and she at up to 1.6, so its tempo may go to 3.3 times: held to the default 1.5 her steps were
 # stretched to 1.8 times their length and she slid. `at` is its own pace: over it (0.62) her standing
 # foot slid more and her steps were longer.
 [[clips]]
