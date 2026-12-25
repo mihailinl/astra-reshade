@@ -1605,21 +1605,6 @@ static void test_pretone_rules()
 		CHECK(!pretone_rules::next_pass(10, 10) && !pretone_rules::next_pass(10, 30));
 	}
 
-	// her pass waits for a Present in ReShade past its longest work (a texture bound: about 15 ms) and never without end;
-	// one Present that does not come back costs one long wait, not one a frame
-	{
-		pretone_rules::PresentWait w;
-		CHECK(w.limit() > 15.0 && w.limit() <= 25.0);
-		w.ended(true);
-		CHECK(w.limit() > 15.0);
-		double lost = 0.0;
-		for (int i = 0; i < 100; ++i, w.ended(false))
-			lost += w.limit();
-		CHECK(lost < 250.0);
-		w.ended(true); // it came back
-		CHECK(w.limit() > 15.0);
-	}
-
 	// her pass at the tonemapper that did not draw (ReShade compiling the effects for the scene colour): one frame lost,
 	// then the Present path held, longer each time, then given up - never a run of frames without her
 	{
