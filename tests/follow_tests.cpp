@@ -363,6 +363,19 @@ int main()
 			CHECK(!unseen, "he stands facing %.0f: %d of %d strolls end out of the picture", faces, unseen, strolls);
 			CHECK(!hidden, "he stands facing %.0f: %d of %d strolls end behind his back", faces, hidden, strolls);
 		}
+	// a slow stroll with no way to where it goes: she stands, she does not walk on the spot
+	{
+		World w(w3, 60, 7919);
+		for (double t = 0; t < 60 && !(w.s.mode == Mode::Roam && w.s.speed > 0.4); t += w.dt)
+			w.run(0, w.dt);
+		CHECK(w.s.mode == Mode::Roam, "no stroll in a minute");
+		w.s.roam_speed = STROLL_SLOWEST, w.p.way_stuck = true;
+		w.run(0, 1);
+		const double x = w.s.x, y = w.s.y;
+		CHECK(w.s.mode == Mode::Idle && w.s.speed == 0, "no way for a stroll: %.2f m/s a second later", w.s.speed);
+		w.run(0, 0.5);
+		CHECK(w.s.x == x && w.s.y == y, "no way for a stroll: she went on");
+	}
 	// put beside him as he ran, she caught him up at a walk: a dash of his and a stop later she walks up, no second put
 	for (uint32_t seed = 1; seed <= 40; ++seed)
 		for (double dash : { 2.0, 4.0 })

@@ -107,8 +107,11 @@ var astraPrevLooks : int;
 	astraGroundGroups.Clear();
 	astraGroundGroups.PushBack('Terrain');
 	astraGroundGroups.PushBack('Static');
-	RemoveTimer('AstraTick');
-	AddTimer('AstraTick', 0.0, true);
+	// before the frame's physics: the player and the camera are then both the last frame's. In the timers' own group
+	// (TICK_Main) the player has already moved and the camera has not, and whatever follows both was thrown a step back
+	// and forth (measured in all six groups; the others agree as well, but with a camera one frame newer)
+	RemoveTimer('AstraTick', TICK_PrePhysics);
+	AddTimer('AstraTick', 0.0, true, false, TICK_PrePhysics);
 }
 
 @addMethod(CR4Player) timer function AstraTick(dt : float, id : int)
