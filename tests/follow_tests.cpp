@@ -252,7 +252,7 @@ static void gathers()
 int main()
 {
 	Player cp; // Cyberpunk's numbers (core.cpp)
-	cp.roam_radius = 4, cp.max_speed = 5.2, cp.over = 1, cp.run_off = 4.5, cp.calm = 1.6, cp.jog = 4.0;
+	cp.roam_radius = 4, cp.max_speed = 5.2, cp.over = 1, cp.run_off = 4.5, cp.calm = 1.6, cp.jog = 4.0, cp.own_pace = 0.65;
 	Player w3 = cp; // The Witcher 3's (astra_w3.cpp)
 	w3.roam_radius = 5;
 	Player plain; // the common ones
@@ -264,7 +264,7 @@ int main()
 			{
 				World w(like, hz, seed * 7919);
 				w.run(0, 60);
-				CHECK(w.fastest <= STROLL_FASTEST + 1e-6, "he stands: a stroll at %.2f m/s", w.fastest);
+				CHECK(w.fastest <= STROLL_FASTEST * like.own_pace + 1e-6, "he stands: a stroll at %.2f m/s", w.fastest);
 				CHECK(w.nearest >= like.keep - SPACE_GIVE - 0.05, "he stands: she came within %.2f m", w.nearest);
 			}
 			for (double pace : { 2.0, 3.5, 6.5, 8.0 }) // Geralt walks, jogs, runs, sprints
@@ -292,7 +292,7 @@ int main()
 				CHECK(w.farthest < 14, "he goes on: %.1f m off at most", w.farthest);
 				w.run(0, 10);
 				CHECK(w.nearest >= cp.keep - SPACE_GIVE - 0.05, "he stopped: she came within %.2f m", w.nearest);
-				CHECK(w.s.speed <= STROLL_FASTEST + 1e-6 && w.worst_change <= HARD_BRAKE + 0.1, "he stopped: a change of %.1f m/s2", w.worst_change);
+				CHECK(w.s.speed <= STROLL_FASTEST * cp.own_pace + 1e-6 && w.worst_change <= HARD_BRAKE + 0.1, "he stopped: a change of %.1f m/s2", w.worst_change);
 			}
 			{
 				World w(cp, hz, seed * 7919);
