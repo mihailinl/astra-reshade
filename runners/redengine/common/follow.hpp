@@ -111,6 +111,9 @@ struct Player
 	// > 0: her top speed while he goes at no run and she is within far_off of him - a jog beside him, not a run to
 	// catch him up (Unity's RunTop, 4); 0: max_speed
 	double jog = 0, far_off = 10;
+	// her own paces (a stroll, walking up to him) times this: beside a player of her own size, seen from close by, the
+	// common ones look hurried (in Astroneer or PEAK she stands 2.3 and 1.6 times as tall: fewer strides a second)
+	double own_pace = 1;
 	double over = 1.25; // he outruns her top speed: she may go this much past it, to stay with him (1: never past it)
 	// the game's word that her goal (nominal_spot) is blocked - a fence, a wall, a parked car - and where the nearest
 	// free one is: she heads there instead
@@ -590,8 +593,8 @@ inline bool pick_roam(Her &s, const Player &p)
 		if (!stroll_in_picture(s, p, x, y))
 			continue;
 		s.roam_x = x, s.roam_y = y;
-		s.roam_speed = range(s, STROLL_SLOWEST, STROLL_FASTEST);
-		s.roam_left = 10;
+		s.roam_speed = range(s, STROLL_SLOWEST, STROLL_FASTEST) * p.own_pace;
+		s.roam_left = 10 / std::clamp(p.own_pace, 0.25, 1.0);
 		return true;
 	}
 	return false;
@@ -1103,7 +1106,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 				}
 				else
 				{
-					double sp = std::min({WALK_UP_TOP, WALK_UP + std::max(0.0, left - 1.0) * WALK_UP_PER_M, p.max_speed});
+					double sp = std::min(p.own_pace * std::min(WALK_UP_TOP, WALK_UP + std::max(0.0, left - 1.0) * WALK_UP_PER_M), p.max_speed);
 					sp = std::min(sp, arrive_speed(s, left) + 0.2);
 					const double to_him = std::atan2(uy, ux);
 					double turned = std::remainder(std::atan2(dy, dx) - to_him, 2 * PI);
@@ -1119,7 +1122,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			{
 				gx = p.has_free_spot ? p.free_x : nx, gy = p.has_free_spot ? p.free_y : ny;
 				const double left = flat - at;
-				double sp = std::min({WALK_UP_TOP, WALK_UP + std::max(0.0, left - 1.0) * WALK_UP_PER_M, p.max_speed});
+				double sp = std::min(p.own_pace * std::min(WALK_UP_TOP, WALK_UP + std::max(0.0, left - 1.0) * WALK_UP_PER_M), p.max_speed);
 				sp = std::min(sp, arrive_speed(s, left) + 0.3);
 				wx = ux * sp, wy = uy * sp;
 			}
