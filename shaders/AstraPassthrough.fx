@@ -924,18 +924,19 @@ float3 cover_scene(float3 game, float3 her, float cover)
 /// turquoise and green (The Witcher 3, 2026-12-24). One curve for all three - a grey of that brightness, in the channel
 /// that asks for the least light - gives the star's level and how much of it a coverage is in the shown space; the hue is
 /// its own colour's, and a pixel's lies between the game's and that.
-float light_level(float y)
+float light_level(float y, float3 white)
 {
-	const float3 s = display_to_scene_raw(y.xxx);
+	const float3 s = display_to_scene_raw(y.xxx) / white;
 	return min(s.x, min(s.y, s.z));
 }
 
-/// ...and the game's own white: how much more light the other channels need to be shown grey, read where the curve is
-/// measured best, in its middle. Without it the star was as white as the scene's light, and the game's grade showed that
-/// yellow on a blue sky (The Witcher 3).
+/// The game's own white: how much more light the other channels need to be shown grey, read where the curve is measured
+/// best, below its top. Without it the star was as white as the scene's light, which the game's grade shows yellow on a
+/// blue sky; and the channel that asks for the least light changed as the curve was measured anew, so the star turned
+/// green, then orange for a moment (The Witcher 3).
 float3 light_white()
 {
-	const float3 s = display_to_scene_raw(0.6);
+	const float3 s = display_to_scene_raw(0.7);
 	return clamp(s / max(min(s.x, min(s.y, s.z)), 1e-6), 1.0, 4.0);
 }
 
@@ -943,12 +944,12 @@ float3 light_scene(float3 game, float3 own, float cover)
 {
 	if (cover <= 0.0)
 		return game;
-	const float3 c = saturate(own), l = srgb_decode(c);
+	const float3 c = saturate(own), l = srgb_decode(c), white = light_white();
 	const float yd = max(c.x, max(c.y, c.z)), y0 = luma(saturate(host_display(game)));
-	const float at = light_level(yd), from = light_level(y0);
-	const float3 her = l / max(max(l.x, max(l.y, l.z)), 1e-6) * at * light_white() * ToneExposure;
+	const float at = light_level(yd, white), from = light_level(y0, white);
+	const float3 her = l / max(max(l.x, max(l.y, l.z)), 1e-6) * at * white * ToneExposure;
 	const float span = at - from;
-	const float w = abs(span) > 1e-3 * max(at, from) ? saturate((light_level(lerp(y0, yd, cover)) - from) / span) : cover;
+	const float w = abs(span) > 1e-3 * max(at, from) ? saturate((light_level(lerp(y0, yd, cover), white) - from) / span) : cover;
 	return max(lerp(game, her, w), game);
 }
 
