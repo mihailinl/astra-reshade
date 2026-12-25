@@ -2349,6 +2349,32 @@ static void test_tone_fit()
 	}
 	printf("tone: her white through a measured curve, off by %.3f at worst, %.4f from one frame to the next\n", worst, jump);
 	CHECK(f.known && worst < 0.06 && jump < 0.008);
+
+	// out of a house into the sun and back: the exposure moves three stops at once, which no game's eye does
+	for (const double times : {0.125, 8.0})
+	{
+		exposure *= times;
+		int caught = 0;
+		double over = 0;
+		for (int frame = 1; frame <= 240; ++frame)
+		{
+			double pairs[500][2];
+			for (int i = 0; i < 500; ++i)
+			{
+				const double x = i < 40 ? f.inverse(lut.data(), white) * (0.8 + 0.005 * i) : std::exp2(-4.0 + 1.5 * gauss(rng));
+				pairs[i][0] = x;
+				pairs[i][1] = std::clamp(shows(x) * std::exp(0.25 * gauss(rng)), 0.0, 1.0);
+			}
+			f.frame(lut.data(), pairs, 500);
+			const double off = std::sqrt(shows(f.inverse(lut.data(), white))) - std::sqrt(white);
+			if (std::abs(off) > 0.06)
+				caught = frame;
+			if (frame > 5)
+				over = std::max(over, times < 1 ? off : -off); // past the mark, to the other side
+		}
+		printf("tone: the exposure x%.3g at once: her white right again after %d frames, past it by %.3f\n", times, caught, over);
+		CHECK(caught < 60 && over < 0.06);
+	}
 }
 
 /// AstraPassthrough.fx takes tone.h's model from the add-on: it must declare every uniform tone.h sets, the curve's
