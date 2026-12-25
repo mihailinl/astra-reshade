@@ -1310,6 +1310,9 @@ float2 pixel_ndc(float2 uv)
 	return float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
 }
 
+/// The least of her star's glow on a pixel that takes the pixel along with the star.
+static const float kStarMotionCover = 0.1;
+
 /// The game's vectors here, or hers where she covers its sample (in the game's stored units).
 float2 PS_Motion(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
@@ -1319,7 +1322,9 @@ float2 PS_Motion(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 		return game;
 	const float4 at = tex2Dfetch(sAstraHerAt, c); // her picture's uv, her depth in the game's camera, her coverage
 	const float shown = tex2Dfetch(sAstraMask, c).x; // kNotHer where she isn't
-	if (at.w * saturate(shown) < 0.5)
+	// her star is mostly glow, and thinner than half: with the core alone moving as the star and the glow as the ground behind
+	// it, a generated frame tore it in two (The Witcher 3 under DLSS frame generation, 2026-12-25)
+	if (at.w * saturate(shown) < lerp(0.5, kStarMotionCover, ASTRA_FRAME(AstraFrameLight).x))
 		return game; // the game's sample is more of its own than of her: its vector stays
 	// her surface point at this pixel's centre (the game's camera: x right, y up, -z ahead) and where it was a frame ago
 	const float2 k = float2(AstraWarpTan.x * BUFFER_WIDTH * BUFFER_RCP_HEIGHT, AstraWarpTan.x);
