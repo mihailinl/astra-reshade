@@ -17,10 +17,22 @@ her animation set throws the dress change's smoke on them (astra-companion `feat
 her old picture where it was across the jump (`carry.h`).
 ReShade (the add-on build) and `astra.addon64` are installed as for any game (the repo's README, *Install*).
 
+**Cyberpunk 2077 is made for DLSS only**: choose DLSS in the game's graphics settings. Only then is she drawn into the
+upscaler's input and smoothed with the rest of the picture. The game links FSR 2.1 in and calls XeSS in a way the add-on
+does not catch: with either, or with no upscaler, she is drawn over the finished picture, over the game's interface too,
+and thin leaves in front of her may shimmer.
+
+**Her size** as the player sets it in Astra, 50 to 200 % (`astra_provider_size`; `Sized` in `common/follow.hpp`, the laws of
+the other games). At 100 % nothing of the walk below changes. A small one's paces shrink with her, and far behind she
+hurries, up to 1.5 times her run, when that brings her back; after a V who walks on at his 3.5 m/s a 50 % Astra stays
+behind and is put beside him past 30 m. A big one's paces grow by the root of her size, and her distances with it - or
+she keeps the usual ones where a wall is in the way. A change comes in at 1.5 a second. In a car's seat she is never
+bigger than 100 % (the roof), and the prompt to pet her comes only at 80 to 130 %, where V's hand gets to her head.
+
 | | Cyberpunk 2077 (`cyberpunk/`) | The Witcher 3 (`witcher3/`) |
 |---|---|---|
 | game build | 2.51 (the measurements below are 2.5's), DX12, `bin\x64\Cyberpunk2077.exe` | Remastered 5.02, DX12, `bin\x64_dx12\witcher3.exe` |
-| how the data is read | a RED4ext plugin (`AstraRED4.dll`) calls the game's RTTI: `GetCameraSystem`, the player's `GetWorldTransform`, blackboards (`UI_System.IsInMenu`), the mounting system | a script mod (`mod/modAstra`, one new `local` script, no Script Merger) writes 96 floats with a marker every tick (the marker's last value names the layout: a script from before her feet, 64 floats, is told apart in the log - install the mod and the provider from one release); `AstraW3.addon64` finds that array in the game's memory once and reads it at every Present |
+| how the data is read | a RED4ext plugin (`AstraRED4.dll`) calls the game's RTTI: `GetCameraSystem`, the player's `GetWorldTransform`, blackboards (`UI_System.IsInMenu`), the mounting system | a script mod (`mod/modAstra`, one new `local` script, no Script Merger) writes 201 floats with a marker every tick (the marker's last value names the layout: a script from before her feet, 64 floats, is told apart in the log - install the mod and the provider from one release); `AstraW3.addon64` finds that array in the game's memory once and reads it at every Present |
 | needs | [RED4ext](https://github.com/WopsS/RED4ext) (MIT) 1.32.0 or later in the game: the first for 2.51 | nothing but ReShade |
 | camera | position + orientation; the vertical FOV `GetActiveCameraFOV` (51 on foot, 69 in a car's third person) | the camera director's position + axes; the vertical FOV from the camera's own projection of a probe point (`WorldVectorToViewRatio`): `GetFov` disagrees with it on foot |
 | near plane (measured) | 0.02 m | 0.2 m (the camera component's `nearPlane` enum reads 2) |
@@ -93,7 +105,7 @@ RED4ext stays at uninstall while other plugins load through it. The plugin's fol
 Her pack for the game (`cyberpunk/animpack/`: her glitches, her car seat, her moves by V) goes to the companion through
 `${astra_pack_inbox}`: `tools/astrapack.py` packs it as a CONTENT BUNDLE, the only `.astrapack` the launcher and the
 catalogue take (the pack's files, then `astrachar.json` last with every file's digest: the shape the companion's own
-export writes), declared as the release's `[[integration.content]]` (MIT AND CC0-1.0: our rows, Quaternius' clips). It
+export writes), declared as the release's `[[integration.content]]` (MIT; the credit names the CC0 library its clips were made from, its licences are in the zip). It
 carries `animpack.toml` and the files its rows name, and claims the pack for the release's own integration id (a test
 release's `GI_ID` too: the companion holds an inbox archive to the integration whose folder it is in). The companion
 imports it and deletes the file; a higher `version` replaces it in place, and an uninstall's tombstone trashes it.
