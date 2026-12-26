@@ -651,8 +651,6 @@ inline bool pick_roam(Her &s, const Player &p)
 	const bool watched = s.rest.watched() && p.has_eye, out = out_of_picture(s, p);
 	s.rest.into = out ? s.rest.into + 1 : 0;
 	const bool framed = watched && s.rest.into <= rest::PICTURE_TRIES;
-	if (s.rest.into > rest::PICTURE_TRIES)
-		s.rest.into = rest::PICTURE_TRIES - 1; // any stroll now, and from there into it again
 	const bool stuck = (framed && out) || at_his_lens(s, p); // (or none in it she can walk straight to)
 	const double side = picture_side(p);
 	const int tries = stuck ? 200 : framed ? 80 : p.has_lens ? 40 : 12;

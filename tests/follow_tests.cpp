@@ -597,6 +597,42 @@ static void watched(const Player &cp, const Player &w3)
 				std::printf("he stands, %s%s, x%.0f: out of the picture %.2f%% of the time from 30 s on, %.0f s at most\n", v.name, off_map ? ", no way known" : "", haste, 100 * out / all, longest);
 				CHECK(out < all * (haste > 1 ? 0.07 : 0.02), "%s: out of his picture %.1f%% of the time", v.name, 100 * out / all);
 			}
+	// he faces a wall a metre off and she is behind him: a few tries, then strolls as seldom as ever - and into his picture
+	// once he turns to where there is a way
+	{
+		int begun = 0, turned_to = 0;
+		const int runs = 24;
+		for (uint32_t seed = 1; seed <= runs; ++seed)
+		{
+			Away a(cp, seed * 7127u);
+			a.room.boxes = { { 1.0, -50, 1.2, 50, 3 } };
+			a.s.placed = true, a.s.x = -2.2, a.s.y = 0.3, a.s.yaw = 0;
+			double stuck = 0;
+			Mode was = a.s.mode;
+			const auto live = [&](double seconds, bool count) {
+				for (double end = a.t + seconds; a.t < end;)
+				{
+					const bool blocked = a.s.goal_x > 0.8 && std::hypot(a.s.goal_x - a.s.x, a.s.goal_y - a.s.y) > 0.3;
+					stuck = blocked ? stuck + a.dt : 0;
+					a.p.has_way = blocked, a.p.way_x = a.s.x, a.p.way_y = a.s.y, a.p.way_stuck = stuck > 2;
+					if (a.p.way_stuck)
+						stuck = 0;
+					a.frame();
+					begun += count && a.s.mode == Mode::Roam && was != Mode::Roam;
+					was = a.s.mode;
+				}
+			};
+			looks(a.p, 0, 0);
+			live(60, false);
+			live(240, true);
+			looks(a.p, 120, 0);
+			live(40, false);
+			turned_to += in_picture(a.p, a.s.x, a.s.y);
+		}
+		std::printf("he faces a wall: %.1f strolls a minute after the first; %d of %d in his picture 40 s after he turned\n", begun / (runs * 4.0), turned_to, runs);
+		CHECK(begun < runs * 4 * 5, "she paces behind him: %.1f strolls a minute", begun / (runs * 4.0));
+		CHECK(turned_to >= runs - 3, "%d of %d", turned_to, runs);
+	}
 	// back at the lens: he turns his view, runs off, walks off past where she comes along, or her engine knows no wave
 	for (const Player &like : { cp, w3 })
 		for (int what = 0; what < 4; ++what)
@@ -759,6 +795,7 @@ static void rests(Player cp, Player w3)
 					CHECK(std::hypot(a.p.x - a.s.x, a.p.y - a.s.y) < 12, "%s %u: she stayed behind, %.1f m", word, seed, std::hypot(a.p.x - a.s.x, a.p.y - a.s.y));
 				CHECK(a.moved_down < 1e-6, "%s %u: she slid %.3f m", word, seed, a.moved_down);
 			}
+	// (boards all of one height, 0.35 m apart, would be a floor to the rays: these are not level)
 	// nowhere: a floor with a pit all round, clutter everywhere, a lens in a corner - she strolls as ever, and says nothing
 	for (uint32_t seed = 1; seed <= 10; ++seed)
 	{

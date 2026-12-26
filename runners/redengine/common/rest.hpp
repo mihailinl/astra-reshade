@@ -33,7 +33,7 @@ constexpr double WAVES_FOR = 4.8; // s: he came back while she knocked, and does
 // He stands this long without moving his view: she is where he sees her. Her strolls and her rests are in his picture -
 // this part of its half width, no less and no more than so many degrees to a side - and she comes into it when she is not.
 constexpr double WATCHES = 10.0, PICTURE = 0.8, PICTURE_LEAST = 15.0, PICTURE_MOST = 45.0;
-constexpr int PICTURE_TRIES = 6; // no way into it after so many strolls: any stroll
+constexpr int PICTURE_TRIES = 6; // no way into it after so many strolls (he faces a wall): strolls as ever, until he looks elsewhere
 
 // Before a lens (at her usual size): this far from it, or farther where a lens over her would see nothing of her - her feet
 // stay on the ground, so the top of her head is no lower than so many degrees under the middle of its picture.
@@ -168,7 +168,7 @@ struct State
 			visit_since = -1;
 		if (!stands || !known || std::fabs(std::remainder(view_now - view, 360.0)) > TURNED ||
 			std::fabs(tilt_now - tilt) > TURNED || std::hypot(x - at_x, y - at_y) > STEPPED)
-			away_for = 0, view = view_now, tilt = tilt_now, at_x = x, at_y = y, known = true;
+			away_for = 0, into = 0, view = view_now, tilt = tilt_now, at_x = x, at_y = y, known = true;
 		else
 			away_for += dt;
 	}
