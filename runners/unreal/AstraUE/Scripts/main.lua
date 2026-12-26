@@ -1255,12 +1255,17 @@ end
 --- sixth moment of his standing).
 --- Nor, farther off than he is, behind his own back: PICTURE_HIDES to either side of the camera's line to him, at his
 --- distance from it, he covers her.
---- Through his own eyes: once he has stood FRAMED_AFTER, his view still, she strolls and rests where he sees her, within
+--- Through his own eyes, while he stands: a stroll ends where he sees her as he looks when it begins (M.looks_on: waiting
+--- for FRAMED_AFTER, she set out behind his back in the seconds after he had turned, and was back 15-22 s later). Once he
+--- has stood FRAMED_AFTER, his view still, she rests there too, and comes into it. "There" is within
 --- FRAME_PART of the picture's half to a side - no narrower and no wider than FRAME_LEAST and FRAME_MOST degrees (a scope;
 --- a picture so wide that its side is no place to look at). FRAME_UNKNOWN: the half (degrees) of a picture nobody measured.
 M.FRAMED_AFTER, M.FRAME_PART, M.FRAME_LEAST, M.FRAME_MOST, M.FRAME_UNKNOWN = 10.0, 0.8, 15.0, 45.0, 45.0
+function M.looks_on(s, p, ds)
+    return p.lens ~= nil and (s.away_for or 0) > 0 and not M.filmed(p, ds)
+end
 function M.framed(s, p, ds)
-    return p.lens ~= nil and (s.away_for or 0) >= M.FRAMED_AFTER and not M.filmed(p, ds)
+    return (s.away_for or 0) >= M.FRAMED_AFTER and M.looks_on(s, p, ds)
 end
 --- How far to a side of the middle she is still in the picture, degrees. `tan_h`: of the picture's half, across.
 function M.frame_half(tan_h)
@@ -1295,17 +1300,18 @@ function M.clears_lens(s, p, x, y, ds)
     return hypot(s.x + sx * u - cx, s.y + sy * u - cy) >= math.min(hypot(s.x - cx, s.y - cy), M.PICTURE_CLEAR * ds) - 5
 end
 
---- A place where he sees her, whichever way he looks on: filmed from behind him, or through his own eyes.
-function M.in_view(s, p, x, y, ds)
-    return M.stroll_in_picture(s, p, x, y, ds) and (not M.framed(s, p, ds) or M.in_frame(p, x, y))
+--- A place where he sees her, whichever way he looks on: filmed from behind him, or through his own eyes. `stroll`: a
+--- stroll is picked (M.looks_on; else M.framed).
+function M.in_view(s, p, x, y, ds, stroll)
+    return M.stroll_in_picture(s, p, x, y, ds) and (not (stroll and M.looks_on or M.framed)(s, p, ds) or M.in_frame(p, x, y))
 end
 
 --- Whether nothing of the level stands between his camera and her at (x, y), her feet at `z`: a building he is in, a car
 --- or a rock may cover a place that is inside the picture (Astroneer: he in the shelter, she sat behind it). `sees`: the
---- look along that line (x, y, z of its end), nil where there is none to ask. `up`: her chest there, over her feet.
+--- look along that line (x, y, z of its end), nil where there is none to ask. `up`: her chest there, over her feet. `stroll`: as in M.in_view.
 M.CHEST_SITTING, M.CHEST_STANDING = 60.0, 120.0
-function M.in_sight(s, p, sees, x, y, z, up, ds)
-    if sees == nil or not (M.filmed(p, ds) or M.framed(s, p, ds)) then return true end
+function M.in_sight(s, p, sees, x, y, z, up, ds, stroll)
+    if sees == nil or not (M.filmed(p, ds) or (stroll and M.looks_on or M.framed)(s, p, ds)) then return true end
     return sees(x, y, z + up * math.max(1, s.scale or 1)) ~= false
 end
 
@@ -1349,8 +1355,8 @@ end
 --- A spot to stroll to: around him, out of his personal space, within roam_radius, more often where he looks (60 %:
 --- within 75 degrees of it), at least 1.5 m from where she stands, and never one whose straight way passes inside his
 --- personal space (round him, not through him: Unity's capsule slid round his collider, here nothing stands for him).
---- In the picture, when he is filmed from behind (M.stroll_in_picture) or has stood looking through his own eyes
---- (M.framed): most spots are not, so more are drawn. Through his own eyes any other will do once FRAMED_LOOKS in it were
+--- In the picture, when he is filmed from behind (M.stroll_in_picture) or stands looking through his own eyes
+--- (M.looks_on): most spots are not, so more are drawn. Through his own eyes any other will do once FRAMED_LOOKS in it were
 --- no good, if she stands outside it already: he may look at a wall. And in sight (M.in_sight, of ROAM_LOOKS of them):
 --- with none in sight she takes the first rather than stand hidden, and stays where he sees her now. A wall on the way is
 --- the sweep's (and the stuck rule's: the stroll just ends). `only`: in the picture or nowhere (come_step).
@@ -1358,7 +1364,7 @@ M.ROAM_LOOKS, M.FRAMED_LOOKS = 12, 6
 local function pick_roam(s, p, keep, roam_radius, ds, only)
     local nearer = math.max(keep * 1.2, 100 * ds)
     if roam_radius <= nearer then return false end
-    local filmed, framed = M.filmed(p, ds), M.framed(s, p, ds)
+    local filmed, framed = M.filmed(p, ds), M.looks_on(s, p, ds)
     local seen = framed and M.in_frame(p, s.x, s.y)
     local half = framed and M.frame_half(p.lens.tan_h) or 0
     local looks, hx, hy = 0, nil, nil -- (hx, hy: the first that was fit but for the sight)
@@ -1375,7 +1381,7 @@ local function pick_roam(s, p, keep, roam_radius, ds, only)
             if inside then looks = looks + 1 end
             if clear and M.stroll_in_picture(s, p, x, y, ds) then
                 if not inside then looks = looks + 1 end
-                if (framed and not inside) or M.in_sight(s, p, p.sees, x, y, s.ground or s.z, M.CHEST_STANDING, ds) then
+                if (framed and not inside) or M.in_sight(s, p, p.sees, x, y, s.ground or s.z, M.CHEST_STANDING, ds, true) then
                     s.roam_x, s.roam_y = x, y
                     looks = -1
                     break
@@ -1386,7 +1392,7 @@ local function pick_roam(s, p, keep, roam_radius, ds, only)
         end
     end
     if looks >= 0 then
-        if hx == nil or (M.in_view(s, p, s.x, s.y, ds) and M.in_sight(s, p, p.sees, s.x, s.y, s.ground or s.z, M.CHEST_STANDING, ds)) then return false end
+        if hx == nil or (M.in_view(s, p, s.x, s.y, ds, true) and M.in_sight(s, p, p.sees, s.x, s.y, s.ground or s.z, M.CHEST_STANDING, ds, true)) then return false end
         s.roam_x, s.roam_y = hx, hy
     end
     s.roam_speed = stroll_pace(s)
