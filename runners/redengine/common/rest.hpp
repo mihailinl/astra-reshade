@@ -30,8 +30,9 @@ constexpr double TURN_BACK = 160.0; // degrees/s
 constexpr double LOOK_FOR = 6.0;  // s the game may take to answer about places
 constexpr double WAVES_FOR = 4.8; // s: he came back while she knocked, and does not go: she waves to him, then steps aside
 
-// He stands this long without moving his view: she is where he sees her. Her strolls and her rests are in his picture -
-// this part of its half width, no less and no more than so many degrees to a side - and she comes into it when she is not.
+// He stands this long without moving his view: she is where he sees her, and comes into his picture when she is not. Her
+// rests end in it - in this part of its half width, no less and no more than so many degrees to a side - and her strolls,
+// these from the moment he stands still.
 constexpr double WATCHES = 10.0, PICTURE = 0.8, PICTURE_LEAST = 15.0, PICTURE_MOST = 45.0;
 constexpr int PICTURE_TRIES = 6; // no way into it after so many strolls (he faces a wall): strolls as ever, until he looks elsewhere
 

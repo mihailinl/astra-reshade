@@ -616,13 +616,15 @@ inline double off_view(const Player &p, double x, double y)
 }
 inline bool in_picture(const Player &p, double x, double y) { return off_view(p, x, y) <= picture_side(p); }
 
-/// He stands and looks one way, and she is not where he looks: half way from where her strolls end to the picture's edge
-/// (at one line, his breath moved it past her and back).
-inline bool out_of_picture(const Her &s, const Player &p)
+/// She is not where he looks: half way from where her strolls end to the picture's edge (at one line, his breath moved it
+/// past her and back).
+inline bool off_picture(const Her &s, const Player &p)
 {
 	const double side = picture_side(p);
-	return s.rest.watched() && off_view(p, s.x, s.y) > std::max((side + p.half_wide) / 2, side + 2);
+	return off_view(p, s.x, s.y) > std::max((side + p.half_wide) / 2, side + 2);
 }
+/// ...and he has stood so long, looking one way: she comes into it.
+inline bool out_of_picture(const Her &s, const Player &p) { return s.rest.watched() && off_picture(s, p); }
 
 /// She stands between the lens and him: every way into the picture leads through his personal space.
 inline bool at_his_lens(const Her &s, const Player &p)
@@ -640,7 +642,8 @@ inline bool round_him(const Her &s, const Player &p, double x, double y)
 
 /// A spot to stroll to: around him, out of his personal space, within roam_radius, more often where he looks (60%:
 /// within 75° of it), at least 1.5 m from where she stands, in the picture (stroll_in_picture). While he stands and looks
-/// one way it is in his picture (rest::WATCHES); from behind his back, with him in between, she comes round him first.
+/// one way it is in his picture, from the first moment on: one begun before rest::WATCHES led her behind his back, and she
+/// was out of it for 22 s. From there, with him in between, she comes round him first.
 /// Whether it is free and how to get there is the game's word (has_free_spot, find_way) on the next frames, as for any
 /// goal of hers.
 inline bool pick_roam(Her &s, const Player &p)
@@ -648,9 +651,9 @@ inline bool pick_roam(Her &s, const Player &p)
 	const double nearer = std::max(p.keep * 1.2, 1.0);
 	if (p.roam_radius <= nearer)
 		return false;
-	const bool watched = s.rest.watched() && p.has_eye, out = out_of_picture(s, p);
-	s.rest.into = out ? s.rest.into + 1 : 0;
-	const bool framed = watched && s.rest.into <= rest::PICTURE_TRIES;
+	const bool calm = s.rest.away_for > 0 && p.has_eye, out = calm && off_picture(s, p);
+	s.rest.into = out_of_picture(s, p) ? s.rest.into + 1 : 0;
+	const bool framed = calm && s.rest.into <= rest::PICTURE_TRIES;
 	const bool stuck = (framed && out) || at_his_lens(s, p); // (or none in it she can walk straight to)
 	const double side = picture_side(p);
 	const int tries = stuck ? 200 : framed ? 80 : p.has_lens ? 40 : 12;

@@ -706,6 +706,105 @@ static void watched(const Player &cp, const Player &w3)
 
 static double off_angle(double a, double b) { return std::fabs(wrap180(a - b)); }
 
+/// Where a stroll of hers ends, by what he does: he stands and looks one way, he walks or turns, he faces a wall.
+static void strolls_end(const Player &cp, const Player &w3)
+{
+	for (const Player *like : { &cp, &w3 })
+		for (double off : { 0.0, 100.0, 180.0 }) // she stands so far off the middle of his view
+		{
+			const double back = like->has_lens ? 2.5 : 0;
+			int in[4] = {}, picked[4] = {};
+			for (uint32_t seed = 1; seed <= 400; ++seed)
+				for (int how = 0; how < 4; ++how)
+				{
+					Player p = *like;
+					p.has_eye = true;
+					looks(p, 0, back);
+					Her s;
+					s.rng = seed * 7127u, s.placed = true;
+					s.x = p.x + std::cos(off * PI / 180) * 2.6, s.y = p.y + std::sin(off * PI / 180) * 2.6;
+					// he walks or turns his view; has only just stopped; has stood; and has, but nothing in his picture was free
+					s.rest.away_for = how == 0 ? 0 : how == 1 ? 0.1 : 20, s.rest.into = how == 3 ? astra::rest::PICTURE_TRIES : 0;
+					if (pick_roam(s, p))
+						++picked[how], in[how] += in_picture(p, s.roam_x, s.roam_y);
+				}
+			CHECK(picked[0] > 300 && in[0] < picked[0] * 0.95, "%.0f: he walks: %d of %d strolls in his picture", off, in[0], picked[0]);
+			if (off < 1)
+				CHECK(picked[1] > 100 && in[1] == picked[1], "he stops, she in his picture: %d of %d strolls stay in it", in[1], picked[1]);
+			else // (else on her way round him)
+				CHECK(in[1] > in[0] || off > 150, "%.0f: he stops: %d of %d strolls lead into his picture", off, in[1], picked[1]);
+			CHECK(in[1] == in[2] && picked[1] == picked[2], "%.0f: a moment or 20 s: %d and %d", off, in[1], in[2]);
+			CHECK(off < 1 || (picked[3] > 300 && in[3] < picked[3] * 0.95), "%.0f: nothing free in it: %d of %d", off, in[3], picked[3]);
+		}
+}
+
+/// He has turned and stands: she is in his picture from 10 s on, soon and on a short way, wherever the turn left her - on
+/// open ground, facing a wall, with a wall to one side. Shut in with nowhere to stand in it, she does not pace about.
+static void turned(const Player &cp, const Player &w3)
+{
+	struct Scene
+	{
+		const char *name;
+		double ahead, left; // m from him to a wall across his view, and to one along it (his view after the turn)
+	};
+	for (const Player *like : { &cp, &w3 })
+		for (const Scene &c : { Scene{ "open ground", 1e9, 1e9 }, Scene{ "a wall 3 m ahead", 3, 1e9 }, Scene{ "a wall 1 m ahead", 1, 1e9 }, Scene{ "a wall to his left", 1e9, 1.2 }, Scene{ "a corner", 1, 1.2 } })
+			for (double by : { 90.0, -90.0, 180.0 })
+			{
+				const double back = like->has_lens ? 2.5 : 0, dt = 1 / 60.0;
+				double out = 0, all = 0, longest = 0, came = 0, nearest = 1e9, whole = 0;
+				int strolls = 0, never = 0, late = 0;
+				const int runs = 60;
+				const auto free = [&](double x, double y) { return x < c.ahead - 0.4 && y < c.left - 0.4; };
+				for (uint32_t seed = 1; seed <= runs; ++seed)
+				{
+					Away a(*like, seed * 7127u);
+					a.p.waves = true, a.dt = dt;
+					Mode was = a.s.mode;
+					const auto live = [&](double seconds, bool count) {
+						double now = 0, in_at = -1;
+						for (double t = 0; t < seconds; t += dt)
+						{
+							// a goal in a wall: the nearest free place to it (the navmesh), or one round him (a parked car's law)
+							double x = 0, y = 0;
+							nominal_spot(a.s, a.p, x, y);
+							a.p.has_free_spot = false;
+							if (!free(x, y) && like->has_lens)
+								a.p.has_free_spot = true, a.p.free_x = std::min(x, c.ahead - 0.45), a.p.free_y = std::min(y, c.left - 0.45);
+							else if (!free(x, y))
+								a.p.has_free_spot = free_spot_around(a.s, a.p, free, a.p.free_x, a.p.free_y);
+							a.frame();
+							if (!count)
+								continue;
+							strolls += a.s.mode == Mode::Roam && was != Mode::Roam, was = a.s.mode;
+							nearest = std::min(nearest, std::hypot(a.s.x - a.p.x, a.s.y - a.p.y));
+							const bool off = off_view(a.p, a.s.x, a.s.y) > like->half_wide;
+							in_at = in_at < 0 && !off ? t : in_at, whole += off ? dt : 0;
+							if (t < 10)
+								continue;
+							all += dt, out += off ? dt : 0, now = off ? now + dt : 0, longest = std::max(longest, now);
+						}
+						if (count)
+							came += in_at < 0 ? seconds : in_at, never += in_at < 0, late += in_at > 18;
+					};
+					if (c.ahead < 1e8)
+						a.room.boxes.push_back({ c.ahead, -50, c.ahead + 1, 50, 3 });
+					if (c.left < 1e8)
+						a.room.boxes.push_back({ -50, c.left, 50, c.left + 1, 3 });
+					looks(a.p, by, back), live(25 + seed * 0.37, false);
+					looks(a.p, 0, back), live(40, true);
+				}
+				std::printf("he turned %4.0f, %s, %-18s: out of the picture %4.1f%% of 40 s, %4.1f%% of the time from 10 s on, %4.1f s at most; in it after %4.1f s, after 18 s in %d of %d, never in %d; %.1f strolls a minute, %.2f m from him at least\n",
+					by, like->has_lens ? "w3" : "cp", c.name, 100 * whole / (runs * 40.0), 100 * out / all, longest, came / runs, late, runs, never, strolls * 60.0 / 40 / runs, nearest);
+				if (c.ahead > 1.5 && c.left > 1e8)
+				{
+					CHECK(never == 0, "she never came into his picture");
+					CHECK(std::fabs(by) > 90 || longest < 8, "out of it for %.1f s, he looking one way for 10 s and more", longest);
+				}
+				CHECK(nearest > 0.9, "%.2f m from him", nearest);
+			}
+}
+
 /// While he is away from the keyboard: what, where, how often, and what ends it. `cp`: through his own eyes; `w3`: from
 /// behind him.
 static void rests(Player cp, Player w3)
@@ -836,7 +935,7 @@ static void rests(Player cp, Player w3)
 	{
 		Away a(cp, seed * 31u);
 		for (int i = -16; i <= 16; ++i)
-			a.room.boxes.push_back({ i * 0.35, -6, i * 0.35 + 0.1, 6, i % 2 ? 0.5 : 0.62 });
+			a.room.boxes.push_back({ i * 0.35, -6, i * 0.35 + 0.1, 6, 0.4 + 0.11 * ((i + 16) * 3 % 5) }); // (no two lids near at one height: a comb of two passed for a floor in one run of nine)
 		a.s.rest.only = seed % 2 ? Kind::Floor : Kind::Lie, a.s.rest.haste = 10;
 		a.run(120);
 		CHECK(a.said.empty(), "she sat down among the boxes");
@@ -888,6 +987,8 @@ static void rests(Player cp, Player w3)
 	}
 	(void)bad;
 	watched(cp, w3);
+	strolls_end(cp, w3);
+	turned(cp, w3);
 }
 
 int main()
