@@ -732,7 +732,7 @@ void frame()
 		// (the probe point is 10 m ahead and 1 m up: its view y is 0.1 / the view's half height)
 		const bool known = g_addon.camera_moved && g_addon.camera_moved(rows, &aspect) == 1 && std::fabs(s[kProbe + 1]) > 1e-4f &&
 			astra::early::went(rows, aspect, 0.1f / std::fabs(s[kProbe + 1]), g_set.near_m, went);
-		g_turn.pick(s, g_addon.draws() != 0, g_addon.camera_moved != nullptr, known ? &went : nullptr);
+		g_turn.pick(s, g_addon.draws() != 0, known ? &went : nullptr);
 	}
 	const bool stalled = now_ms - g_seq_moved_at > 400;
 	if (stalled && now_ms - g_seq_moved_at > 5000)

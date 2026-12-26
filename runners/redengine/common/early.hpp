@@ -67,6 +67,7 @@ namespace astra::early
 	{
 		static constexpr int kWindow = 16, kMost = 12, kFar = 3;
 		static constexpr int kAgree = 3;                          // so many pictures in a row have to say it
+		static constexpr int kForget = 3000;                      // pictures the game's camera may be unknown (a menu)
 		static constexpr float kSame = 0.0005f, kOther = 0.0015f; // tangents: about half a pixel of 1440 lines, and two
 
 		unsigned pictures = 0, held = 0, late = 0, missed = 0, moved = 0, compared = 0, told = 0;
@@ -82,10 +83,13 @@ namespace astra::early
 		/// s: the whole block, its tick's record whole; draws: this is asked for a picture the game draws, not for one that
 		/// frame generation makes of it (it is asked for both; those do not count). Puts the record that is this picture's
 		/// turn in the tick's place. A script that keeps none, a load, a pause: the tick's own, or the nearest there is.
-		/// tells: the add-on can say how the game's camera went (camera): NULL when it does not know it of this picture. One
-		/// that cannot: the ticks alone are gone by.
-		void pick(float *s, bool draws, bool tells = false, const Went *camera = nullptr)
+		/// camera: how the game's went to this picture, NULL when that is not known. Never known, or not any more (an older
+		/// add-on, a game without Streamline's upscaler): the ticks alone are gone by.
+		void pick(float *s, bool draws, const Went *camera = nullptr)
 		{
+			if (draws)
+				unknown = camera ? 0 : std::min(unknown + 1, kForget);
+			const bool tells = unknown < kForget;
 			const float tick = s[kNumber];
 			if (const float *k = kept(s, tick); k && tick != checked)
 				checked = tick, compare(k, s);
@@ -109,7 +113,7 @@ namespace astra::early
 				if (const int by = !tells ? drift() : camera ? off(s, want, *camera) : 0; by != 0)
 					want = after(want, by), ++moved, seen = 0;
 				ahead = lead < 0 ? ahead + 1 : 0;
-				if (tells && ahead >= kAgree) // pictures went on without ticks (a pause)
+				if (tells && ahead >= kAgree) // pictures went on without ticks (a pause, a script that is late): not ahead of them
 					want = newest, ahead = agree = 0;
 				if (apart(shown, want) > 0 && apart(shown, want) <= kFar)
 					want = shown; // never back
@@ -138,7 +142,7 @@ namespace astra::early
 		float last = 0.0f, shown = 0.0f; // the record the last picture was owed, and got
 		float checked = 0.0f;
 		int leads[kWindow] = {}, seen = 0;
-		int says = 0, agree = 0, ahead = 0;
+		int says = 0, agree = 0, ahead = 0, unknown = kForget;
 
 		static bool whole(const float *k)
 		{

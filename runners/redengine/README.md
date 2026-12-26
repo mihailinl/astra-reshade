@@ -22,6 +22,11 @@ upscaler's input and smoothed with the rest of the picture. The game links FSR 2
 does not catch: with either, or with no upscaler, she is drawn over the finished picture, over the game's interface too,
 and thin leaves in front of her may shimmer.
 
+**The Witcher 3 is best with DLSS.** Which of the script's cameras a picture is drawn with, its ticks do not say; the game
+tells it to DLSS (`astra_provider_camera_moved`, `common/early.hpp`), and with it she stands where she stands while the camera
+turns, with frame generation and without. With another upscaler or none she goes by the ticks: she may be a frame behind the
+picture then, and slide a little while the camera turns fast. That was not measured.
+
 **Her size** as the player sets it in Astra, 50 to 200 % (`astra_provider_size`; `Sized` in `common/follow.hpp`, the laws of
 the other games). At 100 % nothing of the walk below changes. A small one's paces shrink with her, and far behind she
 hurries, up to 1.5 times her run (at 50 %: 3.9 m/s, V's ordinary pace is 3.5), when that brings her back; beside him she

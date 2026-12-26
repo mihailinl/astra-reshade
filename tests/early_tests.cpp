@@ -145,7 +145,7 @@ namespace
 			{"without it, the processor busy: the tick's own", [](int) { return 1; }, true},
 			{"without it: now the one, now the other", [](int n) { return n * 7 % 10 < 4 ? 1 : 0; }, true},
 			{"it changes on the way", [](int n) { return n / 400 % 2; }, true},
-			{"an add-on without the word", [](int) { return 0; }, false},
+			{"a game that never says it: by the tick, as before", [](int) { return 0; }, false},
 		};
 		for (const Case &c : cases)
 		{
@@ -163,17 +163,45 @@ namespace
 				Went went;
 				expect(astra::early::went(rows, float(kAspect), float(kTan), float(kNear), went), "a matrix that says it");
 				std::copy(s.b, s.b + kEnd, block);
-				t.pick(block, true, c.tells, c.tells ? &went : nullptr);
+				t.pick(block, true, c.tells ? &went : nullptr);
 				wrong += n > 60 && block[kNumber] != float(n + 1);
 				back += block[kNumber] < was;
 				was = block[kNumber];
 				if (n % 3 == 0) // a picture made by frame generation: it counts for nothing
-					std::copy(s.b, s.b + kEnd, block), t.pick(block, false, c.tells);
+					std::copy(s.b, s.b + kEnd, block), t.pick(block, false);
 			}
 			if (c.tells ? wrong != 0 : wrong != 2939)
 				std::printf("  %s: %d of 2939 pictures by another frame's camera\n", c.what, wrong);
 			expect(c.tells ? wrong == 0 : wrong == 2939, c.what);
 			expect(back == 0, "never back");
+		}
+
+		// the game says it, and then never again (another upscaler chosen): soon as one that never did, picture by picture;
+		// and says it again: right again
+		for (const int more : {0, 1})
+		{
+			Eye eye;
+			Script s;
+			Turn t, never;
+			float block[kEnd], other[kEnd];
+			int at = 0, wrong = 0, apart = 0;
+			const int off = 1000, on = off + Turn::kForget + 1500;
+			for (int n = 1; n < on + 1000; ++n)
+			{
+				while (at < n + more)
+					s.tick(++at), eye.end(s, at);
+				float rows[16];
+				eye.rows(n, rows);
+				Went went;
+				astra::early::went(rows, float(kAspect), float(kTan), float(kNear), went);
+				const bool says = n < off || n >= on;
+				std::copy(s.b, s.b + kEnd, block), std::copy(s.b, s.b + kEnd, other);
+				t.pick(block, true, says ? &went : nullptr), never.pick(other, true);
+				wrong += (n > 60 && n < off + Turn::kForget - 1 || n > on + 60) && block[kNumber] != float(n + 1);
+				apart += n > off + Turn::kForget + 40 && n < on && block[kNumber] != other[kNumber];
+			}
+			expect(wrong == 0, "while it is said, and in a menu after: right");
+			expect(apart == 0, "never said again: as before");
 		}
 
 		// a menu: the script stands, the pictures go on and say nothing; after it her place is right again within a second of
@@ -195,11 +223,11 @@ namespace
 				Went went;
 				astra::early::went(rows, float(kAspect), float(kTan), float(kNear), went);
 				std::copy(s.b, s.b + kEnd, block);
-				t.pick(block, true, true, &went);
+				t.pick(block, true, &went);
 				wrong += i > 45 && block[kNumber] != float(n + 1);
 			}
 			for (int i = 0; i < 200; ++i)
-				std::copy(s.b, s.b + kEnd, block), t.pick(block, true, true, nullptr);
+				std::copy(s.b, s.b + kEnd, block), t.pick(block, true, nullptr);
 			shown = at;
 		}
 		expect(wrong == 0, "after a menu: right again");
@@ -216,7 +244,7 @@ namespace
 			Went went;
 			astra::early::went(rows, float(kAspect), float(kTan), float(kNear), went);
 			std::copy(s.b, s.b + kEnd, block);
-			t.pick(block, true, true, &went);
+			t.pick(block, true, &went);
 		}
 		expect(t.moved <= moved + 1 && t.told <= told + 4, "a camera that stands says nothing");
 	}
