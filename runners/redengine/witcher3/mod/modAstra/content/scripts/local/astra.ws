@@ -1,10 +1,11 @@
 // Astra in The Witcher 3 (astra-reshade, runners/redengine/witcher3): every frame this hands the game's camera and the
-// player to AstraW3.addon64, through an array of 128 floats the provider finds in the game's memory by its first four
+// player to AstraW3.addon64, through an array of 200 floats the provider finds in the game's memory by its first four
 // values (a marker no game value has). The provider writes back where she stands ([28..30]); the script answers with
 // the ground's height there ([31], [32]). A new file only, no vanilla script overridden: it needs no Script Merger.
 //
-//  [0..3]   the marker 1234.5, -8765.25, 31337, -2718.5      [4]  the frame's number (first)   [95] the same (last)
-//           (the marker's last value names this layout: the 64-float one before her feet ended it with -2718.75)
+//  [0..3]   the marker 1234.5, -8765.25, 31337, -2718.25     [4]  the frame's number (first)   [95] the same (last)
+//           (the marker's last value names this layout: the 64-float one before her feet ended it with -2718.75, the one of 128
+//           before the kept records with -2718.5)
 //  [5..7]   camera position (world: metres, Z up)           [8..10] its forward   [11..13] its up   [14] GetFov()
 //  [15..17] the player's position   [18..20] his forward    [21..23] his velocity (m/s)
 //  [24]     flags: 1 paused, 2 loading screen, 4 dialogue or cutscene, 8 free camera, 16 on a horse, 32 in a boat,
@@ -35,6 +36,8 @@
 //  [88]     his region (AstraAreaCode: the journal's area, Velen told apart from Novigrad's No Man's Land)
 //  [89]     how many objectives he tracked this script saw done since it started (AstraGoalWatch; a load starts it at 0)
 //  [90]     1: [86..89] are written (a script from before Astra Link leaves them 0: no health of 0 is a death then)
+//  [96..199] the last four records, 26 floats each, record n in the place n % 4: its number, [5..27], [61], the number again;
+//           the newest is the next tick's, written at the end of this frame (AstraEarly)
 
 @addField(CR4Player)
 var astraOut : array<float>;
@@ -95,10 +98,10 @@ var astraPrevLooks : int;
 {
 	var i : int;
 
-	if (astraOut.Size() != 128)
+	if (astraOut.Size() != 200)
 	{
 		astraOut.Clear();
-		for (i = 0; i < 128; i += 1)
+		for (i = 0; i < 200; i += 1)
 		{
 			astraOut.PushBack(0.0);
 		}
@@ -106,7 +109,7 @@ var astraPrevLooks : int;
 	astraOut[0] = 1234.5;
 	astraOut[1] = -8765.25;
 	astraOut[2] = 31337.0;
-	astraOut[3] = -2718.5;
+	astraOut[3] = -2718.25;
 	astraGroundGroups.Clear();
 	astraGroundGroups.PushBack('Terrain');
 	astraGroundGroups.PushBack('Static');
@@ -115,17 +118,19 @@ var astraPrevLooks : int;
 	// and forth (measured in all six groups; the others agree as well, but with a camera one frame newer)
 	RemoveTimer('AstraTick', TICK_PrePhysics);
 	AddTimer('AstraTick', 0.0, true, false, TICK_PrePhysics);
-	// ...and the same record at the end of its own frame: now and then a frame is drawn before the next one's tick
+	// ...and the same record at the end of its own frame, kept with the three before it: a picture is now and then drawn
+	// before its tick, or after the next one
 	RemoveTimer('AstraEarly', TICK_PostUpdateTransform);
 	AddTimer('AstraEarly', 0.0, true, false, TICK_PostUpdateTransform);
 }
 
-// The next tick's camera, player and clock ahead of it: [96] its number, [97..119] = [5..27], [120] = [61], [121] = [96].
+// The next tick's camera, player and clock ahead of it, in its place of the four from [96] on.
 @addMethod(CR4Player) timer function AstraEarly(dt : float, id : int)
 {
 	var seq : float;
+	var n, at : int;
 
-	if (astraOut.Size() != 128 || !theGame.GetWorld().GetCameraDirector())
+	if (astraOut.Size() != 200 || !theGame.GetWorld().GetCameraDirector())
 	{
 		return;
 	}
@@ -134,10 +139,12 @@ var astraPrevLooks : int;
 	{
 		seq = 1.0;
 	}
-	astraOut[96] = seq;
-	AstraView(92);
-	astraOut[120] = astraClock + 2.0;
-	astraOut[121] = seq;
+	n = (int)seq;
+	at = 96 + 26 * (n % 4);
+	astraOut[at] = seq;
+	AstraView(at - 4);
+	astraOut[at + 24] = astraClock + 2.0;
+	astraOut[at + 25] = seq;
 }
 
 // The camera and the player into [5..27], `at` further on.
@@ -245,7 +252,7 @@ var astraPrevLooks : int;
 	var gt : GameTime;
 	var hit, nrm : Vector;
 
-	if (astraOut.Size() != 128)
+	if (astraOut.Size() != 200)
 	{
 		return;
 	}

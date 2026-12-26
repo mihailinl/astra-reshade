@@ -1,5 +1,6 @@
-// common/early.hpp (The Witcher 3): ticks and frames played through with ticks that come late. Without the record ahead
-// a late tick shows a frame twice and the next one skips one; with it every frame is drawn by its own record.
+// common/early.hpp (The Witcher 3): ticks and pictures played through on two clocks of their own, the ticks now late and now
+// a frame early for the picture. By the newest tick she stands still for a picture and then skips one; by her turn every
+// picture is drawn by its own record.
 #include "../runners/redengine/common/early.hpp"
 
 #include <cstdio>
@@ -14,97 +15,147 @@ static void expect(bool ok, const char *what)
 
 namespace
 {
+	using namespace astra::early;
+
 	/// The script's block: the camera of record n stands at n metres, its clock is n / 50.
 	struct Script
 	{
-		float b[128] = {};
+		float b[kEnd] = {};
+		bool keeps = true;
 		void view(int at, float n)
 		{
-			for (int i = 0; i < 23; ++i)
+			for (int i = 0; i < kViewLen; ++i)
 				b[at + i] = n;
 		}
-		void tick(float n)
+		void tick(int n)
 		{
-			b[4] = b[95] = n, view(5, n), b[61] = n / 50;
+			b[kNumber] = b[kNumberEnd] = float(n), view(kView, float(n)), b[kClock] = float(n) / 50;
 		}
-		void end(float n) // the end of tick n's frame
+		void end(int n) // the end of tick n's frame: record n + 1
 		{
-			b[96] = b[121] = n + 1, view(97, n + 1), b[120] = (n + 1) / 50;
+			if (!keeps)
+				return;
+			++n;
+			const int at = kKept + n % kSlots * kSlotLen;
+			b[at] = b[at + kSlotEnd] = float(n), view(at + 1, float(n)), b[at + kSlotClock] = float(n) / 50;
+		}
+		void frame(int n)
+		{
+			tick(n), end(n);
+		}
+	};
+
+	struct Seen
+	{
+		int twice = 0, skipped = 0, back = 0, wrong = 0;
+		float was = 0;
+		void picture(const float *b)
+		{
+			const float n = b[kNumber];
+			twice += n == was, skipped += was > 0 && n > was + 1, back += n < was;
+			wrong += b[kView] != n || b[kView + 10] != n || b[kClock] != n / 50 || b[kNumberEnd] != n;
+			was = n;
 		}
 	};
 }
 
 int main()
 {
-	using namespace astra::early;
-	for (const bool ahead : {false, true})
-	{
-		Script s;
-		Early e;
-		float used = 0, block[128];
-		int twice = 0, skipped = 0, wrong = 0;
-		for (int n = 1; n < 2000; ++n)
+	// frame generation: every picture asks once for itself and once for the one made of it. `at`: how far the script is
+	for (const bool generated : {false, true})
+		for (const bool keeps : {true, false})
 		{
-			const bool late = n > 1 && n % 40 < 2; // frame n is drawn before tick n: once, and twice in a row
-			if (!late)
-				s.tick(float(n));
-			std::copy(s.b, s.b + 128, block);
-			e.pick(block, used, true);
-			twice += block[4] == used, skipped += block[4] > used + 1;
-			wrong += block[5] != block[4] || block[15] != block[4] || block[61] != block[4] / 50 || block[4] != block[95];
-			used = block[4];
-			if (late)
-				s.tick(float(n));
-			if (ahead)
-				s.end(float(n));
+			Script s;
+			s.keeps = keeps;
+			Turn t;
+			Seen seen;
+			float block[kEnd];
+			int at = 0;
+			const auto until = [&](int n) { while (at < n) s.frame(++at); };
+			for (int n = 1; n < 4000; ++n)
+			{
+				// as a rule tick n is there; every 7th picture the next one too (now and then for two pictures, now and then
+				// two of them), every 40th it is late
+				const int k = n % 40, by = n < 3 ? 0 : k == 20 ? -1 : k == 30 ? 2 : k % 7 == 3 || k == 25 ? 1 : 0;
+				until(std::max(n + by, 1));
+				std::copy(s.b, s.b + kEnd, block);
+				t.pick(block, true);
+				if (n > 1)
+					seen.picture(block);
+				if (generated)
+				{
+					until(n % 3 ? n : n + 1); // the next tick comes before the generated one or after it
+					std::copy(s.b, s.b + kEnd, block);
+					t.pick(block, false);
+					expect(!keeps || block[kNumber] == float(n) || block[kNumber] == float(n + 1), "the generated one: this picture's or the next's");
+				}
+			}
+			expect(seen.wrong == 0, "a record is one record: its number, camera, player and clock");
+			expect(seen.back == 0, "never back");
+			if (keeps)
+				expect(seen.twice == 0 && seen.skipped == 0 && t.missed == 0 && t.moved == 0 && t.held > 500 && t.late > 50, "every picture by its own record");
+			else
+				expect(seen.twice > 50 && seen.skipped > 50, "a script that keeps none: as before");
+			expect(!keeps || (t.compared > 1000 && t.worst[0] == 0.0f && t.worst[3] == 0.0f), "the kept records are the ticks' own");
 		}
-		expect(wrong == 0, "a record is one record: its number, camera, player and clock");
-		if (ahead)
-			expect(twice == 0 && skipped == 0 && e.taken > 50, "every frame by its own record");
-		else
-			expect(twice > 40 && skipped > 40 && e.taken == 0, "a script without the record ahead: as before");
-		expect(!ahead || (e.compared > 1000 && e.worst[0] == 0.0f && e.worst[3] == 0.0f), "the records ahead are the ticks' own");
-	}
 
-	// frames drawn without a tick (a load, a pause): soon every frame is by its tick's own record again
+	// a picture without her pass, a tick without a picture, a pause, a load: soon every picture is by its own record again
+	for (const int what : {0, 1, 2, 3})
 	{
 		Script s;
-		Early e;
-		float used = 0, block[128];
-		int ahead = 0;
-		for (int n = 1; n < 400; ++n)
-			for (int drawn = 0; drawn < (n % 100 == 0 ? 6 : 1); ++drawn)
+		Turn t;
+		Seen seen;
+		float block[kEnd];
+		int off = 0, tick = 0;
+		for (int n = 1; n < 3000; ++n)
+		{
+			const bool now = n % 300 == 0;
+			s.frame(++tick);
+			if (now && what == 0)
+				s.frame(++tick); // a picture was drawn without her
+			if (now && what == 3)
+				tick = tick + 500, s.frame(tick);
+			for (int i = 0; i < (now && what == 1 ? 2 : now && what == 2 ? 200 : 1); ++i)
 			{
-				if (drawn == 0)
-					s.tick(float(n));
-				s.end(float(n)); // the game is done with the frame before it is drawn
-				// asked once more for the picture frame generation makes of it
-				for (const bool draws : {true, false})
-				{
-					std::copy(s.b, s.b + 128, block);
-					e.pick(block, used, draws);
-					used = block[4];
-				}
-				ahead += n % 100 > 10 && block[4] != float(n);
+				std::copy(s.b, s.b + kEnd, block);
+				t.pick(block, true);
+				seen.picture(block);
 			}
-		expect(ahead == 0 && e.taken < 20, "no frame stays ahead of its tick");
+			off += n > 20 && n % 300 > 20 && block[kNumber] != float(tick);
+		}
+		expect(off == 0, "in step again within 20 pictures");
+		expect(seen.back == 0 && seen.wrong == 0, "...and never back");
+		expect(what > 1 || t.moved == 9, "...moved over once each time");
 	}
 
-	Script s;
-	Early e;
-	s.tick(7), s.end(7);
-	float b[128];
-	const auto at = [&](float used) { std::copy(s.b, s.b + 128, b); return e.pick(b, used, true); };
-	expect(!at(6) && b[4] == 7, "the tick's own record goes first");
-	expect(at(7) && b[4] == 8 && b[5] == 8, "used: the one ahead");
-	expect(at(8) && b[4] == 8 && e.taken == 1, "still no tick: the same again, never back");
-	s.b[121] = 7;
-	expect(!at(7) && b[4] == 7, "half written: not taken");
-	s.tick(1000000), s.end(1000000), s.b[96] = s.b[121] = 1;
-	expect(at(1000000) && b[4] == 1, "the number starts over");
-	s.tick(1), s.end(1), s.view(97, 2.5f);
-	s.tick(2), at(1);
-	expect(e.worst[0] > 0.8f && e.worst[0] < 0.9f, "a record ahead that differs from the tick's own is told");
+	{
+		Script s;
+		Turn t;
+		float block[kEnd];
+		for (int n = 1; n < 40; ++n)
+			s.frame(n), std::copy(s.b, s.b + kEnd, block), t.pick(block, true);
+		s.frame(40), s.frame(41);
+		s.b[kKept + 40 % kSlots * kSlotLen + kSlotEnd] = 7; // half written
+		std::copy(s.b, s.b + kEnd, block), t.pick(block, true);
+		expect(block[kNumber] == 39 && t.missed == 1, "half written: not taken, the one before it is");
+	}
+	{
+		Script s;
+		Turn t;
+		float block[kEnd];
+		bool ok = true;
+		for (int i = 0; i < 40; ++i) // the numbers start over
+		{
+			const float n = after(float(kNumbers - 20), i);
+			s.tick(int(n)), s.end(int(n) == kNumbers ? 0 : int(n));
+			std::copy(s.b, s.b + kEnd, block), t.pick(block, true);
+			ok &= block[kNumber] == n;
+		}
+		expect(ok && t.missed == 0 && t.moved == 0, "the numbers start over");
+		s.view(kView, 2.5f), s.b[kNumber] = s.b[kNumberEnd] = 20;
+		t.pick(s.b, true);
+		expect(t.worst[0] > 0.0f, "a kept record that differs from the tick's own is told");
+	}
 
 	std::printf(fails ? "%d FAILED\n" : "all passed\n", fails);
 	return fails ? 1 : 0;
