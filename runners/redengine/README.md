@@ -24,7 +24,8 @@ and thin leaves in front of her may shimmer.
 
 **Her size** as the player sets it in Astra, 50 to 200 % (`astra_provider_size`; `Sized` in `common/follow.hpp`, the laws of
 the other games). At 100 % nothing of the walk below changes. A small one's paces shrink with her, and far behind she
-hurries, up to 1.5 times her run (at 50 %: 3.9 m/s, V's ordinary pace is 3.5), when that brings her back. A big one's paces grow by the root of her size, and her distances with it - or
+hurries, up to 1.5 times her run (at 50 %: 3.9 m/s, V's ordinary pace is 3.5), when that brings her back; beside him she
+goes as fast as he does while that is enough. A big one's paces grow by the root of her size, and her distances with it - or
 she keeps the usual ones where a wall is in the way. A change comes in at 1.5 a second. In a car's seat she is never
 bigger than 100 % (the roof), and the prompt to pet her comes only at 80 to 130 %, where V's hand gets to her head.
 
