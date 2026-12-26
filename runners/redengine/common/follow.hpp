@@ -1369,7 +1369,7 @@ struct Sized
 		else
 			now += set > now ? by : -by;
 
-		const double run = std::min(p.jog > 0 ? p.jog : p.max_speed, p.max_speed) * own * pace_at(now);
+		const double run = p.max_speed * own * pace_at(now); // (jog is her pace beside him, not the run she catches up at)
 		catch_up(p, s, run, dt);
 		const double wide = wider_at(now, p.follow_start, TELEPORT);
 		if (p.roam_radius > 0)

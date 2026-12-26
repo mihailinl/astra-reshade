@@ -3,9 +3,9 @@
 // values (a marker no game value has). The provider writes back where she stands ([28..30]); the script answers with
 // the ground's height there ([31], [32]). A new file only, no vanilla script overridden: it needs no Script Merger.
 //
-//  [0..3]   the marker 1234.5, -8765.25, 31337, -2718.25     [4]  the frame's number (first)   [95] the same (last)
+//  [0..3]   the marker 1234.5, -8765.25, 31337, -2718.0      [4]  the frame's number (first)   [95] the same (last)
 //           (the marker's last value names this layout: the 64-float one before her feet ended it with -2718.75, the one of 128
-//           before the kept records with -2718.5)
+//           before the kept records with -2718.5, the one of 200 before her size with -2718.25)
 //  [5..7]   camera position (world: metres, Z up)           [8..10] its forward   [11..13] its up   [14] GetFov()
 //  [15..17] the player's position   [18..20] his forward    [21..23] his velocity (m/s)
 //  [24]     flags: 1 paused, 2 loading screen, 4 dialogue or cutscene, 8 free camera, 16 on a horse, 32 in a boat,
@@ -110,7 +110,7 @@ var astraPrevLooks : int;
 	astraOut[0] = 1234.5;
 	astraOut[1] = -8765.25;
 	astraOut[2] = 31337.0;
-	astraOut[3] = -2718.25;
+	astraOut[3] = -2718.0;
 	astraGroundGroups.Clear();
 	astraGroundGroups.PushBack('Terrain');
 	astraGroundGroups.PushBack('Static');

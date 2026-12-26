@@ -382,6 +382,24 @@ static void sizes(const Player &cp, const Player &w3)
 		b.run(0, 1);
 		b.run(6, 2.5); // he runs off for good
 		CHECK(b.z.hurry == 1, "she hurries after one she cannot catch");
+		// the smallest one after a player at his ordinary pace: she lags, hurries, is with him again, and is never put there
+		for (const Player &game : { cp, w3 })
+			for (uint32_t seed = 1; seed <= 20; ++seed)
+			{
+				Sizing c(game, 60, seed * 7919, 0.5);
+				c.run(0, 1), c.w.clear();
+				c.run(3.5, 120);
+				CHECK(c.w.s.teleports == 0 && c.w.farthest < 12, "50%%: put beside a walking man %d times, %.1f m behind", c.w.s.teleports, c.w.farthest);
+				CHECK(c.w.fastest <= game.max_speed * 0.5 * HURRY + 1e-6 && c.w.worst_change < BRAKE + 0.5, "50%%: %.2f m/s, %.1f m/s2", c.w.fastest,
+					c.w.worst_change);
+				Sizing d(game, 60, seed * 7919, 0.5);
+				d.run(0, 1);
+				for (int i = 0; i < 60 * 20; ++i) // faster than she can hurry: her legs no quicker than ever
+				{
+					d.run(4.2, d.w.dt);
+					CHECK(d.z.hurry < 1.15, "50%%: hurry x%.2f after a man at 4.2 m/s", d.z.hurry);
+				}
+			}
 	}
 	// a wall between her far place and him: the near one, on his side of it
 	{
