@@ -20,6 +20,10 @@ constexpr double PI = 3.14159265358979323846;
 struct Path
 {
 	double lat = 45, decl = 15, yaw = 0, noon = 12;
+	/// Cyberpunk keeps its high sun off the zenith: the higher the astronomical sun, the further it is turned to the
+	/// south about the east-west axis - by `tilt` degrees times (the sine of its height) to the power `tilt_pow`.
+	/// 0: a plain astronomical path.
+	double tilt = 0, tilt_pow = 3.7;
 };
 
 /// Toward the sun at `hour` (0..24, the game's clock), unit, Z up.
@@ -29,8 +33,10 @@ inline void toward(const Path &p, double hour, double out[3])
 	const double h = (hour - p.noon) * 15.0 * r;
 	const double cl = std::cos(p.lat * r), sl = std::sin(p.lat * r), cd = std::cos(p.decl * r), sd = std::sin(p.decl * r);
 	const double e = -cd * std::sin(h);                    // east: before noon the sun is in the east
-	const double n = sd * cl - cd * std::cos(h) * sl;      // north: at noon it is south of a northern latitude
-	const double u = sd * sl + cd * std::cos(h) * cl;      // up
+	const double n0 = sd * cl - cd * std::cos(h) * sl;     // north: at noon it is south of a northern latitude
+	const double u0 = sd * sl + cd * std::cos(h) * cl;     // up
+	const double t = p.tilt != 0 && u0 > 0 ? p.tilt * r * std::pow(u0, p.tilt_pow) : 0.0;
+	const double n = n0 * std::cos(t) - u0 * std::sin(t), u = n0 * std::sin(t) + u0 * std::cos(t);
 	const double cy = std::cos(p.yaw * r), sy = std::sin(p.yaw * r);
 	out[0] = e * cy - n * sy, out[1] = e * sy + n * cy, out[2] = u;
 }
@@ -144,6 +150,50 @@ inline Light light_at(const Path &p, const std::vector<Mark> &marks, double hour
 	toward_marks(marks, p.yaw, hour, t, given);
 	return light_toward(t, given, clear, in_sun, moon_shadow);
 }
+
+/// How much of her the light reaches, 0..1: rays toward it from points up her body on both her sides, one at a time in
+/// turn. One ray from her chest said all or nothing, so at the edge of a bridge's shade her whole shadow came and went.
+/// The turn of all of them is the time the answer takes to change.
+class Reach
+{
+public:
+	static constexpr int kRays = 8;
+
+	/// Where the next ray starts, from her feet (Z up, metres at her natural size): up her body, 0.2 m to a side across
+	/// the light.
+	void next_from(const double toward[3], double from[3]) const
+	{
+		const double flat = std::hypot(toward[0], toward[1]);
+		const double side = (m_next & 1) ? 0.2 : -0.2;
+		from[0] = flat > 1e-6 ? -toward[1] / flat * side : side;
+		from[1] = flat > 1e-6 ? toward[0] / flat * side : 0.0;
+		from[2] = 0.15 + 0.45 * (m_next / 2);
+	}
+	/// That ray's answer.
+	void say(bool lit)
+	{
+		m_lit[m_next] = lit;
+		m_next = (m_next + 1) % kRays;
+		if (m_said < kRays)
+			++m_said;
+	}
+	/// Every ray has been asked where she stands now.
+	bool full() const { return m_said == kRays; }
+	/// She is somewhere else: what the rays said is of another place.
+	void forget() { m_said = 0, m_next = 0; }
+	/// The part of the rays that reached the light; < 0 with none asked.
+	double part() const
+	{
+		int lit = 0;
+		for (int i = 0; i < m_said; ++i)
+			lit += m_lit[i];
+		return m_said ? double(lit) / m_said : -1.0;
+	}
+
+private:
+	bool m_lit[kRays] = {};
+	int m_next = 0, m_said = 0;
+};
 
 inline Light light_toward(const double toward_sun[3], double given, double clear, double in_sun, bool moon_shadow)
 {

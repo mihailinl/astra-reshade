@@ -109,7 +109,7 @@ struct Settings
 	int cam_data = 0;       // debug: log GetActiveCameraData's raw floats every 2 s
 	// her hips above (and ahead of) V's position when he drives: his position in a car is the base of his seat, at the
 	// car's floor (0.13 m above the car's origin in the 2026-12-07 log), not his pelvis - her hips put there sank her
-	// into the seat with only the top of her head in the window (the owner, 2026-12-08). V's seated pose is the same
+	// into the seat with only the top of her head in the window (2026-12-08). V's seated pose is the same
 	// in every car, so one offset for all of them; [her] SeatHipsUp / SeatHipsForward. Measured live in a sedan
 	// (2026-12-08, shots cp-seat-*): 0.35 up put the top of her head through the roof, 0.20 seats her on the cushion
 	// with her head under it; 0.10 forward brings her head from behind the door pillar into the front window
@@ -125,7 +125,12 @@ struct Settings
 	// the follow brain's numbers (common/follow.hpp: the Unity foundation's [Follow]): her personal space, how far V
 	// may walk off before she comes along, how far she strolls while he stands (Night City's streets: 4, not 5), her
 	// top speed
-	float keep = 1.6f, follow_start = 3.5f, roam_radius = 4.0f, max_speed = 7.0f;
+	float keep = 1.6f, follow_start = 3.5f, roam_radius = 4.0f;
+	float max_speed = 5.2f; // the pace her fast run is made for: past it her legs only spin faster, so she falls behind a sprinting V
+	// V's ordinary pace is a jog, 3.5 m/s: running off is above it (the common 2.5 sent her after him at a run at his
+	// every step), and while he has only just set off she walks after him (follow.hpp Player::calm)
+	float run_off = 4.5f, calm = 1.6f, jog = 4.0f;
+	float crouch_speed = 1.6f; // her top speed while V crouches: a little over his own sneak, 1.5 (at 1.2 she fell 0.3 m further behind every second)
 	// the camera handed over at the game's Present instead of at the tick: the camera of the tick this many ticks before
 	// the newest (-1: off, the tick hands it over and the add-on picks one by its age). 0, measured 2026-12-06: ticks and
 	// Presents alternate 1:1 and the Present comes 1-12 ms after its tick, whose camera IS the presented frame's - with it
@@ -133,10 +138,12 @@ struct Settings
 	// (one tick-gap old) took the previous tick's camera or this one's by chance: 9 px rms, jumps of 30-80 px
 	int present = 0;
 	int present_timing = 0; // debug: log how ticks and Presents interleave (every 10 s)
-	// the sun from the game's clock (common/sun.hpp): its path fitted to the game's own sun disc, seen live 2026-12-06 at
-	// 8:32, 12:25 and 17:02: within 3 degrees all day (34/15 was 8 off at 17:00); no astronomical path fits all three exactly
+	// the sun from the game's clock (common/sun.hpp), on the game's own path: Night City's environment
+	// (cp2077_master_env_ep1_v006.env, GlobalLightingTrajectoryOverride) says latitude 35, summer, no turn, and a summer's
+	// declination is 23.44. The low sun is there to 0.1 degrees; a high one the game turns to the south, 9.7 degrees at noon
+	// (68.75 up, not 78.4). Tilt 10.4 meets the disc in 20 sightings from 8:30 to 17:00 (2.51, 2026-12-24) within 0.31
 	int sun = 1;            // 0: no sun is sent (her light from the picture, no shadow)
-	astra::sun::Path sun_path{ 42, 24, 0, 12 };
+	astra::sun::Path sun_path{ 35, 23.44, 0, 12, 10.4 };
 	int moon_shadow = 0;    // Night City's nights are lit by the city, not the moon: no moon shadow
 	float sun_hour = -1;    // debug: >= 0 is the clock the sun is computed for, whatever the game's says
 	int sun_lit = 0;        // debug: 1 counts her in the sun's light wherever she stands (the sun view is sent: its
@@ -186,14 +193,19 @@ void read_settings()
 	g_set.keep = ini_float(L"her", L"KeepDistance", 1.6f, p);
 	g_set.follow_start = ini_float(L"her", L"FollowStart", 3.5f, p);
 	g_set.roam_radius = ini_float(L"her", L"RoamRadius", 4.0f, p);
-	g_set.max_speed = ini_float(L"her", L"MaxSpeed", 7.0f, p);
+	g_set.max_speed = ini_float(L"her", L"MaxSpeed", 5.2f, p);
+	g_set.run_off = ini_float(L"her", L"RunOff", 4.5f, p);
+	g_set.calm = ini_float(L"her", L"Calm", 1.6f, p);
+	g_set.jog = ini_float(L"her", L"Jog", 4.0f, p);
+	g_set.crouch_speed = ini_float(L"her", L"CrouchSpeed", 1.6f, p);
 	g_set.present = static_cast<int>(ini_float(L"camera", L"Present", 0, p));
 	g_set.present_timing = static_cast<int>(ini_float(L"debug", L"PresentTiming", 0, p));
 	g_set.sun = static_cast<int>(ini_float(L"sun", L"Sun", 1, p));
-	g_set.sun_path.lat = ini_float(L"sun", L"Latitude", 42, p);
-	g_set.sun_path.decl = ini_float(L"sun", L"Declination", 24, p);
+	g_set.sun_path.lat = ini_float(L"sun", L"Latitude", 35, p);
+	g_set.sun_path.decl = ini_float(L"sun", L"Declination", 23.44f, p);
 	g_set.sun_path.yaw = ini_float(L"sun", L"Yaw", 0, p);
 	g_set.sun_path.noon = ini_float(L"sun", L"Noon", 12, p);
+	g_set.sun_path.tilt = ini_float(L"sun", L"Tilt", 10.4f, p);
 	g_set.moon_shadow = static_cast<int>(ini_float(L"sun", L"MoonShadow", 0, p));
 	g_set.sun_hour = ini_float(L"sun", L"Hour", -1, p);
 	g_set.sun_lit = static_cast<int>(ini_float(L"sun", L"Lit", 0, p));
@@ -585,7 +597,7 @@ int g_visible = -1;
 // The tick runs on the game's main thread; the frame whose camera it read is presented later, on the render thread.
 // The add-on's own pick (the newest camera at least one tick-gap old) depends on WHEN in the gap the Present lands, so
 // a Present near the gap's edge got the camera of one tick or of the next by chance: she shook against the world while
-// the camera turned (the owner, 2026-12-06). With [camera] Present = k the tick only keeps its camera, and the Present
+// the camera turned (2026-12-06). With [camera] Present = k the tick only keeps its camera, and the Present
 // callback hands over the one k ticks before the newest, so every Present gets a camera by COUNT.
 struct TickCam
 {
@@ -774,7 +786,8 @@ void say_world_rate(bool shown, uint64_t sim_ticks)
 }
 
 // The ground under (x, y): a ray down through the Static collision group, from above the higher of her and his feet
-// to below the lower. A hit higher than a step above his feet is a car roof, a table, a crate - not hers (NaN).
+// to below the lower. A hit higher than a step above both his feet and hers is a car roof, a table, a crate - not hers
+// (NaN); one at her own feet is the stair she stands on, however far down it he is already.
 double trace_ground(IScriptable *sq, double x, double y, double her_z, double his_z)
 {
 	if (!sq || !g_b.raycast)
@@ -791,7 +804,7 @@ double trace_ground(IScriptable *sq, double x, double y, double her_z, double hi
 		if (!invoke(sq, g_b.raycast, &hit, { &a, &b, &group, res, &static_only, &dynamic_only }) || !hit)
 			continue;
 		const float z = reinterpret_cast<const Vector3 *>(res)->Z;
-		if (z > his_z + 0.5)
+		if (z > his_z + 0.5 && z > her_z + 0.3)
 			continue;
 		if (std::isnan(best) || z > best)
 			best = z;
@@ -889,18 +902,20 @@ bool nav_find_point(double x, double y, double z, float radius, Vector4 &pt, boo
 
 // A car (any vehicle) standing at (x, y): a ray down through the Vehicle collision group from above a van's roof to her
 // ankles (measured 2026-12-06: a parked car's roof 1.49 m over the road; the navmesh runs on under a car).
-bool car_at(IScriptable *sq, double x, double y, double z)
+// `round`: how far round her it looks (her shoulders).
+bool car_at(IScriptable *sq, double x, double y, double z, double round = 0.3)
 {
 	if (!sq || !g_b.raycast)
 		return false;
 	// her centre and four points her shoulders' width around it: one ray at the centre let her stand 6 cm off a door,
 	// half of her inside it
-	static const double kAround[][2] = { { 0, 0 }, { 0.3, 0 }, { -0.3, 0 }, { 0, 0.3 }, { 0, -0.3 } };
+	static const double kAround[][2] = { { 0, 0 }, { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 	CName group("Vehicle");
 	for (const auto &o : kAround)
 	{
-		Vector4 a{ static_cast<float>(x + o[0]), static_cast<float>(y + o[1]), static_cast<float>(z + 3.0), 1.0f };
-		Vector4 b{ static_cast<float>(x + o[0]), static_cast<float>(y + o[1]), static_cast<float>(z + 0.15), 1.0f };
+		const float px = static_cast<float>(x + o[0] * round), py = static_cast<float>(y + o[1] * round);
+		Vector4 a{ px, py, static_cast<float>(z + 3.0), 1.0f };
+		Vector4 b{ px, py, static_cast<float>(z + 0.15), 1.0f };
 		bool static_only = false, dynamic_only = false, hit = false;
 		alignas(16) uint8_t res[0x80]{};
 		if (invoke(sq, g_b.raycast, &hit, { &a, &b, &group, res, &static_only, &dynamic_only }) && hit)
@@ -940,11 +955,11 @@ bool line_clear(IScriptable *sq, double x0, double y0, double z0, double x1, dou
 }
 
 // Is the human navmesh under (x, y, z) - within 0.35 m of it? ok=false: no navigation system to ask.
-bool on_navmesh(double x, double y, double z, bool &ok)
+bool on_navmesh(double x, double y, double z, bool &ok, double within = 0.35)
 {
 	Vector4 pt{};
 	const bool on = nav_find_point(x, y, z, 1.0f, pt, ok);
-	return ok && on && std::hypot(pt.X - x, pt.Y - y) < 0.35;
+	return ok && on && std::hypot(pt.X - x, pt.Y - y) < within;
 }
 
 // Her spot (x, y) at his height z is free: no car on it, and - `use_nav`: where he stands has the human navmesh, so it
@@ -1083,20 +1098,26 @@ double sky_clear()
 	return clear;
 }
 
-// Is (x, y, z) - her chest - in the light from `toward` (Z up)? A ray 150 m toward it through the Static and Terrain
-// groups (a building, an overpass, a hill). -1: no raycast to ask.
-double in_light(IScriptable *sq, double x, double y, double z, const double toward[3])
+// Is (x, y, z) in the light from `toward` (Z up)? A ray 300 m toward it (a low sun is hidden by what is far) through
+// the Static and Terrain groups (a building, an overpass, a hill) and, with `cars`, the Vehicle group. -1: no raycast to ask.
+double in_light(IScriptable *sq, double x, double y, double z, const double toward[3], bool cars)
 {
 	if (!sq || !g_b.raycast)
 		return -1;
 	Vector4 a{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z), 1.0f };
-	Vector4 b{ static_cast<float>(x + toward[0] * 150), static_cast<float>(y + toward[1] * 150), static_cast<float>(z + toward[2] * 150),
+	Vector4 b{ static_cast<float>(x + toward[0] * 300), static_cast<float>(y + toward[1] * 300), static_cast<float>(z + toward[2] * 300),
 		1.0f };
-	static const char *const kGroups[] = { "Static", "Terrain" };
-	for (const char *gname : kGroups)
+	static const struct
 	{
-		CName group(gname);
-		bool static_only = true, dynamic_only = false, hit = false;
+		const char *name;
+		bool car;
+	} kGroups[] = { { "Static", false }, { "Terrain", false }, { "Vehicle", true } };
+	for (const auto &g : kGroups)
+	{
+		if (g.car && !cars)
+			continue;
+		CName group(g.name);
+		bool static_only = !g.car, dynamic_only = false, hit = false;
 		alignas(16) uint8_t res[0x80]{};
 		if (invoke(sq, g_b.raycast, &hit, { &a, &b, &group, res, &static_only, &dynamic_only }) && hit)
 			return 0;
@@ -1105,8 +1126,8 @@ double in_light(IScriptable *sq, double x, double y, double z, const double towa
 }
 
 // The game's sun (or moon) for her light and her shadow: from the game's clock and its sky, and whether it reaches her
-// (a ray from her chest, 4 times a second)
-void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z)
+// (rays up her body, one every 40 ms: `sun::Reach`). `cars` shade her too, but for the one she sits in
+void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z, bool cars)
 {
 	if (!g_set.sun || !g_addon.light)
 		return;
@@ -1126,13 +1147,28 @@ void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z)
 		logf("the game's clock set to %.2f h (%d s): %s", g_set.set_hour, to, ok ? "done" : "FAILED");
 	}
 	static ULONGLONG ray_at = 0, said = 0;
-	static double in_sun = -1;
+	static astra::sun::Reach reach;
+	static double at[3] = {}, in_sun = -1;
 	const ULONGLONG now = GetTickCount64();
 	astra::sun::Light l = astra::sun::light_at(g_set.sun_path, hour, sky_clear(), -1, g_set.moon_shadow != 0);
-	if (now >= ray_at)
+	if (std::hypot(x - at[0], y - at[1], z - at[2]) > 2.0) // she was put somewhere else, not walked there
+		reach.forget();
+	at[0] = x, at[1] = y, at[2] = z;
+	if (g_set.sun_lit)
+		in_sun = 1.0;
+	else if (now >= ray_at || !reach.full())
 	{
-		ray_at = now + 250;
-		in_sun = g_set.sun_lit ? 1.0 : in_light(sq, x, y, z + 1.2, l.toward);
+		ray_at = now + 40;
+		do
+		{
+			double from[3];
+			reach.next_from(l.toward, from);
+			const double lit = in_light(sq, x + from[0] * g_set.scale, y + from[1] * g_set.scale, z + from[2] * g_set.scale, l.toward, cars);
+			if (lit < 0)
+				break;
+			reach.say(lit > 0.5);
+		} while (!reach.full());
+		in_sun = reach.part();
 	}
 	if (in_sun >= 0)
 		l.visible *= static_cast<float>(in_sun);
@@ -1142,7 +1178,7 @@ void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z)
 	if (now >= said)
 	{
 		said = now + 2000;
-		logf("  %s at %.2f h: azimuth %.1f (from +y, toward +x), %.1f up | in its light %.0f -> intensity %.2f, shadow %.2f",
+		logf("  %s at %.2f h: azimuth %.1f (from +y, toward +x), %.1f up | in its light %.2f -> intensity %.2f, shadow %.2f",
 			l.moon ? "the moon" : "the sun", hour, std::atan2(l.toward[0], l.toward[1]) * 180.0 / astra::sun::PI,
 			std::asin(std::clamp(l.toward[2], -1.0, 1.0)) * 180.0 / astra::sun::PI, in_sun, l.intensity, l.visible);
 	}
@@ -1945,8 +1981,8 @@ double qpc_seconds()
 /// The clock her steps and his samples are timed by (seconds): the game's own simulation time while it is read (10 M
 /// ticks a second, in step with V and the world - slowed with it, still while it stands still), else the performance
 /// counter. Never GetTickCount64: it moves in 15.6 ms steps, so at 60-100 frames a second a tick read 0, 16 or 31 ms,
-/// her step jumped between none and double, and she shook as she walked - the more the faster (the owner, 2026-12-06:
-/// «заметно трясется при беге … даже когда я стою а она просто ходит вокруг меня»). `sim`: which one it is.
+/// her step jumped between none and double, and she shook as she walked - the more the faster (2026-12-06).
+/// `sim`: which one it is.
 double tick_clock(uint64_t sim_ticks, bool &sim)
 {
 	sim = g_b.sim_time && sim_ticks != 0;
@@ -3775,7 +3811,7 @@ void tick()
 		was_seated = seated;
 		if (g_addon.anchor)
 			g_addon.anchor(seated ? "hips" : "feet");
-		// in the car the air rides with her: her hair does not stream with the car (the owner, 2026-12-06)
+		// in the car the air rides with her: her hair does not stream with the car
 		if (g_addon.carried)
 			g_addon.carried(seated ? 1 : 0);
 		if (g_addon.cue)
@@ -3799,7 +3835,7 @@ void tick()
 		if (dt > 0)
 			astra::follow::count_puffs(g_her, dt);
 		raise_her_puffs();
-		send_sun(sq, times, seat.x, seat.y, seat.z - 0.6);
+		send_sun(sq, times, seat.x, seat.y, seat.z - 0.6, false);
 		g_her.yaw = std::atan2(vfwd.y, vfwd.x) * 180.0 / astra::follow::PI;
 		double hips[3];
 		float hf[3], hu[3], zero[3] = { 0, 0, 0 };
@@ -3822,7 +3858,10 @@ void tick()
 	p.x = ppos.X, p.y = ppos.Y, p.z = ppos.Z;
 	p.yaw = std::atan2(pfwd.y, pfwd.x) * 180.0 / astra::follow::PI;
 	p.camera_dist = std::hypot(cam.position.X - ppos.X, cam.position.Y - ppos.Y);
-	p.keep = g_set.keep, p.follow_start = g_set.follow_start, p.roam_radius = g_set.roam_radius, p.max_speed = g_set.max_speed;
+	p.keep = g_set.keep, p.follow_start = g_set.follow_start, p.roam_radius = g_set.roam_radius, p.max_speed = g_set.max_speed, p.over = 1.0;
+	p.run_off = g_set.run_off, p.calm = g_set.calm, p.jog = g_set.jog;
+	if (g_facts.ok[1] && g_facts.value[1] == 1) // `locomotion`: he crouches
+		p.max_speed = std::min(g_set.max_speed, g_set.crouch_speed);
 	g_motion.sample(p.x, p.y, clock);
 	if (g_set.block_probe && g_her.placed)
 	{
@@ -3870,11 +3909,11 @@ void tick()
 	if (g_set.free_spot && g_her.placed)
 	{
 		static ULONGLONG at = 0;
-		static bool has = false, blocked = false, out_blocked = false;
-		static double fx = 0, fy = 0;
+		static bool has = false, blocked = false, out_blocked = false, has_out = false;
+		static double fx = 0, fy = 0, ox = 0, oy = 0;
 		// put elsewhere (a teleport) since the last answer: that answer is of the place she left - asked again now. Kept,
 		// it said "blocked, no way out" at her new place for up to 250 ms, and every frame of it put her elsewhere once
-		// more (the owner, 2026-12-06: «дым и она сама туда сюда телепортируются 1-2 раза дополнительно»)
+		// more (2026-12-06)
 		static int asked_at = -1;
 		if (g_her.teleports != asked_at)
 			at = 0, asked_at = g_her.teleports;
@@ -3898,25 +3937,39 @@ void tick()
 			// where she stands now: a car parked on her, a wall she was put in - she steps out even while he stands. Only
 			// what is UNDER her counts: a car between him and her is her way's business (around it). Counted as "blocked"
 			// it switched the way search off and she stepped out straight through that car (seen live 2026-12-06, cp-120).
-			const bool was_blocked = blocked;
-			blocked = !spot_free(sq, g_her.x, g_her.y, p.z, use_nav);
+			// Walking, she may brush past a car's side or a wall's foot (the navmesh ends a shoulder's width short of
+			// it): only the car or the wall itself counts then. Counted, each brush stopped her, and with the car between
+			// her and her spot she was put there in a puff (2026-12-24).
+			const bool was_blocked = blocked, walks = g_her.speed > 0.2;
+			const bool in_car = car_at(sq, g_her.x, g_her.y, g_her.z, walks ? 0.1 : 0.3);
+			bool here_ok = false;
+			blocked = in_car || (use_nav && !on_navmesh(g_her.x, g_her.y, g_her.z, here_ok, walks ? 0.8 : 0.35) && here_ok);
 			if (blocked != was_blocked)
-				logf(blocked ? "she stands in a car or a wall at (%.2f %.2f): she steps out" : "she stands free at (%.2f %.2f)",
-					g_her.x, g_her.y);
-			// stepping out goes straight to her spot: across another car or a wall she is put there instead
+				logf(blocked ? "she stands in a %s at (%.2f %.2f): she steps out" : "she stands free%s at (%.2f %.2f)",
+					blocked ? in_car ? "car" : "wall" : "", g_her.x, g_her.y);
+			// she steps out to the nearest free place she can walk to; there is none, and her spot is across a car or a
+			// wall: she is put there instead
+			auto free_here = [&](double x, double y) { return spot_free(sq, x, y, g_her.z, use_nav); };
+			auto clear_here = [&](double x0, double y0, double x1, double y1) {
+				return line_clear(sq, x0, y0, g_her.z, x1, y1, g_her.z);
+			};
+			has_out = blocked && astra::follow::way_out(g_her, free_here, clear_here, ox, oy);
 			const bool was_out = out_blocked;
-			out_blocked = blocked && !line_clear(sq, g_her.x, g_her.y, g_her.z, has ? fx : nx, has ? fy : ny, p.z);
+			out_blocked = blocked && !has_out && !line_clear(sq, g_her.x, g_her.y, g_her.z, has ? fx : nx, has ? fy : ny, p.z);
 			if (out_blocked && !was_out)
 				logf("  the way out to her spot is blocked: she is put there");
 		}
 		p.has_free_spot = has, p.free_x = fx, p.free_y = fy;
 		p.her_blocked = blocked;
+		p.has_out = has_out, p.out_x = ox, p.out_y = oy;
 		if (out_blocked)
 			p.way_stuck = true;
 	}
 	// her way to her goal (where step() headed her last frame): straight if clear, else around - V's trail, a corner.
 	// None: she waits where she is, and after STUCK_TIME of it she is put at her spot, never walked through a car
-	g_trail.add(p.x, p.y, p.z);
+	g_trail.add(p.x, p.y, p.z, dt, [&](double x0, double y0, double z0, double x1, double y1, double z1) {
+		return line_clear(sq, x0, y0, z0, x1, y1, z1);
+	});
 	if (g_set.paths && g_her.placed && !p.her_blocked)
 	{
 		static ULONGLONG at = 0, stuck_since = 0;
@@ -4017,16 +4070,17 @@ void tick()
 	raise_her_puffs();
 
 	send_feet_ground(sq, now_ms);
-	send_sun(sq, times, g_her.x, g_her.y, g_her.z);
+	send_sun(sq, times, g_her.x, g_her.y, g_her.z, true);
 
 	const double hy = g_her.yaw * astra::follow::PI / 180.0;
 	double feet[3];
-	float hf[3], up[3], vel[3];
+	float hf[3], vel[3];
 	to_gl({ g_her.x, g_her.y, g_her.z }, feet);
 	to_gl({ std::cos(hy), std::sin(hy), 0 }, hf);
-	to_gl({ 0, 0, 1 }, up);
 	to_gl({ g_her.vx, g_her.vy, 0 }, vel);
-	g_addon.avatar(feet, hf, up, vel, static_cast<float>(g_her.speed), 0, g_set.scale);
+	// no `up`: she stands upright here, and an engine without astra-companion #165 takes any `up`, a vertical one
+	// too, for a vehicle's tilt - it then turns her exactly as asked, with no steps
+	g_addon.avatar(feet, hf, nullptr, vel, static_cast<float>(g_her.speed), 0, g_set.scale);
 
 	double eye[3];
 	float cf[3], cu[3];

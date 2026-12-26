@@ -12,7 +12,7 @@
 #   AstraW3.addon64 (ours) the provider, in the PROFILE beside them: finds the script's array and hands her, the camera
 #                          and the Link's facts to the add-on (runners/redengine/witcher3/src/astra_w3.cpp)
 #
-# The owner's choice (2026-12-09, as Cyberpunk's "1a"): the game folder gets the loader and the script mod only; ReShade
+# As Cyberpunk's: the game folder gets the loader and the script mod only; ReShade
 # and the add-ons stay in the profile, and the loader loads them ONLY on Astra's own start - the argument below
 # (-AstraConfig), or a fresh ${profile}/play-arm.json (loader/start_win.h) - from its DllMain, before the game's
 # renderer. A plain Steam Play: the loader only forwards, the script mod writes its array and nobody reads it, no
@@ -107,7 +107,7 @@ to = "${profile}/reshade/"
 # Astra's start, as the loader (loader/start_win.h) and the add-on (src/config.cpp) read it: -AstraConfig, the ini
 # below - its PATH only, never the token. A start that drops it is armed by ${profile}/play-arm.json instead.
 # --launcher-skip: Steam starts the game through CD Projekt's REDprelauncher (beside the game's root), which otherwise
-# opens REDlauncher and waits for its Play button (Cyberpunk's Link stand, 2026-12-09).
+# opens REDlauncher and waits for its Play button (as Cyberpunk's does).
 args = ["--launcher-skip", "-AstraConfig", "${profile}/astra-reshade.ini"]
 
 # written at every Play, in the profile only; the add-on reads [bridge] (src/config.h)

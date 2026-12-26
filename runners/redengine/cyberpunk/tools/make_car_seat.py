@@ -1,7 +1,7 @@
 """Astra's CAR seat, made from the CC0 chair sit of Quaternius' Universal Animation Library.
 
 The chair sit (`Sitting_Idle_Loop`) hangs the feet 0.54 m below the pelvis — thigh level, shin straight
-down. In Cyberpunk's low cars they came out under the car (Nikita, 2026-12-07). A car seat puts the feet
+down. In Cyberpunk's low cars they came out under the car (2026-12-07). A car seat puts the feet
 forward and up: each thigh lifted `--lift` degrees about its hip, the knee opened until the ankle is
 `--ankle-drop` below the hip joint, the foot kept as the chair had it (flat). Her hands rest on her
 thighs, so each rides with its thigh's lift (place and turn), reached by the arm's two bones: the elbow

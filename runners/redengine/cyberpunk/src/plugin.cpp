@@ -3,7 +3,7 @@
 // frame dropped; the game goes on).
 //
 // Whether the core runs at all is decided once, at load (loader/start_rules.h, loader/start_win.h): the game folder
-// holds RED4ext and this plugin, ReShade and the add-on stay in Astra's profile (the owner's choice, 2026-12-09).
+// holds RED4ext and this plugin, ReShade and the add-on stay in Astra's profile (decided 2026-12-09).
 // Astra's own start (-AstraConfig, or the launcher's play-arm.json) loads her ReShade from the profile here, early
 // in the game's start, before its renderer; a plain Steam Play registers nothing and the game runs as without her.
 // A ReShade with our add-on beside the exe (installed by hand) carries her in any start; the player's own ReShade
@@ -173,7 +173,7 @@ void guarded_key(void *event)
 	}
 }
 
-void on_key(RED4ext::IScriptable *, RED4ext::CStackFrame *frame, void *, int64_t)
+void on_key(RED4ext::IScriptable *, RED4ext::CStackFrame *frame, void *, const RED4ext::rtti::IType *)
 {
 	RED4ext::Handle<RED4ext::IScriptable> event;
 	RED4ext::GetParameter(frame, &event);

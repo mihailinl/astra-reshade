@@ -11,7 +11,7 @@
 #                        (runners/redengine/cyberpunk/pet/). The pet itself needs Codeware (psiberx, MIT) installed by
 #                        the player; without it the game's prompt to pet her is not offered and the rest works.
 #
-# The owner's choice (2026-12-09, "1a"): the game folder gets RED4ext and our plugin only; ReShade and the add-on stay
+# The game folder gets RED4ext and our plugin only; ReShade and the add-on stay
 # in the profile, and the plugin loads them ONLY on Astra's own start - the argument below (-AstraConfig), or a fresh
 # ${profile}/play-arm.json, consumed as the Unreal loader consumes it (loader/start_win.h) - early in the game's start,
 # before its renderer. A plain Steam Play: RED4ext loads (as for any modded game), our plugin stays idle, no ReShade,
@@ -20,7 +20,7 @@
 #
 # The game's files name its install folder, ${game_root} (launcher 0.9.0, so Astra 0.2.9 and a catalogue entry's
 # min_astra = "0.2.9"): RED4ext finds its folder from the exe's path only (<root>/red4ext/, its plugins below it;
-# WopsS/RED4ext src/dll/Paths.cpp, read 2026-12-09), two folders above ${game}. A RED4ext the player already has is
+# WopsS/RED4ext src/dll/Paths.cpp), two folders above ${game}. A RED4ext the player already has is
 # SHARED (launcher 0.9.0: its loader beside the exe is RED4ext's, by its version resource, and red4ext/RED4ext.dll is
 # there): only our plugin is placed, and RED4ext refuses a plugin built for another of its versions itself. Ours stays
 # at uninstall while other plugins load through it. red4ext/plugins/AstraRED4/ is claimed: one there already that is
@@ -144,11 +144,11 @@ id = "codeware"
 name = "Codeware"
 author = "psiberx"
 license = "MIT"
-page = "https://github.com/psiberx/cp2077-codeware/releases/tag/v1.21.6"
-url = "https://github.com/psiberx/cp2077-codeware/releases/download/v1.21.6/Codeware-1.21.6.zip"
-version = "1.21.6"
-sha256 = "dcbd70c75ea9c73c5e6ae9ff098762a3cce6308e6ad20f8e21b3055937029502"
-size = 2878615
+page = "https://github.com/psiberx/cp2077-codeware/releases/tag/v1.22.4"
+url = "https://github.com/psiberx/cp2077-codeware/releases/download/v1.22.4/Codeware-1.22.4.zip"
+version = "1.22.4"
+sha256 = "f806c03b499883093c212c0a328e9e8f2e7d0cfd1884c5fefe297626b34f2557"
+size = 2894688
 folder = "red4ext/plugins/Codeware"
 keep_if_others_in = ["red4ext/plugins", "r6/scripts"]
 
@@ -173,7 +173,8 @@ anti_cheat = "none"
 
 # ---- the game (tools/package-cyberpunk.sh stages game/ as the game lays it out) ----
 
-# RED4ext 1.31.1, out of its own release zip, unmodified (tools/pins.sh): its loader beside the exe, and RED4ext itself
+# RED4ext 1.32.3 (1.32.0 is the first for game 2.51), out of its own release zip, unmodified (tools/pins.sh): its loader
+# beside the exe, and RED4ext itself
 [[game_files]]
 from = "game/bin/x64/winmm.dll"
 to = "${game}/winmm.dll"
@@ -222,7 +223,7 @@ to = "${astra_pack_inbox}/"
 # Astra's start, as our plugin reads it (loader/start_win.h): -AstraConfig, the ini below - its PATH only, never the
 # token. A start that drops it (the game's own launcher) is armed by ${profile}/play-arm.json instead.
 # --launcher-skip: Steam starts Cyberpunk through CD Projekt's REDprelauncher, which otherwise opens REDlauncher and waits
-# for its Play button (the Link stand, 2026-12-09: Astra's Play left REDlauncher on the screen, -AstraConfig in its
+# for its Play button (Astra's Play left REDlauncher on the screen, -AstraConfig in its
 # command line); with it the game starts at once and gets the rest of the arguments.
 args = ["--launcher-skip", "-AstraConfig", "${profile}/astra-reshade.ini"]
 
