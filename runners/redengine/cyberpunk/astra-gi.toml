@@ -131,7 +131,7 @@ path = "packs/glitch.astrapack"
 kind = "animations"
 title = "Cyberpunk 2077: glitches"
 credit = "KNICE, mihailinl; clips from Quaternius' Universal Animation Library"
-licence = "MIT AND CC0-1.0"
+licence = "MIT"
 
 # Codeware (psiberx, MIT): petting spawns its entity through it, and vanilla Cyberpunk has no spawner. It is never in
 # this zip: a launcher that knows [[integration.third_party]] (astra-game-launcher 0.10.0) downloads this release

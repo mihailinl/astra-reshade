@@ -112,6 +112,12 @@ struct Recorder : lines::Sink
 		calls.push_back("gather_file");
 		a = p;
 	}
+	void size_file(const char *p) override
+	{
+		calls.push_back("size_file");
+		a = p;
+	}
+	void sizes_her(int on) override { calls.push_back(on ? "sizes_her1" : "sizes_her0"); }
 	void param(const char *n, float v) override
 	{
 		calls.push_back("param");
@@ -195,6 +201,64 @@ static void test_gather()
 		CHECK(!file_ok(no));
 }
 
+static void test_size()
+{
+	using namespace size_rules;
+	// what her engine says of it
+	CHECK(of_reply("{\"t\":\"hello\",\"maxW\":2560,\"caps\":[\"cues\",\"size\"],\"bones_rev\":1,\"size\":1.2}") == 1.2f);
+	CHECK(of_reply("{\"t\":\"hello\",\"maxW\":2560,\"caps\":[\"cues\"]}") == 1.0f); // an engine from before the word
+	CHECK(is("{\"t\":\"size\",\"k\":0.8}") && of_message("{\"t\":\"size\",\"k\":0.8}") == 0.8f && !is("{\"t\":\"hello\",\"size\":2}"));
+	for (const char *no : {"{\"t\":\"size\"}", "{\"t\":\"size\",\"k\":null}", "{\"t\":\"size\",\"k\":0}", "{\"t\":\"size\",\"k\":-2}",
+			 "{\"t\":\"size\",\"k\":nan}", "{\"t\":\"size\",\"k\":inf}"})
+		CHECK(of_message(no) == 1.0f);
+
+	// one side multiplies, never both: before the provider says that it does, after it, and after it takes it back
+	provider::State s;
+	CHECK(s.size() == 1.0f && !s.set_size(1, 1));
+	for (const float k : {0.5f, 1.0f, 2.0f})
+	{
+		s.set_size(k, 1);
+		CHECK(s.size() == k);
+		CHECK(near(sent_scale(1.1f, false, s.size()), 1.1f * k));         // it does not know the word
+		CHECK(near(sent_scale(1.1f * s.size(), true, s.size()), 1.1f * k)); // it does
+	}
+	CHECK(s.set_size(2, 1.5f) && s.size() == 3.0f && !s.set_size(2, 1.5f)); // with the add-on's own
+	CHECK(s.set_size(100, 100) && s.size() == kMost && s.set_size(NAN, 1) && s.size() == 1.0f);
+
+	// the file for a provider on the pipe
+	CHECK(record(3, 0.5f).rfind("3 0.5000 3 ", 0) == 0 && record(3, 0.5f).size() == kRecord && record(3, 0.5f).back() == '\n');
+	CHECK(record(~0u, 4.0f).size() == kRecord && record(~0u, 4.0f).rfind("4294967295 4.0000 4294967295 ", 0) == 0);
+	std::string path, first, now;
+	const unsigned none = s.size_file(path, first);
+	CHECK(path.empty() && !s.set_size_file("C:\\Temp\\astra-gather-1.txt") && !s.set_size_file("astra-size.txt"));
+	CHECK(s.set_size_file("C:\\Temp\\astra-size-1.txt") && s.size_file(path, first) != none && path == "C:\\Temp\\astra-size-1.txt");
+	const unsigned named = s.size_file(path, first);
+	s.set_size(0.5f, 1);
+	CHECK(s.size_file(path, now) == named && now != first); // a change: another number
+	CHECK(s.set_size_file(nullptr) && s.size_file(path, now) != named && path.empty());
+
+	// a new connection: nothing of her before the reply, nor before the provider has her at another size than it had
+	Hold h;
+	CHECK(!h.holds(0, 0));
+	h.connected(1000);
+	CHECK(h.holds(1001, 50));
+	h.told(1010, 50, true, true);
+	CHECK(h.holds(1011, 51) && h.holds(1030, 52) && !h.holds(1040, 53) && !h.holds(1041, 53));
+	h.told(1100, 60, true, true); // the slider while she is there: nothing waits
+	CHECK(!h.holds(1101, 60));
+	h.connected(2000);
+	h.told(2010, 70, false, true); // the size it had
+	CHECK(!h.holds(2011, 70));
+	h.connected(3000);
+	h.told(3010, 80, true, false); // the add-on multiplies: the next placement has it
+	CHECK(!h.holds(3011, 80));
+	h.connected(4000);
+	CHECK(h.holds(4000 + Hold::kMs - 1, 90) && !h.holds(4000 + Hold::kMs, 90)); // no reply at all
+	h.connected(5000);
+	h.told(5010, 90, true, true);
+	CHECK(h.holds(5011, 90) && !h.holds(5010 + Hold::kMs, 90)); // a provider that places her no more
+}
+
 static void test_lines()
 {
 	Recorder r;
@@ -233,6 +297,9 @@ static void test_lines()
 	CHECK(parse(r, "S C:\\Users\\a b\\Temp\\astra-gather-Some Game.txt\r") && r.calls.back() == "gather_file" &&
 		r.a == "C:\\Users\\a b\\Temp\\astra-gather-Some Game.txt"); // spaces kept
 	CHECK(!parse(r, "S") && !parse(r, ("S " + std::string(600, 'a')).c_str()));
+	CHECK(parse(r, "Z C:\\Users\\a b\\Temp\\astra-size-Some Game.txt\r") && r.calls.back() == "size_file" &&
+		r.a == "C:\\Users\\a b\\Temp\\astra-size-Some Game.txt");
+	CHECK(parse(r, "Z 1") && r.calls.back() == "sizes_her1" && parse(r, "Z 0\r") && r.calls.back() == "sizes_her0" && !parse(r, "Z"));
 	CHECK(!parse(r, "G 1 2") && !parse(r, "G 1 2 3 4") && !parse(r, "G 1 nan 3"));
 	CHECK(parse(r, "K seated 1") && r.calls.back() == "param" && r.a == "seated" && near(r.value, 1));
 	CHECK(parse(r, "K vspeed -2.5") && near(r.value, -2.5));
@@ -1953,21 +2020,21 @@ static void test_hello_rules()
 			CHECK(p.w >= 16 && p.h >= 16 && p.w <= hello_rules::kMaxW && p.h <= hello_rules::kMaxH && p.w <= std::max(w, 16) && p.h <= std::max(h, 16));
 		}
 
-	// a provider that puts her where her star is says so, before the token; any other's hello is as it was
+	// a provider that puts her where her star is says so, before the token; her size every hello says
 	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "t0k", Size{}, true) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
-		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"caps\":[\"gather\"],\"token\":\"t0k\"}");
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"caps\":[\"gather\",\"size\"],\"token\":\"t0k\"}");
 	// the hello's bytes: her feet's and head's bones and `want` after `crop`, the token last; no `want` before the back buffer
 	// is known
 	CHECK(hello_rules::hello("ScarletSkips", "0.2.0", "astra.unreal", "", Size{ 2560, 1440 }) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/ScarletSkips\",\"game\":\"ScarletSkips\",\"foundation\":\"0.2.0\",\"integration\":"
-		"\"astra.unreal\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"want\":[2560,1440]}");
+		"\"astra.unreal\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"want\":[2560,1440],\"caps\":[\"size\"]}");
 	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "t0k", Size{ 3840, 1080 }) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
-		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"want\":[3840,1080],\"token\":\"t0k\"}");
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"want\":[3840,1080],\"caps\":[\"size\"],\"token\":\"t0k\"}");
 	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "", Size{}) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
-		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"]}");
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"caps\":[\"size\"]}");
 
 	// the reply (BRIDGE.md's own example), an engine before `want`, and `want` outside caps is not the word
 	hello_rules::Reply r = hello_rules::read_reply("{\"t\":\"hello\",\"v\":1,\"engine\":\"astra-avatar-engine\",\"ver\":\"0.2.0\",\"shm\":\"/dev/shm/astra-frame\","
@@ -3529,6 +3596,7 @@ static void test_reshade_keys()
 
 int main(int argc, char **argv)
 {
+	test_size();
 	test_lines();
 	test_gather();
 	test_provider();

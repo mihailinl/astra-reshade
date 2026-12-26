@@ -1,7 +1,7 @@
 // astra_w3.cpp - AstraW3.addon64, the provider of the astra-reshade add-on for The Witcher 3 (REDengine 3, 5.x).
 //
 // The game has no native mod framework we can ship with, so the data comes from a script mod (mod/modAstra: astra.ws)
-// that every frame writes the camera and the player into an array of 200 floats starting with a marker. This module
+// that every frame writes the camera and the player into an array of 201 floats starting with a marker. This module
 // is a ReShade add-on only so that ReShade loads it (it registers and uses nothing of ReShade's): a background
 // thread finds the array once (VirtualQuery over the game's committed private memory), and astra.addon64 calls us at
 // the start of every Present (astra_provider_on_present), where we read the newest frame of it, walk Astra beside
@@ -39,7 +39,7 @@ void on_present(void *);
 
 namespace
 {
-constexpr int kLen = 200;
+constexpr int kLen = 201;
 // The marker's last value names the array's layout: a script from before her feet ([64..85]) wrote 64 floats ending
 // with -2718.75 - read as 96 floats its frame number never matched, so she never came and nothing said why; it is told apart, and
 // so is the one of 128 before the kept records ([96..199]).
@@ -66,7 +66,7 @@ enum Slot
 	kGoal = 44,       // her goal, 1 if she is on her way there (written by us)
 	kWayAnswer = 47,  // the goal the answer is about, 0 straight / 1 around / 2 no way, the next point of the way around
 	kClock = 52,      // the game's clock (hours), how clear the sky is
-	kSunDir = 54,     // toward the sun or the moon, 1 if it is (written by us)
+	kSunDir = 54,     // toward the sun or the moon, then how high her chest is, 0: there is none (written by us)
 	kInSun = 58,      // 1 if nothing stands between her chest and it, 1 if answered
 	kNavZ = 60,       // the navmesh's height where she stands, -100000: none (the log: her ground is the static world's)
 	kSteps = 61,      // the world's steps before this camera, seconds: 2 to 66, over again (below 2: a script without it)
@@ -81,6 +81,7 @@ enum Slot
 	kGoals = 89,
 	kLinkOk = 90,
 	kSeqEnd = 95,    // [96..199]: the last four records, the next tick's among them (early.hpp)
+	kWider = 200,    // how much farther off Geralt she stands for her size, 1 or more (written by us)
 };
 enum Flag
 {
@@ -420,6 +421,7 @@ void scanner()
 
 // ---- the frame (the present thread) ----
 astra::follow::Her g_her;
+astra::follow::Sized g_size;      // her size as the player set it in Astra
 astra::follow::Gather g_gather;   // where her star flies as she comes back to a body
 float g_asked = 0;                // the number of the last question about a place there
 int g_asked_spot = -1;            // ...and which place of g_gather it was about; -1: none is open
@@ -565,7 +567,7 @@ void send_feet_ground(float *b, const float s[kLen], ULONGLONG now_ms)
 		return;
 	static astra::feet::Pace pace;
 	astra::feet::hand_off(
-		pace, now_ms, { g_her.x, g_her.y, g_her.z }, g_set.foot_lift,
+		pace, now_ms, { g_her.x, g_her.y, g_her.z }, g_set.scale * g_size.now, g_set.foot_lift,
 		[&](double l[3], double r[3]) {
 			std::copy(gl[0], gl[0] + 3, l), std::copy(gl[1], gl[1] + 3, r);
 			return known;
@@ -704,6 +706,13 @@ void frame()
 	p.back = g_set.back, p.side = g_set.side;
 	p.keep = g_set.keep, p.follow_start = g_set.follow_start, p.roam_radius = g_set.roam_radius, p.max_speed = g_set.max_speed, p.over = 1.0;
 	p.run_off = g_set.run_off, p.calm = g_set.calm, p.jog = g_set.jog;
+	g_size.fit(p, g_her, g_set.scale, g_addon.size_set(), g_addon.seen(), dt);
+	static double size_said = 1;
+	if (std::fabs(g_size.now - size_said) > 0.005 && g_size.now == g_addon.size_set())
+	{
+		size_said = g_size.now;
+		logf("her size is %.0f%%: her pace x%.2f, her distances x%.2f", size_said * 100, p.pace_by, p.wider);
+	}
 	g_motion.sample(p.x, p.y, t);
 
 	// the ground under her: the script's navmesh answer for the spot we wrote last frame
@@ -789,6 +798,8 @@ void frame()
 	});
 	{
 		const float v[2] = { static_cast<float>(nx), static_cast<float>(ny) };
+		const float wider = static_cast<float>(p.wider);
+		safe_write(b + kWider, &wider, sizeof wider);
 		safe_write(b + kSpot, v, sizeof v);
 		const bool going = g_set.paths && std::hypot(g_her.goal_x - g_her.x, g_her.goal_y - g_her.y) > 0.3;
 		const float w[3] = { static_cast<float>(g_her.goal_x), static_cast<float>(g_her.goal_y), going ? 1.0f : 0.0f };
@@ -825,7 +836,8 @@ void frame()
 		float toward[3];
 		to_gl(l.toward[0], l.toward[1], l.toward[2], toward);
 		g_addon.light(toward, l.color, l.intensity, l.visible);
-		const float d[4] = { static_cast<float>(l.toward[0]), static_cast<float>(l.toward[1]), static_cast<float>(l.toward[2]), 1.0f };
+		const float d[4] = { static_cast<float>(l.toward[0]), static_cast<float>(l.toward[1]), static_cast<float>(l.toward[2]),
+			static_cast<float>(1.2 * std::max(g_set.scale * g_size.now, 0.45)) };
 		safe_write(b + kSunDir, d, sizeof d);
 		static ULONGLONG said = 0;
 		if (now_ms >= said)
@@ -856,7 +868,9 @@ void frame()
 	}
 	if (cut)
 		g_addon.cut();
-	g_addon.avatar(feet, hf, up, vel, static_cast<float>(g_her.speed), 0, g_set.scale);
+	if (g_addon.sizes_her)
+		g_addon.sizes_her(1);
+	g_addon.avatar(feet, hf, up, vel, static_cast<float>(g_her.speed), 0, static_cast<float>(g_set.scale * g_size.now));
 
 	double eye[3];
 	float cf[3], cu[3];

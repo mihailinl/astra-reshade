@@ -124,6 +124,8 @@ struct Player
 	// > 0: her top speed while he goes at no run and she is within far_off of him - a jog beside him, not a run to
 	// catch him up (Unity's RunTop, 4); 0: max_speed
 	double jog = 0, far_off = 10;
+	// her size as the player set it (Sized::fit): what her own paces go by, and how much farther off she stands
+	double pace_by = 1, wider = 1;
 	double over = 1.25; // he outruns her top speed: she may go this much past it, to stay with him (1: never past it)
 	// the game's word that her goal (nominal_spot) is blocked - a fence, a wall, a parked car - and where the nearest
 	// free one is: she heads there instead
@@ -510,6 +512,13 @@ inline bool free_spot_around(const Her &s, const Player &p, Free is_free, double
 	double nx, ny;
 	nominal_spot(s, p, nx, ny);
 	const double ox = nx - p.x, oy = ny - p.y;
+	// a big Astra stands far off, and there is a wall before that place: the one of her usual size, on his side of it - one
+	// behind it would send her the way round into the next room
+	if (p.wider > 1 && is_free(p.x + ox / p.wider, p.y + oy / p.wider))
+	{
+		x = p.x + ox / p.wider, y = p.y + oy / p.wider;
+		return true;
+	}
 	static const double kTurns[] = { 0, 30, -30, 60, -60, 90, -90, 120, -120, 150, -150, 180 };
 	static const double kScales[] = { 1.0, 0.7, 1.4 };
 	for (double t : kTurns)
@@ -603,7 +612,7 @@ inline bool pick_roam(Her &s, const Player &p)
 		if (!stroll_in_picture(s, p, x, y))
 			continue;
 		s.roam_x = x, s.roam_y = y;
-		s.roam_speed = range(s, STROLL_SLOWEST, STROLL_FASTEST);
+		s.roam_speed = range(s, STROLL_SLOWEST, STROLL_FASTEST) * p.pace_by;
 		s.roam_left = std::max(10.0, 1.5 * std::hypot(x - s.x, y - s.y) / s.roam_speed + 4); // a long one ends there too
 		return true;
 	}
@@ -865,8 +874,10 @@ inline void clear_of_lens(Her &s, const Player &p, double x, double y, double dt
 	}
 	s.beside = false;
 	const double lx = p.x - p.lens_x, ly = p.y - p.lens_y, l = std::hypot(lx, ly);
-	const bool far_off = s.put_running && std::hypot(p.x - s.x, p.y - s.y) > LENS_FAR;
-	if (!p.has_lens || l < LENS_CLEAR || (!far_off && std::hypot(x - p.lens_x, y - p.lens_y) >= LENS_CLEAR))
+	const bool far_off = s.put_running && std::hypot(p.x - s.x, p.y - s.y) > LENS_FAR * p.wider;
+	// a big one stops farther off him than the camera hangs: behind it, where nobody sees her
+	const bool behind = p.wider > 1 && l > 0 && (x - p.lens_x) * lx + (y - p.lens_y) * ly < 0;
+	if (!p.has_lens || l < LENS_CLEAR || (!far_off && !behind && std::hypot(x - p.lens_x, y - p.lens_y) >= LENS_CLEAR))
 		return;
 	const double fx = lx / l, fy = ly / l, rx = fy, ry = -fx;
 	const double off = (s.x - p.x) * rx + (s.y - p.y) * ry;
@@ -1020,7 +1031,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	const bool ran = std::hypot(s.rvx, s.rvy) > p.run_off;
 	// he no longer runs and she is with him again: her stream, if she went as one, has gathered (his pace is measured
 	// anew from the moment she is put: not while her arrival settles)
-	if (!ran && flat < LENS_FAR && s.done_left <= 0)
+	if (!ran && flat < LENS_FAR * p.wider && s.done_left <= 0)
 		s.put_running = false;
 	if (flat > TELEPORT || sunk || up > FLOORS_APART || s.floor_apart > FLOOR_FOR)
 	{
@@ -1081,7 +1092,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			appear_spot(s, p, gx, gy);
 		const double dx = gx - s.x, dy = gy - s.y, d = std::hypot(dx, dy);
 		if (d > 0.05)
-			wx = dx / d * std::min(1.4, 0.4 + d * 2), wy = dy / d * std::min(1.4, 0.4 + d * 2);
+			wx = dx / d * std::min(1.4 * p.pace_by, 0.4 + d * 2), wy = dy / d * std::min(1.4 * p.pace_by, 0.4 + d * 2);
 		if (s.mode != Mode::Idle)
 			begin_idle(s, false);
 	}
@@ -1106,7 +1117,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 					begin_idle(s, false);
 					s.beside = s.put_running = false;
 				}
-				else if (s.put_running && flat > LENS_FAR)
+				else if (s.put_running && flat > LENS_FAR * p.wider)
 				{
 					if (s.beside_for > LENS_SETTLE)
 					{
@@ -1117,7 +1128,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 				}
 				else
 				{
-					double sp = std::min(walk_up(left), p.max_speed);
+					double sp = std::min(walk_up(left) * p.pace_by, p.max_speed);
 					sp = std::min(sp, arrive_speed(s, left) + 0.2);
 					const double to_him = std::atan2(uy, ux);
 					double turned = std::remainder(std::atan2(dy, dx) - to_him, 2 * PI);
@@ -1133,7 +1144,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			{
 				gx = p.has_free_spot ? p.free_x : nx, gy = p.has_free_spot ? p.free_y : ny;
 				const double left = flat - at;
-				double sp = std::min(walk_up(left), p.max_speed);
+				double sp = std::min(walk_up(left) * p.pace_by, p.max_speed);
 				sp = std::min(sp, arrive_speed(s, left) + 0.3);
 				wx = ux * sp, wy = uy * sp;
 			}
@@ -1309,4 +1320,89 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	if (std::hypot(fx, fy) > 1e-2 && (moving || setting_off || s.turning))
 		s.yaw = turn(s.yaw, std::atan2(fy, fx) * 180.0 / PI, (near_him ? 200.0 : 270.0) * dt);
 }
+
+// ---- her size as the player set it (astra_provider_size): 0.5 to 2 ----
+// The laws are astra-bepinex's (GaitLaw.PaceAt, RoomLaw, HurryLaw), so that she walks alike in every game. At 1 every
+// number of the brain stays exactly as it is.
+constexpr double SIZE_EASE = 1.5;    // 1/s: a change comes in at this much a second at most while she is on the screen
+constexpr double SIZE_OF_FAR = 0.7;  // she comes along at most this part of the way to TELEPORT
+constexpr double HURRY = 1.5;        // left behind, a small one runs at most this much faster than her own run...
+constexpr double HURRY_EASE = 0.4;   // 1/s: ...coming and going by this much a second
+constexpr double HURRY_GAINS = 0.1;  // m/s: ...and only when it gets her there: this much faster than he goes
+
+/// Her own paces. Smaller: by as much, her legs go as often as ever and her steps are short. Bigger: by its root, a big
+/// body's steps are longer and rarer.
+inline double pace_at(double size)
+{
+	return !(size > 0) || std::isinf(size) ? 1.0 : size < 1 ? size : std::sqrt(size);
+}
+
+/// How much farther off a big one stands, or at twice her size she fills his view. Never under 1.
+inline double wider_at(double size, double start, double far_off)
+{
+	if (!(size > 1) || std::isinf(size))
+		return 1;
+	if (start > 0 && start * size > SIZE_OF_FAR * far_off)
+		size = SIZE_OF_FAR * far_off / start;
+	return std::max(size, 1.0);
+}
+
+/// Her size now, and the brain's numbers fitted to it.
+struct Sized
+{
+	double now = 1; // of the player's setting: what her body is drawn at, times the game's own size of her
+	bool known = false;
+	double hurry = 1;
+	bool after = false;
+
+	/// One frame, before anything asks the brain with `p`. `own`: the game's own size of her; `set`: the player's;
+	/// `seen`: she is on the screen - else a change is taken at once.
+	void fit(Player &p, const Her &s, double own, double set, bool seen, double dt)
+	{
+		if (!(set > 0) || std::isinf(set))
+			set = 1;
+		if (!(own > 0) || std::isinf(own))
+			own = 1;
+		const double by = SIZE_EASE * std::max(dt, 0.0);
+		if (!known || !seen || !s.placed || s.vanish_left > 0 || std::fabs(set - now) <= by)
+			now = set, known = true;
+		else
+			now += set > now ? by : -by;
+
+		const double run = std::min(p.jog > 0 ? p.jog : p.max_speed, p.max_speed) * own * pace_at(now);
+		catch_up(p, s, run, dt);
+		const double wide = wider_at(now, p.follow_start, TELEPORT);
+		if (p.roam_radius > 0)
+			p.roam_radius += p.keep * (wide - 1); // as wide a ground to stroll on as ever
+		p.keep *= wide, p.follow_start *= wide, p.back *= wide, p.side *= wide;
+		p.calm_far *= wide, p.far_off *= wide;
+		p.wider = wide;
+		p.pace_by = own * pace_at(now);
+		p.max_speed *= p.pace_by, p.jog *= p.pace_by, p.calm *= p.pace_by;
+		if (hurry > 1)
+			p.max_speed = std::max(p.max_speed, run * hurry), p.jog = p.jog > 0 ? run * hurry : 0;
+	}
+
+private:
+	/// A small one's run is slow and he is as fast as ever: far behind, she hurries till she is with him again - only when
+	/// that gets her there. After one who runs faster still she keeps her own pace, and is put beside him past TELEPORT.
+	void catch_up(const Player &p, const Her &s, double run, double dt)
+	{
+		double want = 1;
+		if (now < 1 && s.placed && run > 0)
+		{
+			const double most = std::min(HURRY, 1 / now), apart = std::hypot(p.x - s.x, p.y - s.y);
+			if (apart > std::min(2 * p.follow_start, TELEPORT / 2))
+				after = true;
+			else if (!(apart > p.follow_start))
+				after = false;
+			if (after && std::hypot(s.rvx, s.rvy) < run * most - HURRY_GAINS)
+				want = most;
+		}
+		else
+			after = false;
+		const double by = HURRY_EASE * std::max(dt, 0.0);
+		hurry += std::clamp(want - hurry, -by, by);
+	}
+};
 } // namespace astra::follow

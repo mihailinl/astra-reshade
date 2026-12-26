@@ -25,6 +25,10 @@ namespace lines
 		virtual void cut() = 0;
 		/// the file the star's place is written into (gather_rules.h)
 		virtual void gather_file(const char *path) = 0;
+		/// the file her size is written into (size_rules.h)
+		virtual void size_file(const char *path) = 0;
+		/// the provider multiplies that size into the scale of the placements from now on, or no more
+		virtual void sizes_her(int on) = 0;
 		/// value NaN: "null" (hand it back to her set's default)
 		virtual void param(const char *name, float value) = 0;
 		/// scale NaN: "null" (the world runs at its own rate again)

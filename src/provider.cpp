@@ -146,11 +146,13 @@ extern "C" void astra_provider_avatar(const double pos[3], const float fwd[3], c
 	a.speed = speed < 0.0f ? 0.0f : speed;
 	a.airborne = airborne != 0;
 	a.scale = scale > 0.0f ? scale : 1.0f;
+	a.sized = s.sizes_her;
 	a.at_ms = provider::now_ms();
 	s.frame_now(a.frame_epoch, a.turn);
 	a.has_look = s.look_now(a.look);
 	a.cuts = s.cuts;
 	s.avatar.write(a);
+	++s.placed;
 }
 
 extern "C" void astra_provider_rebase(const float turn[4])
@@ -192,6 +194,18 @@ extern "C" unsigned astra_provider_gather(double pos[3], int *age_ms)
 	if (age_ms != nullptr)
 		*age_ms = int(p.age_ms);
 	return p.n;
+}
+
+extern "C" float astra_provider_size(void)
+{
+	return provider::state().size();
+}
+
+extern "C" void astra_provider_sizes_her(int on)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	s.sizes_her = on != 0;
 }
 
 extern "C" void astra_provider_cut(void)
