@@ -34,8 +34,11 @@ numbers of the other games) she now and then sits down or lies down on open floo
 to the camera and knocks on it, or warms up where she stands: `rest_*` tokens, and only while her engine takes them. A step
 away, a fight, a talk, a menu, a horse or a car ends it; a turn of his view sends her from the camera. The places
 (`common/rest_places.hpp`) are looked for with straight lines the game casts: in Cyberpunk at once (32 a tick at most), in
-The Witcher 3 through the script (8 a tick). Filmed from behind (The Witcher 3) the place before the camera lies between it
-and Geralt, 0.4 to 0.75 m from it, and she comes round him to it. The game says `own_rests` (a parameter of hers), so that
+The Witcher 3 through the script (8 a tick). Before the camera she stands where her face is in its picture (its
+height over her, its tilt and its field of view), 0.4 m from it or more, and no farther than she knocks: 1.2 m from her
+shoulder. So 1.0 m before V's eyes, and 0.85 m before the camera behind Geralt as it stands by itself (1.9 m up, 10° down);
+where it looks level she would be under its picture, and there is no such visit. There the place lies between the camera
+and Geralt, and she comes round him to it. The game says `own_rests` (a parameter of hers), so that
 her engine starts no rest of its own. `[her] Rest=0`: none of it. `[debug] RestHaste=<n>`: her waits n times shorter;
 `[debug] RestOnly`: always 1 floor, 2 lying, 3 wall, 4 leaning, 5 the camera, 6 the warm-up.
 

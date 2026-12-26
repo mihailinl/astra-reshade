@@ -554,14 +554,28 @@ static double off_angle(double a, double b) { return std::fabs(wrap180(a - b)); 
 static void rests(Player cp, Player w3)
 {
 	using astra::rest::Kind;
-	cp.eye_z = 1.6, cp.view = cp.yaw = 0, cp.tilt = -5;
-	w3.has_lens = true, w3.eye_x = -2.5, w3.eye_z = 1.9, w3.view = w3.yaw = 0, w3.tilt = -12;
+	cp.eye_z = 1.59, cp.view = cp.yaw = 0, cp.tilt = 0, cp.half_tall = 25.5;
+	w3.has_lens = true, w3.eye_x = -2.5, w3.eye_z = 1.92, w3.view = w3.yaw = 0, w3.tilt = -9.8, w3.half_tall = 33.5;
 	int bad = 0;
 	// the place before a lens (RestLaw.LensAway's own cases)
 	CHECK(astra::rest::lens_away(1.0, 0, 1) == 0, "a lens under her chest has a place");
 	CHECK(astra::rest::lens_away(1.6, -40, 1) == 0 && astra::rest::lens_away(1.6, 40, 1) == 0, "a tilted one has");
 	CHECK(astra::rest::lens_away(1.4, 0, 1) == 0.4 && std::fabs(astra::rest::lens_away(2.8, 0, 2) - 0.8) < 1e-9, "before his eyes");
 	CHECK(std::fabs(astra::rest::lens_away(1.9, -12, 1) - 0.6 / std::tan(39 * PI / 180)) < 1e-9, "from behind him: %.2f", astra::rest::lens_away(1.9, -12, 1));
+	// a lens whose picture is known has her face in it: V's eyes, the camera behind Geralt, a wide and a narrow one
+	struct Lens
+	{
+		double up, pitch, half;
+	};
+	for (const Lens &l : { Lens{ 1.59, 0.0, 25.5 }, Lens{ 1.92, -9.8, 33.5 }, Lens{ 1.59, -15.0, 25.5 }, Lens{ 1.59, 0.0, 40.0 } })
+	{
+		const double off = astra::rest::lens_away(l.up, l.pitch, 1, l.half), reach = std::hypot(off, l.up - 1.07);
+		const auto under = [&](double tall) { return l.half - l.pitch - std::atan((l.up - tall) / off) * 180 / PI; }; // degrees over the lower edge
+		CHECK(off >= 0.4 && reach < 1.21 && under(1.2) >= 0.99 && (under(1.1) > -0.01 || reach > 1.19), "from %.2f m over her: %.2f m off, %.2f m from her shoulder, face %.1f, eyes %.1f degrees in", l.up,
+			off, reach, under(1.1), under(1.2));
+	}
+	CHECK(astra::rest::lens_away(1.59, 0, 1, 10) == 0 && astra::rest::lens_away(1.92, -5, 1, 33.5) == 0 && astra::rest::lens_away(1.0, 0, 1, 30) == 0, "a scope, a lens far over her that looks level, or one under her chest has a place");
+	CHECK(astra::rest::lens_away(1.4, -10, 1, 40) == 0.4 && astra::rest::lens_away(1.4, 0, 1, 40) == 0.4 && std::fabs(astra::rest::lens_away(3.18, 0, 2, 25.5) - 2 * astra::rest::lens_away(1.59, 0, 1, 25.5)) < 1e-9, "near enough, and as she grows");
 
 	// how often, over an hour each
 	int sat = 0, own = 0, hours = 0, early = 0;
@@ -624,7 +638,7 @@ static void rests(Player cp, Player w3)
 				if (k == Kind::Camera)
 				{
 					const double off = std::hypot(a.s.x - a.p.eye_x, a.s.y - a.p.eye_y);
-					CHECK(off >= 0.39 && off <= 0.76, "before his lens %.2f m off", off);
+					CHECK(std::fabs(off - astra::rest::lens_away(a.p.eye_z, a.p.tilt, 1, a.p.half_tall)) < 0.02 && off >= 0.39, "before his lens %.2f m off", off);
 					CHECK(off_angle(a.s.yaw, 180) < 1, "she looks past it: %.0f", a.s.yaw);
 					CHECK(!like.has_lens || (a.s.x < a.p.x - 0.25 && a.nearest > 0.6), "through him: %.2f m", a.nearest);
 				}

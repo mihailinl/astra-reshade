@@ -134,6 +134,7 @@ struct Player
 	bool rests = false, rest_now = true;
 	bool has_eye = false;
 	double view = 0, tilt = 0, eye_x = 0, eye_y = 0, eye_z = 0;
+	double half_tall = 0; // degrees from the middle of his picture to its lower edge; 0: not known
 	double over = 1.25; // he outruns her top speed: she may go this much past it, to stay with him (1: never past it)
 	// the game's word that her goal (nominal_spot) is blocked - a fence, a wall, a parked car - and where the nearest
 	// free one is: she heads there instead

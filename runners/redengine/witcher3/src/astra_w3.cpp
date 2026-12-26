@@ -869,6 +869,7 @@ void frame()
 		p.has_eye = true, p.eye_x = s[kCamPos], p.eye_y = s[kCamPos + 1], p.eye_z = s[kCamPos + 2];
 		p.view = std::atan2(s[kCamFwd + 1], s[kCamFwd]) * 180.0 / astra::follow::PI;
 		p.tilt = std::asin(std::clamp(double(s[kCamFwd + 2]), -1.0, 1.0)) * 180.0 / astra::follow::PI;
+		p.half_tall = s[kProbe + 2] > 0.5f && std::fabs(s[kProbe + 1]) > 1e-4f ? std::atan(0.1 / std::fabs(s[kProbe + 1])) * 180.0 / astra::follow::PI : 0; // (as the camera below)
 		p.rest_now = !(s[kLinkOk] > 0.5f && static_cast<int>(s[kLinkFlags]) != 0) && !(flags & kHorse);
 		static ULONGLONG asked_at = 0;
 		static bool takes = false;

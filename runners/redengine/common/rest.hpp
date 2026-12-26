@@ -32,10 +32,16 @@ constexpr double LOOK_FOR = 6.0;  // s the game may take to answer about places
 // Before a lens (at her usual size): this far from it, or farther where a lens over her would see nothing of her - her feet
 // stay on the ground, so the top of her head is no lower than so many degrees under the middle of its picture.
 constexpr double LENS_OFF = 0.4, LENS_FAR = 0.75, LENS_TILT = 35.0, LENS_LOW = 1.1, CROWN = 1.3, LENS_SEES = 27.0;
+// Where the game says how much its lens sees, her face is in the picture, not the top of her head alone: V's eyes and the
+// camera behind Geralt are so high over her (1.6 and 1.9 m) that the law above showed her hair or had no place at all.
+// But no farther than she knocks: her engine lifts her hand to a lens within 1.25 m of her right shoulder, and one farther
+// she only looks at. There her eyes have to be in the picture still.
+constexpr double FACE = 1.1, EYES = 1.2, EYES_IN = 1.0; // m over her ground; degrees inside the picture's lower edge
+constexpr double SHOULDER = 1.07, KNOCKS = 1.2;          // m over her ground; m from it to the lens
 
 /// How far from a lens `up` over her ground, looking `pitch` degrees up (down: negative), she stands to be seen by it.
-/// 0: there is no place before it.
-inline double lens_away(double up, double pitch, double scale)
+/// `half`: degrees from the middle of its picture to the lower edge, 0: not known. 0: there is no place before it.
+inline double lens_away(double up, double pitch, double scale, double half = 0)
 {
 	constexpr double RAD = 3.14159265358979323846 / 180.0;
 	if (!(std::fabs(pitch) <= LENS_TILT) || !(scale > 0))
@@ -44,6 +50,16 @@ inline double lens_away(double up, double pitch, double scale)
 	if (!(up + std::tan(pitch * RAD) * LENS_OFF >= LENS_LOW))
 		return 0;
 	const double sees = std::tan((LENS_SEES - pitch) * RAD), under = up - CROWN;
+	if (half > 0)
+	{
+		const auto shows = [&](double tall, double in, double off) { return half - in > pitch && up - tall <= off * std::tan(std::min(half - in - pitch, 80.0) * RAD); };
+		const double most = std::sqrt(std::max(0.0, KNOCKS * KNOCKS - (up - SHOULDER) * (up - SHOULDER)));
+		double off = std::max(LENS_OFF, under / sees);
+		if (off > LENS_FAR || !shows(FACE, 0, off))
+			off = std::max(off, half > pitch ? (up - FACE) / std::tan(std::min(half - pitch, 80.0) * RAD) : most);
+		off = std::min(off, most);
+		return off >= LENS_OFF && shows(EYES, EYES_IN, off) ? off * scale : 0;
+	}
 	if (under <= sees * LENS_OFF)
 		return LENS_OFF * scale;
 	return under <= sees * LENS_FAR ? under / sees * scale : 0;

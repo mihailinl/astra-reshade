@@ -4131,6 +4131,7 @@ void tick()
 		p.has_eye = true, p.eye_x = cam.position.X, p.eye_y = cam.position.Y, p.eye_z = cam.position.Z;
 		p.view = std::atan2(look.y, look.x) * 180.0 / astra::follow::PI;
 		p.tilt = std::asin(std::clamp(double(look.z), -1.0, 1.0)) * 180.0 / astra::follow::PI;
+		p.half_tall = (g_set.fov_horizontal ? fov * 9 / 16 : fov) * g_set.fov_scale / 2;
 		p.rest_now = !(g_facts.ok[0] && g_facts.value[0] == kInCombat) && !(g_facts.ok[1] && g_facts.value[1] == 1) && !scene && !popup && !photo &&
 			!car_on_her && g_pet.phase == Pet::Phase::None;
 		static ULONGLONG asked_at = 0;

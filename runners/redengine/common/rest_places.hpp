@@ -340,14 +340,14 @@ private:
 	Reply find_lens(Place &out)
 	{
 		const double k = him_.her_scale, a = him_.view * follow::PI / 180;
-		double z = s_.z, away = lens_away(him_.eye_z - z, him_.tilt, k);
+		double z = s_.z, away = lens_away(him_.eye_z - z, him_.tilt, k, him_.half_tall);
 		if (!him_.has_eye || !(away > 0))
 			return No;
 		const double x = him_.eye_x + std::cos(a) * away, y = him_.eye_y + std::sin(a) * away;
 		Reply ok = floor_at(x, y, s_.z, 0.6, z);
 		if (ok != Yes)
 			return ok;
-		if (std::fabs(z - s_.z) > 0.3 * k || !(lens_away(him_.eye_z - z, him_.tilt, k) > 0)) // (the ground there may be a step lower)
+		if (std::fabs(z - s_.z) > 0.3 * k || !(lens_away(him_.eye_z - z, him_.tilt, k, him_.half_tall) > 0)) // (the ground there may be a step lower)
 			return No;
 		out = { x, y, z, him_.view + 180, Kind::Camera };
 		if (std::hypot(him_.eye_x - him_.x, him_.eye_y - him_.y) >= 0.5) // (nearer, they are his own eyes)
