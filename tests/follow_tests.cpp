@@ -392,12 +392,24 @@ static void sizes(const Player &cp, const Player &w3)
 				CHECK(c.w.s.teleports == 0 && c.w.farthest < 12, "50%%: put beside a walking man %d times, %.1f m behind", c.w.s.teleports, c.w.farthest);
 				CHECK(c.w.fastest <= game.max_speed * 0.5 * HURRY + 1e-6 && c.w.worst_change < BRAKE + 0.5, "50%%: %.2f m/s, %.1f m/s2", c.w.fastest,
 					c.w.worst_change);
+				// ...and evenly: beside him at every ordinary pace of his, not falling behind and hurrying by turns
+				for (double k : { 0.5, 0.7, 0.85 })
+					for (double his : { 2.0, 2.5, 3.0, 3.5 })
+					{
+						Sizing e(game, 60, seed * 7919, k);
+						e.run(0, 1), e.run(his, 20);
+						double far = 0;
+						for (int i = 0; i < 60 * 30; ++i)
+							e.run(his, e.w.dt), far = std::max(far, e.apart());
+						CHECK(far < 3.5, "%.0f%%, he goes at %.1f m/s: she fell %.1f m behind", k * 100, his, far);
+					}
 				Sizing d(game, 60, seed * 7919, 0.5);
 				d.run(0, 1);
-				for (int i = 0; i < 60 * 20; ++i) // faster than she can hurry: her legs no quicker than ever
+				for (int i = 0; i < 60 * 12; ++i) // faster than she can hurry: her legs no quicker than ever
 				{
 					d.run(4.2, d.w.dt);
-					CHECK(d.z.hurry < 1.15, "50%%: hurry x%.2f after a man at 4.2 m/s", d.z.hurry);
+					CHECK(d.z.hurry < (i < 60 * 3 ? 1.35 : 1.01), // while he sets off she cannot know yet
+						"50%%: hurry x%.2f after a man at 4.2 m/s", d.z.hurry);
 				}
 			}
 	}

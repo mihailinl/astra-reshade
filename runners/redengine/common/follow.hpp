@@ -1370,7 +1370,8 @@ struct Sized
 			now += set > now ? by : -by;
 
 		const double run = p.max_speed * own * pace_at(now); // (jog is her pace beside him, not the run she catches up at)
-		catch_up(p, s, run, dt);
+		const double trot = p.jog > 0 ? p.jog * own : p.max_speed * own; // at her usual size
+		catch_up(p, s, run, trot * pace_at(now), dt);
 		const double wide = wider_at(now, p.follow_start, TELEPORT);
 		if (p.roam_radius > 0)
 			p.roam_radius += p.keep * (wide - 1); // as wide a ground to stroll on as ever
@@ -1380,13 +1381,15 @@ struct Sized
 		p.pace_by = own * pace_at(now);
 		p.max_speed *= p.pace_by, p.jog *= p.pace_by, p.calm *= p.pace_by;
 		if (hurry > 1)
-			p.max_speed = std::max(p.max_speed, run * hurry), p.jog = p.jog > 0 ? run * hurry : 0;
+			p.max_speed = run * hurry, p.jog = p.jog > 0 ? std::max(p.jog, after ? run * hurry : std::min(run * hurry, trot)) : 0;
 	}
 
 private:
-	/// A small one's run is slow and he is as fast as ever: far behind, she hurries till she is with him again - only when
-	/// that gets her there. After one who runs faster still she keeps her own pace, and is put beside him past TELEPORT.
-	void catch_up(const Player &p, const Her &s, double run, double dt)
+	/// A small one's run is slow and he is as fast as ever: she hurries far behind him, till she is with him again, and
+	/// while he goes on faster than she trots - else she would drop behind, hurry and drop behind again, over and over.
+	/// Only when that keeps her with him: after one who runs faster still she keeps her own pace, and is put beside him
+	/// past TELEPORT.
+	void catch_up(const Player &p, const Her &s, double run, double trot, double dt)
 	{
 		double want = 1;
 		if (now < 1 && s.placed && run > 0)
@@ -1396,7 +1399,8 @@ private:
 				after = true;
 			else if (!(apart > p.follow_start))
 				after = false;
-			if (after && std::hypot(s.rvx, s.rvy) < run * most - HURRY_GAINS)
+			const double his = std::hypot(s.rvx, s.rvy);
+			if ((after || his > 0.85 * trot) && his < run * most - HURRY_GAINS)
 				want = most;
 		}
 		else
