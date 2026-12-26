@@ -42,7 +42,7 @@ schema = 1
 [integration]
 id = "astra.unreal"
 name = "Astra for any Unreal Engine game"
-version = "0.3.4"
+version = "0.3.5"
 authors = ["mihailinl"]
 license = "MIT AND BSD-3-Clause AND CC0-1.0" # ours and UE4SS: MIT; ReShade: BSD-3-Clause; ReShade.fxh: CC0-1.0
 repo = "https://github.com/mihailinl/astra-reshade"
@@ -55,21 +55,13 @@ ru = "Astra появляется рядом с тобой в игре на Unrea
 # what changed in this release
 [integration.notes]
 en = """
-- Fixed: a crash at the game's exit.
-- In DirectX 12 games (tried in Satisfactory) grass in front of Astra no longer flickers when you turn the camera, and she no longer shows through it.
-- She no longer jerks when you turn the camera.
-- Behind a wall she comes round it by the way you went. She walks, runs and halts more naturally.
-- Put beside you on a slope, she stands next to you, not in your own spot.
-- With Astra 0.2.9 and later: while you are away she now and then sits down to rest or does something of her own.
-- ReShade 6.9.1: no more update notice when the game starts."""
+- Fixed: a game that runs on DirectX 12 could freeze for good while Astra was with you.
+- She strolls at a calmer pace while you stand still, and stands beside you longer in between.
+- When you stop she comes up to you at a walk, faster from further away."""
 ru = """
-- Исправлено падение при выходе из игры.
-- В играх с DirectX 12 (проверено в Satisfactory) трава перед Astra больше не мерцает, когда ты поворачиваешь камеру, и сама она больше не мелькает сквозь траву.
-- Она больше не дёргается при повороте камеры.
-- Если между вами стена, она обходит её твоей дорогой. Ходит, бегает и останавливается естественнее.
-- На склоне она встаёт рядом с тобой, а не в ту же точку.
-- С Astra 0.2.9 и новее: пока тебя нет, она иногда садится отдохнуть или занимается своими делами.
-- ReShade 6.9.1: при запуске игры больше нет напоминания об обновлении."""
+- Исправлено: игра с DirectX 12 могла зависнуть насовсем, пока Astra рядом.
+- Пока ты стоишь, Astra спокойнее гуляет и дольше стоит рядом.
+- Когда ты останавливаешься, она подходит шагом, а издалека быстрее."""
 
 # What this integration asks of Astra: the [[config_writes]] row below hands it the avatar bridge's
 # ${bridge_token}, which only the "presentation" capability allows (the Workshop catalogue refuses a
