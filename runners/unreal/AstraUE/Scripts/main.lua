@@ -1395,7 +1395,7 @@ local function pick_roam(s, p, keep, roam_radius, ds, only)
         if hx == nil or (M.in_view(s, p, s.x, s.y, ds, true) and M.in_sight(s, p, p.sees, s.x, s.y, s.ground or s.z, M.CHEST_STANDING, ds, true)) then return false end
         s.roam_x, s.roam_y = hx, hy
     end
-    s.roam_speed = stroll_pace(s)
+    s.roam_speed, s.goes_round = stroll_pace(s), nil
     s.roam_left = math.max(10, 1.5 * hypot(s.roam_x - s.x, s.roam_y - s.y) / s.roam_speed + 4)
     return true
 end
@@ -1418,7 +1418,7 @@ local function way_round(s, p, keep, roam_radius, ds)
                 local u = clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
                 if math.rad(step) < whole and M.keeps_clear(hypot(s.x + sx * u - p.x, s.y + sy * u - p.y), d, keep, ds)
                     and M.clears_lens(s, p, x, y, ds) then
-                    s.roam_x, s.roam_y, s.roam_speed = x, y, stroll_pace(s)
+                    s.roam_x, s.roam_y, s.roam_speed, s.goes_round = x, y, stroll_pace(s), true
                     s.roam_left = math.max(10, 1.5 * hypot(sx, sy) / s.roam_speed + 4)
                     return true
                 end
@@ -1426,6 +1426,11 @@ local function way_round(s, p, keep, roam_radius, ds)
         end
     end
     return false
+end
+
+--- Into his picture: a place in it, or the next leg round him (s.goes_round).
+local function pick_in(s, p, keep, roam_radius, ds)
+    return pick_roam(s, p, keep, roam_radius, ds, true) or way_round(s, p, keep, roam_radius, ds)
 end
 
 --- The speed (cm/s) she slows into a stop `left` cm on at: ARRIVE's, begun her gait's own lag (SPEED_TAU) earlier -
@@ -2183,20 +2188,22 @@ local function rest_step(s, dt, leave, at_once, big, lens)
     s.v, s.acc, s.heading = 0, 0, math.rad(s.yaw)
 end
 
---- He has stood FRAMED_AFTER, his view still, and she is outside his picture: she comes into it now - not after the
+--- He has stood COME_FROM, his view still, and she is outside his picture: she comes into it now - not after the
 --- minutes of a rest he does not see, nor after the rest of a stand. Once for each time he stands (s.comes: false, yet to
 --- look; the legs she has left for it, COME_LEGS; nil, done), so that a picture with no room for her does not keep her
---- walking: he looks at a wall, and after COME_LEGS tries she takes any stroll, and then her usual stands.
-M.COME_AFTER, M.COME_LEGS = 1.0, 6 -- s she stands before it; tries
+--- walking: he looks at a wall, and after COME_LEGS tries she takes any stroll, and then her usual stands. Round him she
+--- goes in one walk: the next leg begins COME_ON before the end of the last (she stood there a second or two, he had
+--- turned right round and looked at nobody for 24 s).
+M.COME_FROM, M.COME_AFTER, M.COME_LEGS, M.COME_ON = 5.0, 1.0, 6, 60.0 -- s; s she stands before it; tries; cm
 local function come_step(s, p, ds)
-    if s.away_for < M.FRAMED_AFTER then s.comes = false return end
+    if s.away_for < M.COME_FROM then s.comes = false return end
     if s.comes ~= false or s.mode == "follow" then return end
     if not M.to_come_in(s, p, ds) then s.comes = nil return end
     if s.mode == "roam" and M.in_view(s, p, s.roam_x, s.roam_y, ds) then return end -- (she is on her way there)
     if s.mode == "rest" then
         if s.rest_token == "rest_camera" and s.rest_phase == "down" then s.comes = nil return end -- (his lens is where she is)
         if s.rest_phase == "back" then begin_idle(s, false) elseif s.rest_phase == "down" then s.rest_left = 0 end
-    elseif s.mode == "roam" then
+    elseif s.mode == "roam" and not s.goes_round then
         begin_idle(s, false)
     end
     s.comes, s.come_waits, s.search = M.COME_LEGS, nil, nil
@@ -2537,6 +2544,10 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
         end
     elseif s.mode == "roam" then
         s.roam_left = s.roam_left - dt
+        if s.goes_round and s.comes and hypot(s.roam_x - s.x, s.roam_y - s.y) < M.COME_ON * ds and M.to_come_in(s, p, ds) then
+            s.comes = s.comes > 1 and s.comes - 1 or nil
+            pick_in(s, p, keep, roam_radius, ds) -- (the next leg, on the walk)
+        end
         gx, gy = s.roam_x, s.roam_y
         local dx, dy = gx - s.x, gy - s.y
         local d = hypot(dx, dy)
@@ -2572,6 +2583,8 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
                     if s.come_waits then s.idle_left = range(s, 1, 2.5) else s.mode = "roam" end
                 elseif pick_rest(s, p, sweep, z_of, keep, roam_radius, ds) ~= false then
                     gx, gy = s.x, s.y -- (a wall to walk to: from the next frame; or she is still looking for one)
+                elseif M.looks_on(s, p, ds) and not M.in_frame(p, s.x, s.y) and pick_in(s, p, keep, roam_radius, ds) then
+                    s.mode = "roam" -- (outside his picture: into it, round him if he is in her way)
                 elseif pick_roam(s, p, keep, roam_radius, ds) then s.mode = "roam" else s.idle_left = range(s, 1, 2.5) end
             end
         end
