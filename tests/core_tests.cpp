@@ -2325,7 +2325,8 @@ static void test_tone_fit()
 	const auto shows = [&](double x) { return double(tone::curve_from_lut(lut.data(), float(std::exp2(tone::Fit::kMid + std::log2(exposure) + contrast * (std::log2(x) - tone::Fit::kMid))))); };
 	tone::Fit f;
 	const double white = 0.88;
-	double worst = 0, jump = 0, last = 0;
+	double worst = 0, jump = 0, last = 0, before = 0;
+	int eased = 0;
 	for (int frame = 0; frame < 1500; ++frame)
 	{
 		const int view = frame / 300;                                           // 5 s each
@@ -2339,6 +2340,9 @@ static void test_tone_fit()
 			pairs[i][1] = std::clamp(shows(x) * std::exp(0.25 * gauss(rng)), 0.0, 1.0); // antialiasing, grain, a wall's colour
 		}
 		f.frame(lut.data(), pairs, 500);
+		// she goes over to it from the model little by little, from nothing
+		CHECK(f.share >= before && f.share - before < 0.03);
+		eased += f.known && f.share < 1.0, before = f.share;
 		const double shown = std::sqrt(shows(f.inverse(lut.data(), white)));
 		if (frame > 60)
 		{
@@ -2349,6 +2353,7 @@ static void test_tone_fit()
 	}
 	printf("tone: her white through a measured curve, off by %.3f at worst, %.4f from one frame to the next\n", worst, jump);
 	CHECK(f.known && worst < 0.06 && jump < 0.008);
+	CHECK(f.share == 1.0 && eased > 30 && eased < 60);
 
 	// out of a house into the sun and back: the exposure moves three stops at once, which no game's eye does
 	for (const double times : {0.125, 8.0})

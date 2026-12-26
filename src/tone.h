@@ -398,8 +398,9 @@ namespace tone
 	struct Fit
 	{
 		static constexpr int kBins = 32;
-		static constexpr double kLo = -12, kStep = 0.5, kMid = -3, kLearn = 0.08, kHold = 4, kMaxAge = 900;
+		static constexpr double kLo = -12, kStep = 0.5, kMid = -3, kLearn = 0.08, kHold = 4, kMaxAge = 900, kShare = 40;
 		double y[kBins] = {}, age[kBins] = {}, at = 0, contrast = 1;
+		double share = 0; // how far it has taken over from the model
 		bool known = false;
 
 		/// One frame's pairs, luma each.
@@ -452,6 +453,7 @@ namespace tone
 			const double k = std::clamp((wxu - w * mx * mu + kHold) / (wxx - w * mx * mx + kHold), 0.7, 1.7);
 			at += (mu - k * mx - at) * (known ? kLearn : 1.0);
 			contrast += (k - contrast) * (known ? 0.03 : 1.0);
+			share = known ? std::min(share + 1.0 / kShare, 1.0) : 0.0;
 			known = true;
 		}
 	};
