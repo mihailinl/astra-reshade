@@ -576,6 +576,11 @@ static void rests(Player cp, Player w3)
 	}
 	CHECK(astra::rest::lens_away(1.59, 0, 1, 10) == 0 && astra::rest::lens_away(1.92, -5, 1, 33.5) == 0 && astra::rest::lens_away(1.0, 0, 1, 30) == 0, "a scope, a lens far over her that looks level, or one under her chest has a place");
 	CHECK(astra::rest::lens_away(1.4, -10, 1, 40) == 0.4 && astra::rest::lens_away(1.4, 0, 1, 40) == 0.4 && std::fabs(astra::rest::lens_away(3.18, 0, 2, 25.5) - 2 * astra::rest::lens_away(1.59, 0, 1, 25.5)) < 1e-9, "near enough, and as she grows");
+	// a lens looking up: its lower edge over the level is no reason to stand far off, or not to come
+	CHECK(astra::rest::lens_away(1.1, 28, 1, 33.7) == 0.4 && astra::rest::lens_away(1.1, 28, 1, 27) == 0.4 && astra::rest::lens_away(1.1, 34, 1, 20) == 0, "a lens looking up: %.2f, %.2f, %.2f m",
+		astra::rest::lens_away(1.1, 28, 1, 33.7), astra::rest::lens_away(1.1, 28, 1, 27), astra::rest::lens_away(1.1, 34, 1, 20));
+	CHECK(std::fabs(astra::rest::lens_away(1.59, 0, 1, 25.5) - 1.027) < 0.002 && std::fabs(astra::rest::lens_away(1.92, -9.8, 1, 33.5) - 0.847) < 0.002, "V's eyes, the camera behind Geralt: %.3f, %.3f m",
+		astra::rest::lens_away(1.59, 0, 1, 25.5), astra::rest::lens_away(1.92, -9.8, 1, 33.5));
 
 	// how often, over an hour each
 	int sat = 0, own = 0, hours = 0, early = 0;

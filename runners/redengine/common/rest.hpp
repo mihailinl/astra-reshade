@@ -52,11 +52,14 @@ inline double lens_away(double up, double pitch, double scale, double half = 0)
 	const double sees = std::tan((LENS_SEES - pitch) * RAD), under = up - CROWN;
 	if (half > 0)
 	{
-		const auto shows = [&](double tall, double in, double off) { return half - in > pitch && up - tall <= off * std::tan(std::min(half - in - pitch, 80.0) * RAD); };
+		// how far the lower edge falls in a metre (below 0: a lens looking up may have it over the level)
+		const auto edge = [&](double in) { return std::tan(std::min(half - in - pitch, 80.0) * RAD); };
+		const auto shows = [&](double tall, double in, double off) { return up - tall <= off * edge(in); };
 		const double most = std::sqrt(std::max(0.0, KNOCKS * KNOCKS - (up - SHOULDER) * (up - SHOULDER)));
-		double off = std::max(LENS_OFF, under / sees);
-		if (off > LENS_FAR || !shows(FACE, 0, off))
-			off = std::max(off, half > pitch ? (up - FACE) / std::tan(std::min(half - pitch, 80.0) * RAD) : most);
+		double off = sees > 0 ? std::max(LENS_OFF, under / sees) : LENS_OFF;
+		// farther shows more of her only under a lower edge that goes down
+		if (edge(0) > 0 && (off > LENS_FAR || !shows(FACE, 0, off)))
+			off = std::max(off, (up - FACE) / edge(0));
 		off = std::min(off, most);
 		return off >= LENS_OFF && shows(EYES, EYES_IN, off) ? off * scale : 0;
 	}
