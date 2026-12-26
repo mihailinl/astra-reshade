@@ -3531,8 +3531,7 @@ do
         end
         check(rested >= 8 and out == 0 and asked > 0, string.format("away: through his own eyes she rests where he sees her (%d rests, %d not; %d looks)", rested, out, asked))
     end
-    -- he stands, his view still, through his own eyes: from 10 s on her strolls end in his picture; before that, and with
-    -- his view turning, anywhere
+    -- he stands, his view still, through his own eyes: her strolls end in his picture; with his view turning on, anywhere
     do
         local half = M.frame_half(1.0264) -- 16:9, 60 degrees high
         check(near(half, 36.6, 0.1) and M.frame_half(0.1) == M.FRAME_LEAST and M.frame_half(5) == M.FRAME_MOST and M.frame_half(nil) == 36,
@@ -3603,6 +3602,46 @@ do
         s.x, s.y = 100, 300 M.seen_step(s, p, 1)
         s.away_for = 1 M.seen_step(s, p, 1)
         check(s.watched == 4 and s.off_view == 3 and s.off_most == 3, "seen: 3 of 4 s off his picture, 3 at once")
+    end
+    -- he turns and stands: counted from the turn itself, a stroll begun in the first seconds goes where he looks now, not
+    -- behind his back (180 degrees round, he himself is in most of the ways there); a wall right before him: anywhere
+    do
+        local rest = M.REST
+        M.REST = false
+        local function turns(by, wall)
+            local n, out = 0, 0
+            for seed = 1, 10 do
+                local her, dt, deg, since, last = fresh_her(), 1 / 30, 0, 0, nil
+                her.rng = seed * 7919
+                local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = 88 }
+                if wall then
+                    p.sees = function(x, y) return x * math.cos(math.rad(deg)) + y * math.sin(math.rad(deg)) < 90 end
+                end
+                for i = 1, 600 * 30 do
+                    since = since + dt
+                    if i % 1200 == 0 then deg, since = (deg + by * (i % 2400 == 0 and -1 or 1)) % 360, 0 end
+                    p.yaw = deg
+                    p.lens = { x = 0, y = 0, z = 162, yaw = deg, pitch = -5, tan_h = 1.0264, tan_v = 0.577 }
+                    M.follow(her, p, dt, i * dt)
+                    if last ~= "roam" and her.mode == "roam" and since < M.FRAMED_AFTER then
+                        n = n + 1
+                        if not M.in_frame(p, her.roam_x, her.roam_y) then out = out + 1 end
+                    end
+                    last = her.mode
+                end
+            end
+            return n, out
+        end
+        local n, out = turns(90)
+        check(n >= 40 and out <= 0.05 * n, string.format("he turned 90 degrees: of %d strolls begun within 10 s, %d go out of his picture", n, out))
+        n, out = turns(180)
+        check(n >= 40 and out < 0.85 * n, string.format("he turned right round: of %d strolls begun within 10 s, %d go out of his picture", n, out))
+        n, out = turns(90, true)
+        check(n >= 40 and out > 0, string.format("he turned to a wall: she strolls all the same (%d, %d of them out of his picture)", n, out))
+        M.REST = rest
+        local p = { x = 0, y = 0, z = 0, lens = { x = 0, y = 0, z = 162, yaw = 0, pitch = 0 } }
+        check(not M.looks_on({ away_for = 0 }, p, 1) and M.looks_on({ away_for = 0.1 }, p, 1) and not M.framed({ away_for = 9.9 }, p, 1)
+            and M.framed({ away_for = 10 }, p, 1), "walking or looking about, any place will do; she rests in his picture from 10 s on")
     end
     -- he is back while she is at his lens: she waves, stands for it, then leaves; he walks off, or her engine knows no wave
     do
