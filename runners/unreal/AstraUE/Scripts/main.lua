@@ -22,6 +22,7 @@ local M = {}
 
 M.PIPE = [[\\.\pipe\astra-provider]]
 M.RESTS_PIPE = M.PIPE .. "-rests"
+M.SIZE_RECORD = 32              -- bytes: the one record of the file the add-on writes the player's size of her into (the Z line)
 M.GATHER_RECORD = 96            -- bytes: the one record of the file the add-on writes her star's place into (the S line)
 M.INTEGRATION = "astra.unreal"
 
@@ -40,6 +41,7 @@ M.INTEGRATION = "astra.unreal"
 -- (REDengine had ported it). The distances are tuned for M.REF_HALF_HEIGHT's capsule;
 -- M.follow scales them by the real pawn's own half_height (Poppy Playtime's ~138 cm eye height vs a standard
 -- ~160-165 cm Mannequin keeps her proportionally nearer). Speeds are not scaled: his pace sets hers.
+-- Her size as the player set it in Astra changes the numbers below too: "her size as the player set it", M.fit_size.
 M.REF_HALF_HEIGHT = 88.0        -- a standard UE ThirdPersonCharacter capsule half-height (cm): the distances are for this
 M.KEEP = 160.0                  -- her personal space: she never comes closer to him on her own
 M.FOLLOW_START = 350.0          -- how far he may walk off before she comes along
@@ -605,8 +607,11 @@ function M.avatar_line(s)
     local fx, fy, fz = M.dir_to_gl(math.cos(yr), math.sin(yr), 0)
     local vx, vy, vz = M.dir_to_gl(s.vx * 0.01, s.vy * 0.01, 0)
     return string.format("A %.4f %.4f %.4f %s %s %s 0 1 0 %.3f %.3f %.3f %.3f %d %s\n", px, py, pz, fmt(fx), fmt(fy), fmt(fz), vx, vy, vz,
-        s.speed, s.airborne and 1 or 0, s.scale and s.scale ~= 1 and string.format("%.3f", s.scale) or "1")
+        s.speed, s.airborne and 1 or 0, M.body(s) ~= 1 and string.format("%.3f", M.body(s)) or "1")
 end
+
+--- Her size against the player's of a person, as she is drawn: the game's (s.scale) times what the player set (s.set).
+function M.body(s) return (s.scale or 1) * (s.set or 1) end
 
 --- Turns `from` toward `to` (degrees) by at most `step` degrees.
 function M.turn(from, to, step)
@@ -1193,12 +1198,13 @@ local function his_heading(s)
 end
 
 --- Her place beside him while he walks: his heading turned by the trip's angle toward her side, trip_dist out from his
---- eased position.
-local function beside_spot(s)
+--- eased position (farther by `wide`, else by s.wide: M.fit_size).
+local function beside_spot(s, wide)
     local a = math.rad(s.side * s.trip_angle) -- UE: +angle turns to his right
     local c, sn = math.cos(a), math.sin(a)
     local dx, dy = his_heading(s)
-    return s.hx + (dx * c - dy * sn) * s.trip_dist, s.hy + (dx * sn + dy * c) * s.trip_dist
+    local dist = s.trip_dist * (wide or s.wide or 1)
+    return s.hx + (dx * c - dy * sn) * dist, s.hy + (dx * sn + dy * c) * dist
 end
 
 --- Where she is put near him: in front of him at a side (APPEAR_AHEAD, APPEAR_SIDE), on the side she was on (mirror
@@ -1210,6 +1216,87 @@ local function appear_spot(s, p, ds, mirror)
     local side = (s.side < 0 and -1 or 1) * (mirror or 1)
     local ahead, aside = M.APPEAR_AHEAD * ds, M.APPEAR_SIDE * ds * side
     return p.x + fx * ahead + rx * aside, p.y + fy * ahead + ry * aside
+end
+
+---------------------------------------------------------------------------------- her size as the player set it
+-- Astra has a slider for each game, 50 to 200 % (p.size, 1 = the size the game gives her; the add-on tells it, the Z
+-- line). Not her body alone goes by it. The laws are the Unity games' (GaitLaw.PaceAt, RoomLaw, HurryLaw of
+-- astra-bepinex) and the REDengine ones' (follow.hpp, Sized). At 100 % every number of hers is what it is without it.
+M.SET_EASE = 1.5                -- 1/s: a change comes in at this much a second at most; at once while she is not seen
+M.SET_OF_FAR = 0.7              -- she sets off after him at most this part of the way to where she is put near him
+M.HURRY = 1.5                   -- left behind, a small one runs at most this much faster than her own run, and never
+                                -- faster than at 100 %...
+M.HURRY_EASE = 0.4              -- 1/s: ...coming and going by this much a second...
+M.HURRY_BESIDE = 0.85           -- ...and beside him too, while he goes faster than this part of her own run...
+M.HURRY_GAINS = 10.0            -- cm/s: ...and only when it gets her there: this much faster than he goes
+M.ROOM_EVERY = 0.25             -- s between looks whether there is room for a big one's place beside him
+M.ROOM_EASE = 1.0               -- 1/s: her distances shrink to the ordinary ones, and grow again, by this much a second
+
+--- Her own paces at the size `k` the player set. Smaller, by as much as she is smaller: her legs go as often as ever,
+--- her steps are short. Bigger, by its root: a big body's steps are longer and rarer.
+function M.pace_at(k)
+    if not (k > 0) or k == math.huge then return 1 end
+    return k < 1 and k or math.sqrt(k)
+end
+
+--- How much farther off a big one stands, walks and is put - at twice her size, as near as ever, she fills his view.
+--- Never under 1; `start`: where she sets off after him, `far`: where she is put near him instead.
+--- (FAR_BEHIND needs none of it: that is how far she is from her PLACE, which moves out with her.)
+function M.wider_at(k, start, far)
+    if not (k > 1) or k == math.huge then return 1 end
+    if start > 0 and start * k > M.SET_OF_FAR * far then k = M.SET_OF_FAR * far / start end
+    return math.max(k, 1)
+end
+
+--- What her own paces are multiplied by: her size in this game, and what the player's changes them by.
+function M.own_pace(s) return (s.scale or 1) * M.pace_at(s.set or 1) end
+
+--- `now` toward `to` by at most `by`.
+local function toward(now, to, by)
+    if math.abs(to - now) <= by then return to end
+    return to > now and now + by or now - by
+end
+
+--- One frame: s.set (the size the player set, eased) and s.wide (how much farther off she is for it). `size`: what the
+--- player set, nil: not known. `seen` false: she is not on the screen, a change is taken at once.
+function M.fit_size(s, size, dt, seen, start, far)
+    local to = type(size) == "number" and size > 0 and size < math.huge and size or 1
+    if s.set == nil or not seen then s.set = to else s.set = toward(s.set, to, M.SET_EASE * dt) end
+    s.wide_open = M.wider_at(s.set, start, far)
+    if s.wide == nil or not seen then s.wide, s.no_room = s.wide_open, false end
+    if s.wide_open == 1 then
+        s.wide = 1
+    else
+        s.wide = math.min(toward(s.wide, s.no_room and 1 or s.wide_open, M.ROOM_EASE * dt), s.wide_open)
+    end
+end
+
+--- Is there room for a big one's place, at (x, y), beside him? A wall before it: she comes as near as at 100 %, or the
+--- place behind the wall would send her the way round into the next room.
+local function look_for_room(s, p, x, y, sweep, dt)
+    s.room_left = (s.room_left or 0) - dt
+    if s.room_left > 0 then return end
+    s.room_left = M.ROOM_EVERY
+    s.no_room = sweep(p.x, p.y, x, y) and true or false
+end
+
+--- Her run at a size below 100 % is slow, and he is as fast as ever: she hurries far behind him, till she is with him
+--- again, and beside him while he goes on faster than she can run - else she would drop behind, hurry and drop behind
+--- again, over and over. Only when that keeps her with him: after one who runs faster still she keeps her own pace, her legs no quicker
+--- than ever, and is put near him like anyone left too far behind. `run`: her own fastest pace, `rv`: his, `apart` how
+--- far he is; start, far: as M.wider_at's.
+function M.hurry_step(s, run, rv, apart, start, far, dt)
+    local k, want = s.set or 1, 1
+    if k < 1 and run > 0 then
+        local most = math.min(M.HURRY, 1 / k)
+        -- from twice where she sets off, all the way back to it
+        if apart > math.min(2 * start, far / 2) then s.hurries = true
+        elseif not (apart > start) then s.hurries = false end
+        if (s.hurries or rv > M.HURRY_BESIDE * run) and rv < run * most - M.HURRY_GAINS then want = most end
+    else
+        s.hurries = false
+    end
+    s.hurry = toward(s.hurry or 1, want, M.HURRY_EASE * dt)
 end
 
 --- `calm`: she has come to stand beside him, or ended a stroll: the long pause.
@@ -1232,7 +1319,7 @@ end
 
 --- A stroll's pace, cm/s.
 local function stroll_pace(s)
-    return range(s, M.STROLL_SLOWEST, M.STROLL_FASTEST) * (s.scale or 1)
+    return range(s, M.STROLL_SLOWEST, M.STROLL_FASTEST) * M.own_pace(s)
 end
 
 --- Her pace walking up to him who stands, cm/s, `left` cm to go, she `size` times her own.
@@ -1419,9 +1506,10 @@ local function put(s, p, now, ground, sweep, ds)
     local fx, fy = math.cos(yr), math.sin(yr)
     local rx, ry = -fy, fx -- UE: +Y is to the right of +X
     local near_player = M.NEAR_PLAYER * ds
-    local beside = math.max(near_player + M.SWEEP_RADIUS, hypot(M.APPEAR_AHEAD, M.APPEAR_SIDE) * ds)
-    local ax, ay = appear_spot(s, p, ds, 1)
-    local bx, by = appear_spot(s, p, ds, -1)
+    local wide = s.wide_open or 1 -- (a big one farther off; a wall there, and the sweep stops her before it)
+    local beside = math.max(near_player + M.SWEEP_RADIUS, hypot(M.APPEAR_AHEAD, M.APPEAR_SIDE) * ds * wide)
+    local ax, ay = appear_spot(s, p, ds * wide, 1)
+    local bx, by = appear_spot(s, p, ds * wide, -1)
     local candidates = {
         { ax, ay },                                   -- in front of him at the side she was on
         { bx, by },                                   -- the mirror: in front of him at his other side
@@ -1537,12 +1625,14 @@ local function gather_put(s, p, now, ground, sweep, ds)
     -- under him now is no such game: he stands on the edge of a drop, his middle past it.)
     local floors = ground
     if s.trace == nil or s.trace.hit_at == nil then floors = nil end
-    local distance = M.gather_distance(flies, M.KEEP * ds, M.FOLLOW_START * ds)
+    local wide = s.wide_open or 1
+    local distance = M.gather_distance(flies, M.KEEP * ds * wide, M.FOLLOW_START * ds * wide)
     local x, y, z
     s.z = p.z
     for _, sides in ipairs({ M.GATHER_SIDES, M.GATHER_ROUND }) do
         x, y, z = gather_spot(p, dx / off, dy / off, distance, sides, floors, sweep, big)
-        if x == nil and big > 1 then x, y, z = gather_spot(p, dx / off, dy / off, distance / big, sides, floors, sweep, big) end
+        if x == nil and wide > 1 then x, y, z = gather_spot(p, dx / off, dy / off, distance / wide, sides, floors, sweep, big) end
+        if x == nil and big > 1 then x, y, z = gather_spot(p, dx / off, dy / off, distance / wide / big, sides, floors, sweep, big) end
         if x ~= nil then break end
         side_of_star = false
     end
@@ -1673,7 +1763,7 @@ end
 --- Room to sit at (x, y), facing yaw: the floor goes on under her legs and to her sides, about as high (not the lid of a
 --- box she strolled onto, not a kerb's edge), and nothing stands where her legs and her elbows go.
 function M.sit_room(s, sweep, ground, x, y, z, yaw)
-    local k = math.max(1, s.scale or 1)
+    local k = math.max(1, M.body(s))
     local fx, fy = math.cos(math.rad(yaw)), math.sin(math.rad(yaw))
     if ground ~= nil then
         for _, o in ipairs(M.SIT_FLOOR) do
@@ -1697,7 +1787,7 @@ end
 --- Room to lie down at (x, y, z), her feet there: she lies across the way she faced (`yaw`), on her back.
 function M.lie_room(s, sweep, ground, x, y, z, yaw)
     if not M.sit_room(s, sweep, ground, x, y, z, yaw) then return false end
-    local k = math.max(1, s.scale or 1)
+    local k = math.max(1, M.body(s))
     local fx, fy = math.cos(math.rad(yaw)), math.sin(math.rad(yaw))
     for side = -1, 1, 2 do
         local dx, dy = -fy * side * M.LIE_ROOM * k, fx * side * M.LIE_ROOM * k
@@ -1728,7 +1818,7 @@ end
 function M.find_lens(s, p, sweep, ground)
     local lens = p.lens
     if lens == nil then return nil end
-    local k = s.scale or 1
+    local k = M.body(s)
     local z = s.ground or s.z
     local away = M.lens_away(lens.z - z, lens.pitch, k)
     if away == nil then return nil end
@@ -1758,7 +1848,7 @@ end
 --- near one more often.
 function M.find_wall(s, p, sweep, ground, keep, far)
     if sweep == nil then return nil end
-    local k = math.max(1, s.scale or 1)
+    local k = math.max(1, M.body(s))
     local r, look = M.WALL_BALL, M.WALL_LOOK * k
     local function feel(x, y, ux, uy, len, h) -- how far the wall is along (ux, uy), or nil
         local hit, t = sweep(x, y, x + ux * len, y + uy * len, r, h * k)
@@ -1901,6 +1991,15 @@ local function search_step(s, sweep, ground)
     end
     s.search = q
     return false
+end
+
+--- What its other small file (the Z line) says: the size the player set for her, or nil: nothing yet, or half written.
+--- `text`: the whole record, "<n> <size> <n>".
+function M.size_of(text)
+    local n, k, again = (text or ""):match("^(%d+) (%S+) (%d+)%s")
+    k = tonumber(k)
+    if n == nil or n ~= again or k == nil or not (k > 0 and k < math.huge) then return nil end
+    return k
 end
 
 --- A stroll is due and he is away: now and then something else. True when she took it up (her mode is set), nil while
@@ -2070,7 +2169,7 @@ end
 --- his side, at his height. Her speed is his whole one, up and down with it: with airborne, her engine's word for a star.
 local function fly_beside(s, p, dt, ds)
     local ox, oy, oz = s.x - s.fly_px, s.y - s.fly_py, s.z - s.fly_pz
-    local d, place = hypot(ox, oy), hypot(M.APPEAR_AHEAD, M.APPEAR_SIDE) * ds
+    local d, place = hypot(ox, oy), hypot(M.APPEAR_AHEAD, M.APPEAR_SIDE) * ds * (s.wide_open or 1)
     local k = math.exp(-dt / M.FLY_TAU)
     if d > place then
         local to = (place + (d - place) * k) / d
@@ -2085,11 +2184,17 @@ local function fly_beside(s, p, dt, ds)
 end
 
 --- Her top speed now, cm/s, he going at `rv`, `flat` from her: JOG or RUN_TOP; beside a big player a little over his own
---- pace, 7 m/s at the least, and never past RUN_TOP.
+--- pace, 7 m/s at the least, and never past RUN_TOP. All of it her own paces: by the size the player set too (she jogs
+--- beside a pace her jog can hold), and faster while she hurries after him.
 local function top_speed(s, rv, flat, big)
-    local k = s.scale or 1
-    if k > 1 then return math.min(math.max(700, math.min(rv + 100 * big, 875 * big)), M.RUN_TOP * k) end
-    return (rv <= M.JOG_TO and flat <= M.JOG_NEAR * big and M.JOG or M.RUN_TOP) * k
+    local k, set = s.scale or 1, M.pace_at(s.set or 1)
+    if k > 1 then return math.min(math.max(700, math.min(rv + 100 * big, 875 * big)), M.RUN_TOP * k) * set * (s.hurry or 1) end
+    local hurry, near = s.hurry or 1, flat <= M.JOG_NEAR * big * (s.wide or 1)
+    if hurry > 1 then
+        local top = M.RUN_TOP * k * set * hurry -- (beside him no faster than at 100 %)
+        return not s.hurries and near and rv <= M.JOG_TO and math.min(top, M.JOG * k) or top
+    end
+    return (rv <= M.JOG_TO * set and near and M.JOG or M.RUN_TOP) * k * set
 end
 
 --- One frame of her follow brain (follow.hpp's step, in UE centimetres). s: her state (any table: the fields she needs
@@ -2109,7 +2214,10 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     -- and her own size, when he is far from a human's (M.size_for)
     local half = p.standing or p.half_height
     M.size_step(s, half and half > 0 and M.size_for(half, p.tall) or nil, math.max(0, math.min(dt, 0.1)), s.vanish_left > 0)
-    local keep, follow_start, roam_radius = M.KEEP * ds, M.FOLLOW_START * ds, M.ROAM_RADIUS * ds
+    -- and the size the player set: her paces and, for a big one, her distances. (Each of them times 1 at 100 %.)
+    M.fit_size(s, p.size, math.max(0, math.min(dt, 0.1)), s.placed and s.vanish_left <= 0 and not p.size_new, M.FOLLOW_START * ds, M.TELEPORT * math.max(1, ds))
+    local keep, follow_start, roam_radius = M.KEEP * ds * s.wide, M.FOLLOW_START * ds * s.wide, M.ROAM_RADIUS * ds
+    if roam_radius > 0 then roam_radius = roam_radius + (keep - M.KEEP * ds) end -- (as wide a ground to stroll on as ever)
     -- what she may go above him scales with his size as her distances do (never below a standard character's): she is
     -- as big as he is, and behind a big player's 7.8 m/s walk (Astroneer, ds about 2.25) a standard + 100 cm/s closed
     -- 15 m at 0.6 m/s - a minute's trail, not a run up
@@ -2206,7 +2314,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     if whole and s.mode == "idle" and v > walking then
         -- whole, and he only slowed to a walk: she goes on with him at once, not when he is a leash away
         s.mode = "follow"
-        pick_trip(s, keep, follow_start, ds)
+        pick_trip(s, M.KEEP * ds, M.FOLLOW_START * ds, ds)
     end
     -- away from the keyboard: he stands, and his view with him
     local view = p.view or p.yaw -- (the camera's: a third-person body does not turn with it)
@@ -2260,24 +2368,29 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
     end
     if s.mode ~= "follow" and (runs_off or flat > (going_away and follow_start or leash)) then
         s.mode, s.rest_to = "follow", nil
-        pick_trip(s, keep, follow_start, ds)
+        pick_trip(s, M.KEEP * ds, M.FOLLOW_START * ds, ds)
     end
     -- something stands between them while she comes along: the way he went (nil: straight on, as ever)
     local trail = nil
     if M.TRAIL and sweep ~= nil and s.mode == "follow" then trail = M.trail_look(s, p, sweep, now) else s.trail_to = nil end
     local away = trail and math.max(flat, trail[3]) or flat -- how far he is to walk, for her
 
+    M.hurry_step(s, M.RUN_TOP * M.own_pace(s), hypot(s.rvx, s.rvy), flat, follow_start, too_far, dt)
     local wx, wy = 0, 0     -- the velocity she wants
     local gx, gy = s.x, s.y -- where she heads (the stuck rule's and the navmesh hint's goal)
     local ux, uy = 0, 0     -- toward him
     if flat > 1e-3 then ux, uy = tx / flat, ty / flat end
     if s.mode == "follow" then
         s.trip_left = s.trip_left - dt
-        if s.trip_left <= 0 then pick_trip(s, keep, follow_start, ds) end
+        if s.trip_left <= 0 then pick_trip(s, M.KEEP * ds, M.FOLLOW_START * ds, ds) end -- (s.wide farther: where it is used)
         if v < walking then
             -- he stopped: she walks up to about where she would walk beside him and stops there, wherever around him
             -- that is - no place that turns with his look
-            local at = s.trip_dist + 50 * ds
+            local at = s.trip_dist * s.wide + 50 * ds
+            if s.wide_open > 1 and sweep ~= nil then
+                local far = s.trip_dist * s.wide_open + 50 * ds
+                look_for_room(s, p, p.x - ux * far, p.y - uy * far, sweep, dt)
+            end
             s.behind_for = 0
             if away <= at then
                 s.from_rest = nil
@@ -2292,7 +2405,7 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
                     begin_teleport(s, false)
                     return s
                 end
-                local sp = math.min(M.walk_up(left, s.scale or 1), top_speed(s, 0, flat, big))
+                local sp = math.min(M.walk_up(left, M.own_pace(s)), top_speed(s, 0, flat, big))
                 sp = math.min(sp, arrive_speed(s, left, big) + 30)
                 wx, wy = ux * sp, uy * sp
             end
@@ -2305,6 +2418,10 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             local rx, ry = -dy, dx -- his right (UE)
             if (-tx * rx - ty * ry) * s.side < -50 * ds then s.side = -s.side end
             gx, gy = beside_spot(s)
+            if s.wide_open > 1 and sweep ~= nil then
+                local fx, fy = beside_spot(s, s.wide_open)
+                look_for_room(s, p, fx, fy, sweep, dt)
+            end
             -- far from her place beside him for FAR_SECONDS and not closing in by FAR_CLOSING: near him in a puff
             local gap = hypot(gx - s.x, gy - s.y)
             if gap > far_walking then
@@ -2539,6 +2656,22 @@ end
 
 ---------------------------------------------------------------------------------------------------- the game
 
+--- A small file the add-on answers in, "astra-<what>-<the game>.txt" of the temporary folder: made empty (what an earlier
+--- run left in it is gone) and opened. Returns it and its path; nil where it cannot be made. The add-on cannot be asked
+--- over its pipe: a read would hold the game up.
+local function answer_file(what, name)
+    local dir = os.getenv("TEMP") or os.getenv("TMP")
+    if dir == nil or dir == "" then return nil end
+    local path = string.format("%s\\astra-%s-%s.txt", dir, what, (name:gsub("[^%w]", "")))
+    local f = io.open(path, "wb")
+    if f == nil then return nil end
+    f:close()
+    f = io.open(path, "rb")
+    if f == nil then return nil end
+    f:setvbuf("no") -- each look is a read of the file, not of what was read before
+    return f, path
+end
+
 local gather_file = nil      -- the file the add-on writes her star's place into, kept open for reading
 
 function M.drop_gather_file()
@@ -2546,21 +2679,34 @@ function M.drop_gather_file()
     gather_file = nil
 end
 
---- Makes that file for this game (empty: what an earlier run left in it is gone), opens it and returns its path; nil
---- where it cannot be made: her star then lands as before. The add-on cannot be asked over its pipe: a read would hold
---- the game up.
+--- Makes that file for this game and returns its path; nil: her star then lands as before.
 function M.make_gather_file(name)
-    local dir = os.getenv("TEMP") or os.getenv("TMP")
     M.drop_gather_file()
-    if dir == nil or dir == "" then return nil end
-    local path = string.format("%s\\astra-gather-%s.txt", dir, (name:gsub("[^%w]", "")))
-    local f = io.open(path, "wb")
-    if f == nil then return nil end
-    f:close()
-    gather_file = io.open(path, "rb")
-    if gather_file == nil then return nil end
-    gather_file:setvbuf("no") -- each look is a read of the file, not of what was read before
+    local path
+    gather_file, path = answer_file("gather", name)
     return path
+end
+
+local size_file = nil        -- the file it writes the size the player set for her into
+
+function M.drop_size_file()
+    if size_file then size_file:close() end
+    size_file = nil
+end
+
+--- Makes that file and returns its path; nil: the add-on goes on multiplying her size itself, her body's alone.
+function M.make_size_file(name)
+    M.drop_size_file()
+    local path
+    size_file, path = answer_file("size", name)
+    return path
+end
+
+--- The size in it now (M.size_of), or nil.
+function M.size_look()
+    if size_file == nil then return nil end
+    size_file:seek("set", 0)
+    return M.size_of(size_file:read(M.SIZE_RECORD))
 end
 
 --- Where her star gathers now (M.gather_of), or nil.
@@ -2596,6 +2742,9 @@ local frame_count = 0 -- how many frames of her own she has had (her first one i
 local rebase_pending = false
 local looks_at_him = false -- M.head_of's answer a frame ago: his head, not the camera
 local looks_said = {} -- each answer once in the log
+-- the size the player set for her: the last one read, and whether the add-on was told that her placements have it (Z 1;
+-- until then it multiplies them itself). `unseen`: she was not drawn a frame ago, a change of it needs no easing
+local size_read, size_told, unseen = nil, false, true
 local rebase_from = nil -- the frame the engine last heard her in, while rebase_pending: its F line turns from there
 
 local function log(fmtstr, ...)
@@ -2609,6 +2758,7 @@ local function send(text)
         log("the add-on's pipe closed")
         pipe:close()
         pipe = nil
+        size_read, size_told = nil, false
         return false
     end
     return true
@@ -2634,7 +2784,11 @@ local function open_pipe(now)
     -- the game's engine, a raw fact: the add-on draws her before an Unreal game's tonemapper (its grade and UI over her)
     local star = M.make_gather_file(name)
     if star == nil then log("no file for her star's place: it lands at her body") end
-    send(string.format("I %s %s\nE unreal\n%sM AstraUE connected (UE %s)\n", M.INTEGRATION, name, star and "S " .. star .. "\n" or "", version))
+    local size = M.make_size_file(name)
+    if size == nil then log("no file for her size: the player's slider changes her body alone") end
+    size_read, size_told = nil, false
+    send(string.format("I %s %s\nE unreal\n%s%sM AstraUE connected (UE %s)\n", M.INTEGRATION, name, star and "S " .. star .. "\n" or "",
+        size and "Z " .. size .. "\n" or "", version))
 end
 
 local function valid(o)
@@ -3099,12 +3253,14 @@ local function tick()
     if not valid(pc) then
         log_no_camera(now, "no pc", nil, nil)
         send("V 0\n")
+        unseen = true
         return
     end
     local pcm = pc.PlayerCameraManager
     if not valid(pcm) then
         log_no_camera(now, "no pcm", pc.Pawn, nil)
         send("V 0\n")
+        unseen = true
         return
     end
     if not cache.said_pcm then
@@ -3119,6 +3275,7 @@ local function tick()
     if paused(now) then
         log_no_camera(now, "paused", pawn, vt)
         send("V 0\n")
+        unseen = true
         return
     end
 
@@ -3216,6 +3373,12 @@ local function tick()
     -- where her star comes back to a body (a new frame of hers since: the point is in the old one)
     if her.mode == "follow" or her.flying or (her.vanish_left or 0) > 0 then gather_until = now + 3 end
     if (now < gather_until or her.gather_left ~= nil) and not rebase_pending then p.gather = M.gather_look() end
+    -- her size as the player set it: hers to multiply in from the first record on, and the add-on is told right before that
+    -- placement. Every one before it is the add-on's to multiply, so she is on the screen at that size already: no easing
+    local size = M.size_look()
+    if size ~= nil and size ~= size_read then log("her size as the player set it: %.0f %%", size * 100) end
+    size_read = size or size_read
+    p.size, p.size_new = size_read, unseen or not size_told
     M.follow(her, p, dt, her_now, trace_down(tracer_actor), capsule_sweep(tracer_actor, p.standing or p.half_height), nav)
     if her.put_said then
         log("%s", her.put_said)
@@ -3239,10 +3402,10 @@ local function tick()
     -- her placement first, then her cues (her puff in is thrown where this frame puts her), the camera last (the
     -- engine draws when the camera comes)
     if send("V 1\n" .. sun_line(now, tracer_actor) .. (rebase_pending and M.rebase_line(rebase_from, M.frame) or "") .. M.look_line(hx, hy, hz) ..
-        M.cut_line(her, cuts_seen) .. M.avatar_line(her) .. cues ..
+        M.cut_line(her, cuts_seen) .. (size_read ~= nil and not size_told and "Z 1\n" or "") .. M.avatar_line(her) .. cues ..
         M.camera_line(frame, loc, rot, send_fov, send_horizontal, cache.aspect, cache.near, M.frame, real_clock)) then
         stats.sent = stats.sent + 1
-        rebase_pending = false
+        rebase_pending, unseen, size_told = false, false, size_read ~= nil
     end
     stats.frames = stats.frames + 1
     stats.cost = stats.cost + (os.clock() - t0)
@@ -3261,7 +3424,7 @@ local function tick()
             her.teleports or 0, t.z ~= nil and string.format("%.0f", t.z) or "the player's", t.traces or 0,
             t.misses or 0, t.objects or 0, t.risen or 0, sweep_broken and "off (threw)" or (capsule_sweep(tracer_actor, p.standing or p.half_height) and "on" or "off"),
             her.blocked_frames or 0, her.stuck_teleports or 0, stats.frames > 0 and stats.cost * 1000 / stats.frames or 0,
-            her.scale or 1, cache.half_height or 0, cache.standing or 0)
+            M.body(her), cache.half_height or 0, cache.standing or 0)
         stats.frames, stats.cost = 0, 0
     end
 end

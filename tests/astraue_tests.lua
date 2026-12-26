@@ -13,9 +13,13 @@ local function check(ok, what)
 end
 local function near(a, b, eps) return math.abs(a - b) <= (eps or 1e-4) end
 
--- The file the add-on writes her star's place into: no test makes it on this disk but the one that reads it back.
-local disk_open, gather_open = io.open, nil
+-- The files the add-on writes her star's place and her size into: no test makes them on this disk but those that read them back.
+local disk_open, gather_open, size_open = io.open, nil, nil
 io.open = function(name, mode)
+    if name:find("astra-size-", 1, true) then
+        if size_open then return size_open(name, mode) end
+        return nil
+    end
     if name:find("astra-gather-", 1, true) then
         if gather_open then return gather_open(name, mode) end
         return nil
@@ -3794,6 +3798,140 @@ do
         check(stale == 0, "star's file: every look reads what was just written (" .. stale .. " stale of 300)")
         M.drop_gather_file()
         gather_open = nil
+        os.remove(file)
+    end
+end
+
+do
+    -- the size the player set for her (Astra's slider, p.size): the laws
+    check(M.pace_at(1) == 1 and M.pace_at(0.5) == 0.5 and M.pace_at(4) == 2 and M.pace_at(0) == 1 and M.pace_at(0 / 0) == 1 and M.pace_at(math.huge) == 1,
+        "her size: smaller, her paces go down with it; bigger, up by its root; no size is 1")
+    check(M.wider_at(1, 350, 3000) == 1 and M.wider_at(0.5, 350, 3000) == 1 and M.wider_at(2, 350, 3000) == 2 and near(M.wider_at(2, 1500, 3000), 1.4),
+        "her size: only a bigger one stands farther off, and sets off no farther than 0.7 of where she is put")
+    check(M.size_of(string.format("%-31s\n", "3 0.5000 3")) == 0.5 and M.size_of(string.format("%-31s\n", "3 0.5000 4")) == nil and M.size_of("") == nil
+        and M.size_of(nil) == nil and M.size_of(string.format("%-31s\n", "3 0 3")) == nil, "her size: a whole record is read, a half written one is not")
+
+    -- he walks, runs and stands; `size`: nil (never told), or what the player set. Returns what she did, frame by frame
+    local function walk(size, pace, seconds, sweep, half)
+        local s, px, t, o = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }, 0, 0, { way = {}, top = 0, near = 1e9, far = 0, hurry = 1 }
+        for _ = 1, (seconds + 40) * 60 do
+            t = t + 1 / 60
+            local v = t > 3 and t < 3 + seconds and pace or 0
+            px = px + v / 60
+            M.follow(s, { x = px, y = 0, z = 0, yaw = 0, half_height = half or 88, standing = half or 88, size = size }, 1 / 60, t, nil, sweep)
+            local d = math.sqrt((s.x - px) ^ 2 + s.y ^ 2)
+            o.way[#o.way + 1] = string.format("%.17g %.17g %.17g %.17g %s", s.x, s.y, s.yaw, s.speed, M.avatar_line(s))
+            o.top, o.hurry, o.near = math.max(o.top, s.v or 0), math.max(o.hurry, s.hurry or 1), math.min(o.near, d)
+            if v > 0 and t > 8 then o.far = math.max(o.far, d) end
+            if v > 0 and t > 15 then o.steady = math.max(o.steady or 0, d) end
+            if s.mode == "roam" and (s.v or 0) > (o.stroll or 0) then o.stroll = s.v end
+        end
+        o.s = s
+        return o
+    end
+    for _, half in ipairs({ 88, 200 }) do
+        for _, pace in ipairs({ 160, 600 }) do
+            local a, b = walk(nil, pace, 20, nil, half), walk(1, pace, 20, nil, half)
+            check(table.concat(a.way) == table.concat(b.way), string.format("her size: at 100 %% every step is what it is without it (%d, %d cm/s)", half, pace))
+        end
+    end
+    local own, half, twice = walk(1, 350, 30), walk(0.5, 350, 30), walk(2, 350, 30)
+    check(own.stroll >= M.STROLL_SLOWEST * 0.9 and half.stroll <= M.STROLL_FASTEST * 0.5 + 0.01 and twice.stroll <= M.STROLL_FASTEST * math.sqrt(2) + 0.01
+        and twice.stroll > M.STROLL_FASTEST, string.format("her size: her strolls go by it (%.0f, %.0f and %.0f cm/s at 100, 50 and 200 %%)", own.stroll, half.stroll, twice.stroll))
+    check(half.way[1]:find(" 0.500\n", 1, true) ~= nil and twice.way[1]:find(" 2.000\n", 1, true) ~= nil, "her size: it is in the first placement, no easing before she is seen")
+    check(twice.near >= 2 * M.KEEP - M.SPACE_GIVE and own.near < 2 * M.KEEP and half.near >= M.KEEP - M.SPACE_GIVE,
+        string.format("her size: at 200 %% she keeps twice as far off, at 50 %% as far as ever (%.0f, %.0f, %.0f cm at the nearest)", own.near, half.near, twice.near))
+    check(half.hurry == M.HURRY and half.top > M.RUN_TOP * 0.5 and half.top <= M.RUN_TOP * 0.5 * M.HURRY + 0.01 and half.far < 500 and half.s.teleports == 0,
+        string.format("her size: a small one hurries after him and stays with him (%.0f cm/s, %.0f cm off at most)", half.top, half.far))
+    check(own.hurry == 1 and twice.hurry == 1, "her size: only a small one hurries")
+    local quick, nearly = walk(0.5, 600, 30), walk(0.8, 500, 30)
+    check(quick.top <= M.RUN_TOP * 0.5 * M.HURRY + 0.01 and nearly.top <= M.RUN_TOP + 0.01 and nearly.hurry <= 1.25 + 1e-9,
+        string.format("her size: hurrying she is never faster than at 100 %% (%.0f cm/s at 80 %%)", nearly.top))
+    -- behind a player who walks on and on she is never put beside him, nor drops back and catches up over and over
+    for _, pace in ipairs({ 200, 250, 300, 350 }) do
+        for _, size in ipairs({ 0.5, 0.7, 0.85, 1 }) do
+            local long = walk(size, pace, 120)
+            check(long.s.teleports == 0 and long.steady <= 350, string.format("her size: at %.0f %% she keeps up with a walk of %d cm/s for two minutes (%d teleports, %.0f cm off at most)",
+                size * 100, pace, long.s.teleports, long.steady))
+        end
+    end
+    -- a corridor 5 m wide, he in its middle: the wide place beside him is in the wall
+    local walls = function(_, y1, _, y2)
+        if math.abs(y2) <= 250 or math.abs(y2) <= math.abs(y1) then return false, 1 end
+        return true, math.max(0, (250 - math.abs(y1)) / (math.abs(y2) - math.abs(y1)) - 0.02)
+    end
+    local hall, ordinary = walk(2, 160, 40, walls), walk(1, 160, 40, walls)
+    check(hall.s.teleports <= ordinary.s.teleports and hall.s.wide < 2, string.format(
+        "her size: no room for a big one's place beside him - she comes as near as at 100 %% (%d teleports, %d at 100 %%)", hall.s.teleports, ordinary.s.teleports))
+    -- the slider is moved while she stands there: no jump of her size, no step of hers
+    local s, t, most = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }, 0, 0
+    for i = 1, 200 do
+        t = t + 1 / 60
+        local was = M.body(s)
+        M.follow(s, { x = 0, y = 0, z = 0, yaw = 0, half_height = 88, standing = 88, size = i > 100 and 2 or 1 }, 1 / 60, t)
+        if i > 1 then most = math.max(most, M.body(s) - was) end
+    end
+    check(near(M.body(s), 2) and most <= M.SET_EASE / 60 + 1e-9, string.format("her size: a change comes in smoothly (%.4f a frame at most)", most))
+    -- before his lens she stands farther off when bigger, and one too big or too small for its picture does not come up to it
+    check(near(M.lens_away(160, 0, 1.2), M.LENS_OFF * 1.2) and M.lens_away(160, 0, 2) == nil and M.lens_away(160, 0, 0.5) == nil, "her size: her visit to his lens goes by it")
+end
+
+do
+    -- the whole frame: the file named once, she told as sized by us right before the first placement that is, each one before
+    -- it at the game's own size. `answers(i)`: what the add-on has written by frame i
+    local function sized(answers, n, before)
+        local record, made = "", 0
+        size_open = function(_, mode)
+            if mode == "wb" then made = made + 1; return { close = function() end } end
+            return { setvbuf = function(_, how) check(how == "no", "size file: read unbuffered") end, close = function() end, seek = function() return 0 end,
+                read = function(_, bytes) check(bytes == M.SIZE_RECORD, "size file: one whole record"); return record ~= "" and record or nil end }
+        end
+        local _, _, _, written = run_frames({}, n, function(w)
+            w.on_frame = function(i)
+                record = answers(i)
+                if before then before(w, i) end
+            end
+        end)
+        size_open = nil
+        local all, scales, told_at, a = table.concat(written), {}, nil, 0
+        for l in all:gmatch("[^\n]+") do
+            if l == "Z 1" then told_at = told_at or a + 1 end
+            if l:sub(1, 2) == "A " then a = a + 1; scales[a] = tonumber(l:match("(%S+)$")) end
+        end
+        return all, scales, told_at, made
+    end
+    local function say(k, n) return string.format("%-31s\n", string.format("%d %.4f %d", n or 1, k, n or 1)) end
+    local all, scales, told_at, made = sized(function(i) return i < 10 and "" or i < 12 and string.format("%-31s\n", "1 2.0000 0") or say(2) end, 60)
+    local named = all:find("\nZ [^\n]+astra%-size%-TestGame%.txt\n")
+    check(made == 1 and named ~= nil and named < all:find("\nC ") and select(2, all:gsub("\nZ [^\n]+%.txt\n", "")) == 1, "size file: made and named once, before the first camera")
+    check(select(2, all:gsub("Z 1\n", "")) == 1 and select(2, all:gsub("Z 1\nA ", "")) == 1, "size file: she is said to be sized here once, right before a placement")
+    local first = scales[1]
+    check(told_at ~= nil and told_at > 1 and near(scales[told_at - 1], first) and near(scales[told_at], first * 2, 0.002) and near(scales[#scales], first * 2, 0.002),
+        string.format("size file: every placement before it is the add-on's to size, that one and all after it are ours (%s, then %s)", tostring(first), tostring(told_at and scales[told_at])))
+    -- an add-on that knows no such file writes nothing into it: it, or her engine, sizes her as ever
+    all, scales, told_at = sized(function() return "" end, 60)
+    local same = true
+    for _, k in ipairs(scales) do same = same and k == first end
+    check(told_at == nil and same and #scales > 50, "size file: an older add-on - she is never said to be sized here, and is not")
+    -- she comes back to the screen (a menu): a change made meanwhile is there at once
+    all, scales = sized(function(i) return i < 40 and say(1) or say(0.5, 2) end, 80, function(w, i) w.paused = i >= 30 and i < 50 end)
+    local steps, last = 0, scales[1]
+    for _, k in ipairs(scales) do if k ~= last then steps = steps + 1 end last = k end
+    check(near(last, first * 0.5, 0.002) and steps == 1, "size file: changed while she was not to be seen, it is there at once (" .. steps .. " steps to it)")
+end
+
+do
+    if os.getenv("TEMP") then
+        size_open = disk_open
+        local file = M.make_size_file("AstraUE test")
+        check(file ~= nil and file:find("astra-size-AstraUEtest.txt", 1, true) ~= nil and M.size_look() == nil, "size file: made on this disk, empty")
+        local out = assert(disk_open(file, "r+b"))
+        out:setvbuf("no")
+        out:write(string.format("%-31s\n", "1 1.2500 1"))
+        check(M.size_look() == 1.25, "size file: a look reads what was just written")
+        out:close()
+        M.drop_size_file()
+        size_open = nil
         os.remove(file)
     end
 end
