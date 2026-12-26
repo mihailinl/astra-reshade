@@ -1,11 +1,11 @@
 // Astra in The Witcher 3 (astra-reshade, runners/redengine/witcher3): every frame this hands the game's camera and the
-// player to AstraW3.addon64, through an array of 200 floats the provider finds in the game's memory by its first four
+// player to AstraW3.addon64, through an array of 201 floats the provider finds in the game's memory by its first four
 // values (a marker no game value has). The provider writes back where she stands ([28..30]); the script answers with
 // the ground's height there ([31], [32]). A new file only, no vanilla script overridden: it needs no Script Merger.
 //
-//  [0..3]   the marker 1234.5, -8765.25, 31337, -2718.25     [4]  the frame's number (first)   [95] the same (last)
+//  [0..3]   the marker 1234.5, -8765.25, 31337, -2718.0      [4]  the frame's number (first)   [95] the same (last)
 //           (the marker's last value names this layout: the 64-float one before her feet ended it with -2718.75, the one of 128
-//           before the kept records with -2718.5)
+//           before the kept records with -2718.5, the one of 200 before her size with -2718.25)
 //  [5..7]   camera position (world: metres, Z up)           [8..10] its forward   [11..13] its up   [14] GetFov()
 //  [15..17] the player's position   [18..20] his forward    [21..23] his velocity (m/s)
 //  [24]     flags: 1 paused, 2 loading screen, 4 dialogue or cutscene, 8 free camera, 16 on a horse, 32 in a boat,
@@ -23,7 +23,7 @@
 //  the answer: [47..48] the goal it is about, [49] 0 the straight way is clear, 1 not: [50..51] the next point of a
 //           way around (Geralt's trail, a corner), 2 no way found
 //  [52]     the game's clock (hours, 0..24)   [53] how clear the sky is (the weather: 1 clear .. 0.1 rain, fog, snow)
-//  [54..56] toward the sun or the moon (written by the provider), [57] 1 if it is   the answer: [58] 1 if nothing
+//  [54..56] toward the sun or the moon (written by the provider), [57] how high her chest is, 0: there is none   the answer: [58] 1 if nothing
 //           stands between her chest and it (a house, a cliff, a tree's trunk), [59] 1 if answered
 //  [60]     the navmesh's height where she stands (for the log)   [61] 1 if found
 //  [62..63] a place she may gather at, where her star flies (written by the provider), then [91] the question's number
@@ -38,6 +38,7 @@
 //  [90]     1: [86..89] are written (a script from before Astra Link leaves them 0: no health of 0 is a death then)
 //  [96..199] the last four records, 26 floats each, record n in the place n % 4: its number, [5..27], [61], the number again;
 //           the newest is the next tick's, written at the end of this frame (AstraEarly)
+//  [200]    how much farther off Geralt she stands for the size the player gave her, 1 or more (written by the provider)
 
 @addField(CR4Player)
 var astraOut : array<float>;
@@ -98,10 +99,10 @@ var astraPrevLooks : int;
 {
 	var i : int;
 
-	if (astraOut.Size() != 200)
+	if (astraOut.Size() != 201)
 	{
 		astraOut.Clear();
-		for (i = 0; i < 200; i += 1)
+		for (i = 0; i < 201; i += 1)
 		{
 			astraOut.PushBack(0.0);
 		}
@@ -109,7 +110,7 @@ var astraPrevLooks : int;
 	astraOut[0] = 1234.5;
 	astraOut[1] = -8765.25;
 	astraOut[2] = 31337.0;
-	astraOut[3] = -2718.25;
+	astraOut[3] = -2718.0;
 	astraGroundGroups.Clear();
 	astraGroundGroups.PushBack('Terrain');
 	astraGroundGroups.PushBack('Static');
@@ -130,7 +131,7 @@ var astraPrevLooks : int;
 	var seq : float;
 	var n, at : int;
 
-	if (astraOut.Size() != 200 || !theGame.GetWorld().GetCameraDirector())
+	if (astraOut.Size() != 201 || !theGame.GetWorld().GetCameraDirector())
 	{
 		return;
 	}
@@ -252,7 +253,7 @@ var astraPrevLooks : int;
 	var gt : GameTime;
 	var hit, nrm : Vector;
 
-	if (astraOut.Size() != 200)
+	if (astraOut.Size() != 201)
 	{
 		return;
 	}
@@ -373,7 +374,7 @@ var astraPrevLooks : int;
 	// her in the sun: a ray from her chest toward it, every 3rd frame
 	if (plan && astraOut[57] > 0.5 && (astraOut[28] != 0.0 || astraOut[29] != 0.0))
 	{
-		her = Vector(astraOut[28], astraOut[29], astraOut[30] + 1.2, 1.0);
+		her = Vector(astraOut[28], astraOut[29], astraOut[30] + astraOut[57], 1.0);
 		q = her + Vector(astraOut[54], astraOut[55], astraOut[56], 0.0) * 80.0;
 		q.W = 1.0;
 		if (theGame.GetWorld().StaticTrace(her, q, hit, nrm))
@@ -732,7 +733,7 @@ var astraPrevLooks : int;
 	}
 }
 
-// The nearest free spot around Geralt: her offset from him nearer (0.7), then turned by +-30, +-60 ... 180 degrees at
+// The nearest free spot around Geralt: a big Astra's first at the distance she has at her usual size ([200]); her offset from him nearer (0.7), then turned by +-30, +-60 ... 180 degrees at
 // its own distance, then the same nearer (the provider's follow brain: free_spot_around)
 @addMethod(CR4Player) function AstraSpotAround(p : Vector, spot : Vector, out safe : Vector) : bool
 {
@@ -742,6 +743,15 @@ var astraPrevLooks : int;
 
 	ox = spot.X - p.X;
 	oy = spot.Y - p.Y;
+	if (astraOut[200] > 1.0)
+	{
+		cand = Vector(p.X + ox / astraOut[200], p.Y + oy / astraOut[200], p.Z, 1.0);
+		if (AstraSpotFree(p, cand))
+		{
+			safe = cand;
+			return true;
+		}
+	}
 	for (i = 0; i < 25; i += 1)
 	{
 		if (i == 0)

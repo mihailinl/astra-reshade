@@ -32,6 +32,7 @@
  *   G <x> <y> <z> | G                                                                     astra_provider_look
  *   D                                                                                     astra_provider_cut
  *   S <file>                                                                              astra_provider_gather, see below
+ *   Z <file> | Z <0|1>                                                                    astra_provider_size | astra_provider_sizes_her
  *   K <name> <value|null>                                                                 astra_provider_param
  *   W <scale|null>                                                                        astra_provider_time
  *   H <px> <py> <pz> <r> | H                                                              astra_provider_touch
@@ -49,6 +50,11 @@
  * names it once, before its first camera. It holds one record of 96 bytes: "<n> <state> <x> <y> <z> <n>" - state 1: act
  * on it; 2: the same gathering, too late to act on; 0: none. Read it in one read, unbuffered; the two numbers differ: it
  * was half written, look again.
+ * Z: the same way what astra_provider_size answers goes into a file the provider made, empty, under a name
+ * astra-size<...>.txt, and named at any time. One record of 32 bytes: "<n> <k> <n>" - k the size, n one more at every
+ * change; it is written at once, at every change, and when her engine is gone (k is 1 then). An empty file: not written yet.
+ * Send "Z 1" once you have read the first record and right before the first A whose scale you multiplied by it: every A
+ * before it is multiplied by the add-on, every A after it is not. The end of the pipe takes both back.
  * A frame's lines may come in one write ("A ...\nC ...\n"); send the avatar BEFORE the camera.
  * astra_provider_on_present has no line: a pipe cannot call back. Nor have astra_provider_feet and astra_provider_ground:
  * a pipe cannot read her feet back to cast its rays from; nor astra_provider_head.
@@ -73,7 +79,7 @@ extern "C" {
  * 11: + rebase.
  * 12: + look.
  * 13: + gather, cut.
- * 14: + clock. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
+ * 14: + clock, draws, size, sizes_her. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
 #define ASTRA_PROVIDER_VERSION 14
 
 #ifdef ASTRA_PROVIDER_EXPORTS
@@ -155,6 +161,16 @@ ASTRA_PROVIDER_API void astra_provider_cut(void);
  * The first call also tells her engine that the provider does this (it asks no other): call it before your first camera.
  * Version 13. */
 ASTRA_PROVIDER_API unsigned astra_provider_gather(double pos[3], int *age_ms);
+
+/* Her size in this game as the player set it in Astra: 0.5 to 2 (times the add-on's own `Size`), 1 = the size you give her.
+ * 1 too while no engine has told it. Ask it every frame: it changes while they play. Without astra_provider_sizes_her the
+ * add-on multiplies your astra_provider_avatar's scale by it and you need not know it. A provider that fits what goes with
+ * her body to it - her pace, her distances, the hand on her head - multiplies it in itself:
+ *   astra_provider_sizes_her(1): the scale of every astra_provider_avatar AFTER this call has the size in it already, the
+ *   add-on multiplies those by nothing. Kept until 0 - say 0 before your module unloads.
+ * Version 14. */
+ASTRA_PROVIDER_API float astra_provider_size(void);
+ASTRA_PROVIDER_API void astra_provider_sizes_her(int on);
 
 /* One more animator parameter for her animation set, beside speed and airborne: a RAW fact (a number; a bool
  * as 1/0), never a decision - what it means is her set's call. name: [A-Za-z_][A-Za-z0-9_]*, <= 32 characters.

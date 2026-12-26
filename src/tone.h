@@ -401,6 +401,10 @@ namespace tone
 		static constexpr double kLo = -12, kStep = 0.5, kMid = -3, kLearn = 0.08, kHold = 4, kMaxAge = 900, kShare = 40;
 		double y[kBins] = {}, age[kBins] = {}, at = 0, contrast = 1;
 		double share = 0; // how far it has taken over from the model
+		// the bend at its top (the effect's ToneBendOn): for a game whose curve is steeper there than the film curve
+		static constexpr double kBendFrom = -3.058894, kBendMax = 1.5;
+		bool bends = false;
+		double bend = 0;
 		bool known = false;
 
 		/// One frame's pairs, luma each.
@@ -431,26 +435,37 @@ namespace tone
 		double inverse(const float *lut, double d) const
 		{
 			const double u = curve_inverse_from_lut(lut, float(std::min(d, 0.985)));
-			return d > 1e-6 ? std::exp2(kMid + (std::log2(std::max(u, 1e-9)) - at) / std::max(contrast, 0.1)) : 0.0;
+			return d > 1e-6 ? std::exp2(kMid + (unbent(std::log2(std::max(u, 1e-9))) - at) / std::max(contrast, 0.1)) : 0.0;
 		}
 
 	private:
+		double unbent(double u) const
+		{
+			const double past = u - kBendFrom;
+			return bend <= 0 || past <= 0 ? u : kBendFrom + 2 * past / (1 + std::sqrt(1 + 4 * bend * past));
+		}
+
 		void fit(const float *lut)
 		{
-			double w = 0, wx = 0, wu = 0, wxx = 0, wxu = 0, n = 0;
+			double w = 0, wx = 0, wu = 0, wxx = 0, wxu = 0, n = 0, over = 0, square = 0;
 			for (int b = 0; b < kBins; ++b)
 			{
 				if (y[b] <= 1e-6)
 					continue;
 				const double q = std::exp(-age[b] / 40) * std::clamp(y[b] / 0.05, 0.0, 1.0) * std::clamp((0.93 - y[b]) / 0.08, 0.0, 1.0);
 				const double x = kLo + (b + 0.5) * kStep - kMid;
-				const double u = std::log2(std::max(double(curve_inverse_from_lut(lut, float(std::min(y[b], 0.95)))), 1e-9));
+				const double shown = std::log2(std::max(double(curve_inverse_from_lut(lut, float(std::min(y[b], 0.95)))), 1e-9));
+				const double u = unbent(shown);
+				const double l = at + contrast * x, past = std::max(l - kBendFrom, 0.0);
+				over += q * (shown - l) * past * past, square += q * past * past * past * past;
 				w += q, wx += q * x, wu += q * u, wxx += q * x * x, wxu += q * x * u, n += q >= 0.05;
 			}
 			if (w < 0.05 || (!known && n < 4))
 				return;
 			const double mx = wx / w, mu = wu / w;
 			const double k = std::clamp((wxu - w * mx * mu + kHold) / (wxx - w * mx * mx + kHold), 0.7, 1.7);
+			if (bends && known)
+				bend += (std::clamp(over / std::max(square, 1e-3), 0.0, kBendMax) - bend) * 0.05 * square / (square + 1);
 			at += (mu - k * mx - at) * (known ? kLearn : 1.0);
 			contrast += (k - contrast) * (known ? 0.03 : 1.0);
 			share = known ? std::min(share + 1.0 / kShare, 1.0) : 0.0;

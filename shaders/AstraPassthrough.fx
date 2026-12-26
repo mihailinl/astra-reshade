@@ -24,7 +24,12 @@
 //     the picture) shares this texture by name: x its coverage (> 0.5: drawn), y its depth in metres along the game
 //     camera's view axis, RGBA16F at the back buffer's size. Where it is drawn nearer than her, she is hidden. The
 //     integration sets AstraOccluderActive while that compositor has written it this frame.
+//   ASTRA_TONE_BEND true: a game whose own tone curve rises steeper at its top than the film curve the measured one is
+//     fitted with (ToneBendOn): her light colours would be shown washed out to white there.
 #include "AstraGame.fxh"
+#ifndef ASTRA_TONE_BEND
+	#define ASTRA_TONE_BEND false
+#endif
 
 // Every texture here sized by the target (BUFFER_*) or carrying a value from one frame to the next has a name of its
 // size. ReShade compiles this effect once per size of the target it runs on (a permutation): the back buffer at
@@ -227,6 +232,8 @@ uniform float LightGainMax < ui_type = "drag"; ui_min = 1.0; ui_max = 1.3; ui_st
 	ui_tooltip = "The most the light around her may brighten her. A bright surface around her (sunlit grass, sand, snow) reads as bright\n"
 				 "light and washes her pale colours out. 1: never brighter than her engine draws her; 1.3: the look before this setting.\n"
 				 "It never limits the darkening (shade, night)."; > = 1.0;
+uniform bool ToneBendOn < ui_label = "Follow the game's curve at its top"; ui_tooltip = "For a game whose own tone curve rises steeper at its top than the film curve does: without it her light colours come\n"
+				 "out brighter than her engine drew them there, up to plain white. Off: an exposure and a contrast only."; > = ASTRA_TONE_BEND;
 uniform float LightTint < ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01; ui_label = "Light colour"; > = 0.55;
 // The game's picture around her is its surfaces' colour times its light: green grass reads as green light. Two guards
 // on that estimate (light_tint); LightTintMax 0.5 with LightSceneCast 0 is the look before them:
@@ -758,7 +765,7 @@ sampler sAstraToneShown { Texture = AstraToneShownTex; MinFilter = POINT; MagFil
 texture AstraToneSumTex { Width = TONE_BINS; Height = TONE_H; Format = RG32F; };
 sampler sAstraToneSum { Texture = AstraToneSumTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
 // per bin: the shown luma (linear; 0: none yet), w: frames since a pair last came into it. The last texel is the fit
-// (tone_fit): log2 of the film curve's input at ToneMid, the contrast, 1 once known, how far it has
+// (tone_fit): log2 of the film curve's input at ToneMid, the contrast, 1 once known plus the bend, how far it has
 // taken over from the model (tone_share)
 texture AstraToneCurveTex { Width = TONE_BINS + 1; Height = 1; Format = RGBA32F; };
 sampler sAstraToneCurve { Texture = AstraToneCurveTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
@@ -777,11 +784,34 @@ float tone_top()
 
 static const float ToneMid = -3.0; // where the fit's exposure is told (log2 of the scene value): the middle of what a scene holds
 
+// The bend at the top of the fit (ToneBendOn): from a dark mid grey on, the film curve's input grows by the square of how
+// far past it is. 0: the fit is a straight line. The fit's texel holds it over the 1 that says it is known.
+static const float ToneBendFrom = -3.058894; // log2 of 0.12
+static const float ToneBendMax = 1.5;
+float tone_bent(float l, float bend)
+{
+	const float past = max(l - ToneBendFrom, 0.0);
+	return l + bend * past * past;
+}
+
+float tone_unbent(float u, float bend)
+{
+	const float past = u - ToneBendFrom;
+	return bend <= 0.0 || past <= 0.0 ? u : ToneBendFrom + 2.0 * past / (1.0 + sqrt(1.0 + 4.0 * bend * past));
+}
+
+float tone_bend()
+{
+	return ToneBendOn ? clamp(tex2Dfetch(sAstraToneCurve, int2(TONE_BINS, 0)).b - 1.0, 0.0, ToneBendMax) : 0.0;
+}
+
 /// The scene value -> the shown one (linear), as measured.
 float3 tone_measured_forward(float3 c)
 {
 	const float2 fit = tex2Dfetch(sAstraToneCurve, int2(TONE_BINS, 0)).rg;
-	const float3 u = exp2(fit.x + fit.y * (log2(max(c, 1e-12)) - ToneMid));
+	const float3 l = fit.x + fit.y * (log2(max(c, 1e-12)) - ToneMid);
+	const float bend = tone_bend();
+	const float3 u = exp2(float3(tone_bent(l.x, bend), tone_bent(l.y, bend), tone_bent(l.z, bend)));
 	return saturate(float3(tone_curve(u.x), tone_curve(u.y), tone_curve(u.z)));
 }
 
@@ -800,7 +830,10 @@ float3 tone_measured_inverse(float3 d)
 	const float2 fit = tex2Dfetch(sAstraToneCurve, int2(TONE_BINS, 0)).rg;
 	const float3 e = min(d, ToneWhite);
 	const float3 u = float3(tone_curve_inverse(e.x), tone_curve_inverse(e.y), tone_curve_inverse(e.z));
-	return exp2(ToneMid + (log2(max(u, 1e-9)) - fit.x) / max(fit.y, 0.1)) * step(1e-6, d);
+	const float3 v = log2(max(u, 1e-9));
+	const float bend = tone_bend();
+	const float3 l = float3(tone_unbent(v.x, bend), tone_unbent(v.y, bend), tone_unbent(v.z, bend));
+	return exp2(ToneMid + (l - fit.x) / max(fit.y, 0.1)) * step(1e-6, d);
 }
 
 /// A shown colour (sRGB, as her picture holds it) -> the game's scene colour (linear, pre-exposed): the curve's model
@@ -1402,24 +1435,31 @@ float4 tone_bin(int b, float4 prev)
 /// The game's curve as the film curve seen through an exposure and a contrast (tone::Fit): a straight line, least squares,
 /// from log2 of the scene value to log2 of the film curve's input for the shown one, over all the bins at once - the
 /// fresh ones most, none that is black or white. The contrast is held toward 1 where the bins span little. Eased: the
-/// game's own eye moves the exposure, nothing in view moves the contrast.
+/// game's own eye moves the exposure, nothing in view moves the contrast. With ToneBendOn the line is fitted to the bins
+/// with the bend taken out of them, and the bend to what the line leaves over at the top: as fast as the bins there tell
+/// of it, and kept while none is bright.
 float4 tone_fit(float4 prev)
 {
-	float w = 0.0, wx = 0.0, wu = 0.0, wxx = 0.0, wxu = 0.0, n = 0.0;
+	float w = 0.0, wx = 0.0, wu = 0.0, wxx = 0.0, wxu = 0.0, n = 0.0, over = 0.0, square = 0.0;
+	const float bend = ToneBendOn ? clamp(prev.b - 1.0, 0.0, ToneBendMax) : 0.0;
 	for (int b = 0; b < AstraToneLoops.z; ++b)
 	{
 		const float4 v = tex2Dfetch(sAstraToneCurvePrev, int2(b, 0));
 		const float q = v.r > 1e-6 ? exp(-v.w / 40.0) * saturate(v.r / 0.05) * saturate((0.93 - v.r) / 0.08) : 0.0;
-		const float x = ToneLo + (b + 0.5) * ToneStep - ToneMid, u = log2(max(tone_curve_inverse(min(v.r, 0.95)), 1e-9));
+		const float x = ToneLo + (b + 0.5) * ToneStep - ToneMid, shown = log2(max(tone_curve_inverse(min(v.r, 0.95)), 1e-9));
+		const float u = tone_unbent(shown, bend);
 		w += q, wx += q * x, wu += q * u, wxx += q * x * x, wxu += q * x * u;
 		n += step(0.05, q);
+		const float l = prev.r + prev.g * x, past = max(l - ToneBendFrom, 0.0);
+		over += q * (shown - l) * past * past, square += q * past * past * past * past;
 	}
 	if (w < 0.05 || (prev.b < 0.5 && n < 4.0))
 		return prev;
 	const float mx = wx / w, mu = wu / w;
 	const float k = clamp((wxu - w * mx * mu + ToneHold) / (wxx - w * mx * mx + ToneHold), 0.7, 1.7);
 	const float at = mu - k * mx;
-	return prev.b < 0.5 ? float4(at, k, 1.0, 0.0) : float4(lerp(prev.r, at, ToneLearn), lerp(prev.g, k, 0.03), 1.0, min(prev.a + 1.0 / kShare, 1.0));
+	const float bent = ToneBendOn ? lerp(bend, clamp(over / max(square, 1e-3), 0.0, ToneBendMax), 0.05 * square / (square + 1.0)) : 0.0;
+	return prev.b < 0.5 ? float4(at, k, 1.0, 0.0) : float4(lerp(prev.r, at, ToneLearn), lerp(prev.g, k, 0.03), 1.0 + bent, min(prev.a + 1.0 / kShare, 1.0));
 }
 
 float4 PS_ToneCurve(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target

@@ -44,6 +44,27 @@ namespace pipeserver
 				if (!provider::state().set_gather_file(path))
 					logf("provider: not a file her star's place can go into: %s", path);
 			}
+			void size_file(const char *path) override
+			{
+				if (provider::state().set_size_file(path))
+					named_size = true;
+				else
+					logf("provider: not a file her size can go into: %s", path);
+			}
+			void sizes_her(int on) override
+			{
+				astra_provider_sizes_her(on);
+				named_size = true;
+			}
+			/// The provider is gone, and what it said of her size with it: the add-on multiplies again.
+			void gone()
+			{
+				if (!named_size)
+					return;
+				astra_provider_sizes_her(0);
+				provider::state().set_size_file(nullptr);
+			}
+			bool named_size = false;
 			void param(const char *name, float value) override { astra_provider_param(name, value); }
 			void time(float scale) override { astra_provider_time(scale); }
 			void touch(const double *pos, float r) override { astra_provider_touch(pos, r); }
@@ -118,6 +139,7 @@ namespace pipeserver
 				if (bad > 0 && g_malformed <= 5)
 					logf("pipe: %d malformed line(s) from the provider", bad);
 			}
+			calls.gone();
 			g_connected = false;
 			logf("pipe: the provider disconnected");
 			DisconnectNamedPipe(h);

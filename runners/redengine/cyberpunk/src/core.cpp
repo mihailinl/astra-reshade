@@ -581,6 +581,9 @@ struct Bound
 } g_b;
 
 astra::follow::Her g_her;
+astra::follow::Sized g_size; // her size as the player set it in Astra
+/// What her body is drawn at: the game's own size of her times the player's.
+double her_scale() { return g_set.scale * g_size.now; }
 astra::follow::PuffsSeen g_puffs; // her teleport's puffs the engine was told of
 double g_ground = NAN;
 ULONGLONG g_ground_at = 0;
@@ -851,7 +854,7 @@ void send_feet_ground(IScriptable *sq, ULONGLONG now_ms)
 		return;
 	static astra::feet::Pace pace;
 	astra::feet::hand_off(
-		pace, now_ms, { g_her.x, g_her.y, g_her.z }, g_set.foot_lift, g_addon.feet,
+		pace, now_ms, { g_her.x, g_her.y, g_her.z }, her_scale(), g_set.foot_lift, g_addon.feet,
 		[&](int, const astra::feet::Game &f, astra::feet::Ground &g) { return trace_foot(sq, f, g_her.z, g); },
 		g_addon.ground, [](const char *fmt, auto... a) { logf(fmt, a...); });
 }
@@ -1163,7 +1166,7 @@ void send_sun(IScriptable *sq, IScriptable *times, double x, double y, double z,
 		{
 			double from[3];
 			reach.next_from(l.toward, from);
-			const double lit = in_light(sq, x + from[0] * g_set.scale, y + from[1] * g_set.scale, z + from[2] * g_set.scale, l.toward, cars);
+			const double lit = in_light(sq, x + from[0] * her_scale(), y + from[1] * her_scale(), z + from[2] * her_scale(), l.toward, cars);
 			if (lit < 0)
 				break;
 			reach.say(lit > 0.5);
@@ -3147,9 +3150,9 @@ void pet_prompt_move(float to)
 astra::pet_prompt::Span pet_prompt_her(const Transform &cam, float fov)
 {
 	const V3 f = rotate(cam.orientation, { 0, 1, 0 }), r = rotate(cam.orientation, { 1, 0, 0 });
-	const V3 to{ g_her.x - cam.position.X, g_her.y - cam.position.Y, g_her.z + 0.95 - cam.position.Z }; // her chest
+	const V3 to{ g_her.x - cam.position.X, g_her.y - cam.position.Y, g_her.z + 0.95 * her_scale() - cam.position.Z }; // her chest
 	return astra::pet_prompt::span_of_her(static_cast<float>(to.x * r.x + to.y * r.y + to.z * r.z),
-		static_cast<float>(to.x * f.x + to.y * f.y + to.z * f.z), fov);
+		static_cast<float>(to.x * f.x + to.y * f.y + to.z * f.z), fov, static_cast<float>(her_scale()));
 }
 
 // Ten times a second while she is near: may the prompt show now, and is it there.
@@ -3182,7 +3185,7 @@ void pet_prompt_step(const Handle<IScriptable> &player, const Vector4 &ppos, con
 	// with no Astra to see there is nothing to pet, and the hand's aim needs her head anyway
 	double head_gl[3];
 	const bool seen = g_addon.head && g_addon.head(head_gl) == 1;
-	f.free = world && g_set.petting && g_prompt.able && !g_prompt.benched && seen && player && g_her.placed && ok[0] && ok[1] && ok[2] &&
+	f.free = world && g_set.petting && astra::pet_prompt::within_reach(her_scale()) && g_prompt.able && !g_prompt.benched && seen && player && g_her.placed && ok[0] && ok[1] && ok[2] &&
 		v[0] != kInCombat && v[1] == kLocomotionDefault && v[2] <= kSceneTier1 && !(ok[3] && v[3] == kVisionFocus) && !full;
 	// the same widgets show the game's own: a door's hub, a dialogue's list, the loot's
 	bool ours = false;
@@ -3842,7 +3845,10 @@ void tick()
 		to_gl(seat, hips);
 		to_gl(vfwd, hf);
 		to_gl(vup, hu);
-		g_addon.avatar(hips, hf, hu, zero, 0.0f, 0, g_set.scale);
+		// a seat is made for a person: bigger than her usual size, her head would go through the car's roof
+		if (g_addon.sizes_her)
+			g_addon.sizes_her(1);
+		g_addon.avatar(hips, hf, hu, zero, 0.0f, 0, static_cast<float>(g_set.scale * std::min(g_addon.size_set(), 1.0)));
 		double eye[3];
 		float cf[3], cu[3];
 		to_gl({ cam.position.X, cam.position.Y, cam.position.Z }, eye);
@@ -3860,8 +3866,15 @@ void tick()
 	p.camera_dist = std::hypot(cam.position.X - ppos.X, cam.position.Y - ppos.Y);
 	p.keep = g_set.keep, p.follow_start = g_set.follow_start, p.roam_radius = g_set.roam_radius, p.max_speed = g_set.max_speed, p.over = 1.0;
 	p.run_off = g_set.run_off, p.calm = g_set.calm, p.jog = g_set.jog;
+	g_size.fit(p, g_her, g_set.scale, g_addon.size_set(), g_addon.seen(), dt);
+	static double size_said = 1;
+	if (std::fabs(g_size.now - size_said) > 0.005 && g_size.now == g_addon.size_set())
+	{
+		size_said = g_size.now;
+		logf("her size is %.0f%%: her pace x%.2f, her distances x%.2f", size_said * 100, p.pace_by, p.wider);
+	}
 	if (g_facts.ok[1] && g_facts.value[1] == 1) // `locomotion`: he crouches
-		p.max_speed = std::min(g_set.max_speed, g_set.crouch_speed);
+		p.max_speed = std::min<double>(p.max_speed, g_set.crouch_speed);
 	g_motion.sample(p.x, p.y, clock);
 	if (g_set.block_probe && g_her.placed)
 	{
@@ -4080,7 +4093,9 @@ void tick()
 	to_gl({ g_her.vx, g_her.vy, 0 }, vel);
 	// no `up`: she stands upright here, and an engine without astra-companion #165 takes any `up`, a vertical one
 	// too, for a vehicle's tilt - it then turns her exactly as asked, with no steps
-	g_addon.avatar(feet, hf, nullptr, vel, static_cast<float>(g_her.speed), 0, g_set.scale);
+	if (g_addon.sizes_her)
+		g_addon.sizes_her(1);
+	g_addon.avatar(feet, hf, nullptr, vel, static_cast<float>(g_her.speed), 0, static_cast<float>(her_scale()));
 
 	double eye[3];
 	float cf[3], cu[3];
@@ -4152,6 +4167,8 @@ ASTRA_CORE_API void astra_core_exit()
 		g_present_on = false;
 		Sleep(50); // a Present already inside the callback finishes before this DLL goes
 	}
+	if (g_addon.sizes_her)
+		g_addon.sizes_her(0); // nobody multiplies it in here any more
 	logf("---- AstraRED4 core unloaded");
 	if (g_log)
 		fclose(g_log), g_log = nullptr;

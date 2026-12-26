@@ -67,6 +67,21 @@ namespace lines
 			for (int i = 0; i < n; ++i)
 				out[i] = float(in[i]);
 		}
+
+		/// All after the line's letter, spaces kept (a file's path).
+		bool rest_of(const char *line, size_t length, const Fields &f, char (&out)[512])
+		{
+			if (f.n < 2)
+				return false;
+			size_t n = length - size_t(f.rest[1] - line);
+			if (n > 0 && f.rest[1][n - 1] == '\r')
+				--n;
+			if (n >= sizeof(out))
+				return false;
+			std::memcpy(out, f.rest[1], n);
+			out[n] = 0;
+			return true;
+		}
 	}
 
 	bool parse(const char *line, size_t length, Sink &sink)
@@ -175,17 +190,24 @@ namespace lines
 		case 'S':
 		{
 			// S <file ...>: the rest of the line, spaces kept
-			if (f.n < 2)
-				return false;
-			size_t n = length - size_t(f.rest[1] - line);
-			if (n > 0 && f.rest[1][n - 1] == '\r')
-				--n;
 			char path[512];
-			if (n >= sizeof(path))
+			if (!rest_of(line, length, f, path))
 				return false;
-			std::memcpy(path, f.rest[1], n);
-			path[n] = 0;
 			sink.gather_file(path);
+			return true;
+		}
+		case 'Z':
+		{
+			// Z <0|1> | Z <file ...>: the rest of the line, spaces kept
+			if (f.n == 2 && (std::strcmp(f.f[1], "0") == 0 || std::strcmp(f.f[1], "1") == 0))
+			{
+				sink.sizes_her(f.f[1][0] == '1');
+				return true;
+			}
+			char path[512];
+			if (!rest_of(line, length, f, path))
+				return false;
+			sink.size_file(path);
 			return true;
 		}
 		case 'K':

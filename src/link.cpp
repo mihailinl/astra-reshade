@@ -2,7 +2,7 @@
 #include "camera_pace.h"
 #include "cue_rules.h"
 #include "feet_rules.h"
-#include "gather_file.h"
+#include "record_file.h"
 #include "hello_rules.h"
 #include "layer.h"
 #include "log.h"
@@ -62,7 +62,9 @@ namespace enginelink
 		float g_turnSent[4] = {0, 0, 0, 1}; // the provider's frames' turn (Avatar::turn) as of that placement
 		uint64_t g_cutsSent = 0; // the provider's cuts as of the last placement sent (astra_provider_cut)
 		bool g_cutsKnown = false; // ...on this connection
-		GatherFile g_gatherFile;  // where a provider on the pipe reads her star's place
+		RecordFile g_gatherFile, g_sizeFile; // where a provider on the pipe reads her star's place, and her size
+		float g_engineSize = 1.0f;  // her size as her engine told it on this connection (size_rules.h)
+		size_rules::Hold g_sizeHold; // this connection's first picture of her waits for it
 		hello_rules::Asked g_asked; // this connection's hellos: the ring asked for and the ring made
 		int g_viewW = 1920, g_viewH = 1080;
 		unsigned long long g_camId = 0;
@@ -252,6 +254,12 @@ namespace enginelink
 			g_asked.answered(reply);
 			g_backoff.answered();
 			g_helloUnanswered = false;
+			g_engineSize = size_rules::of_reply(m);
+			provider::State &ps = provider::state();
+			const bool changed = ps.set_size(g_engineSize, g_size);
+			g_sizeHold.told(provider::now_ms(), ps.placed, changed, ps.sizes_her);
+			if (changed)
+				logf("link: she is %.0f%% of her size in this game", double(ps.size()) * 100.0);
 			logf("link: the engine's ring is %dx%d (asked %dx%d%s)", reply.ring.w, reply.ring.h, g_asked.want.w, g_asked.want.h,
 				reply.takes_want ? "" : "; this engine sizes no ring for a game");
 		}
@@ -298,6 +306,11 @@ namespace enginelink
 					on_hello(m);
 				else if (gather_rules::is(m))
 					on_gather(m);
+				else if (size_rules::is(m))
+				{
+					g_engineSize = size_rules::of_message(m);
+					logf("link: her size in this game is set to %.0f%%", double(g_engineSize) * 100.0);
+				}
 				else if (error && !g_answered)
 					refused(m);
 				else if (error && g_asked.waiting)
@@ -381,7 +394,19 @@ namespace enginelink
 		g_stats.present_callback = called;
 		receive();
 		const int64_t now = provider::now_ms();
-		g_gatherFile.update(now);
+		if (const bool gone = !g_ws.connected(); gone)
+			g_engineSize = 1.0f; // no engine has said it
+		ps.set_size(g_engineSize, g_size);
+		{
+			std::string path, size;
+			if (ps.gathers)
+			{
+				const unsigned rev = ps.gather_file(path);
+				g_gatherFile.update(rev, path, gather_rules::record(ps.gather_now(now)), "her star's place");
+			}
+			const unsigned rev = ps.size_file(path, size);
+			g_sizeFile.update(rev, path, size, "her size");
+		}
 		provider::Camera newest, shown;
 		const bool have_cam = ps.cameras.get(0, newest);
 		provider::Avatar av;
@@ -457,6 +482,8 @@ namespace enginelink
 			// a new connection: say who we are and how large her picture is; her pose follows with the next frame
 			g_generation = g_ws.generation();
 			g_answered = false;
+			g_engineSize = 1.0f;
+			g_sizeHold.connected(now);
 			g_capsLight = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = g_capsRebase = g_capsStance = g_capsCut = false;
 			g_epochKnown = false;
 			g_cutsKnown = false;
@@ -478,7 +505,7 @@ namespace enginelink
 			map_again("no reply in 2 s to the hello asking for a larger ring");
 		else if (const hello_rules::Size more = g_asked.again(picture); more.known())
 			hello_again(more, now); // the game's window grew past the ring
-		if (!live || bw <= 0 || bh <= 0)
+		if (!live || bw <= 0 || bh <= 0 || g_sizeHold.holds(now, ps.placed))
 			return;
 
 		// the coordinates changed and nobody moved - the provider's new frame, or the origin's step below: an engine that
@@ -511,7 +538,7 @@ namespace enginelink
 			std::snprintf(up, sizeof(up), ",\"up\":[%.5f,%.5f,%.5f]", av.up[0], av.up[1], av.up[2]);
 		if (av.has_vel)
 			std::snprintf(vel, sizeof(vel), ",\"vel\":[%.3f,%.3f,%.3f]", av.vel[0], av.vel[1], av.vel[2]);
-		const float scale = std::clamp(av.scale * g_size, 0.05f, 20.0f);
+		const float scale = size_rules::sent_scale(av.scale, av.sized, ps.size());
 		// which point of her pos names (a seat: her hips), and the provider's own parameters beside speed/airborne
 		char anchor[64] = "", extra[900] = "";
 		if (const std::string point = ps.anchor(); point != "feet")

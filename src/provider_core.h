@@ -6,6 +6,7 @@
 // sticky ones - her anchor, extra animator parameters, the present callback - behind a mutex).
 // Portable C++ (no Windows): tests/ builds it natively.
 #include "gather_rules.h"
+#include "size_rules.h"
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -42,6 +43,7 @@ namespace provider
 		float speed = 0.0f;
 		bool airborne = false;
 		float scale = 1.0f;
+		bool sized = false;       // the player's size for her is in `scale` already (astra_provider_sizes_her)
 		int64_t at_ms = 0;
 		uint64_t frame_epoch = 0; // how many times the provider's coordinates changed before this placement (astra_provider_rebase)
 		float turn[4] = {0, 0, 0, 1}; // all those changes' turns in one (frame_turn): the link sends the one since its last
@@ -372,6 +374,8 @@ namespace provider
 		std::atomic<uint64_t> frame_epoch{0}; // astra_provider_rebase: the next placement is in a new frame
 		std::atomic<uint64_t> cuts{0};        // astra_provider_cut: the next placement puts her somewhere
 		std::atomic<bool> gathers{false};     // the provider puts her where her star is (it asked, or named a file): said in the hello
+		std::atomic<bool> sizes_her{false};   // the provider multiplies her size in itself, from its next placement on
+		std::atomic<uint64_t> placed{0};      // placements so far
 
 		void push_cue(const char *kind, const char *name)
 		{
@@ -619,6 +623,44 @@ namespace provider
 			return m_gather_file_rev;
 		}
 
+		/// Her size as the player set it: her engine's number and the add-on's own `Size` (the link says both). True: it
+		/// is another than it was.
+		bool set_size(float engine, float own)
+		{
+			const float k = size_rules::sane(size_rules::sane(engine) * size_rules::sane(own));
+			std::lock_guard<std::mutex> lock(m_lock);
+			if (k == m_size)
+				return false;
+			m_size = k;
+			m_size_n = m_size_n == ~0u ? 1 : m_size_n + 1;
+			return true;
+		}
+		float size()
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			return m_size;
+		}
+		/// The file a provider on the pipe reads it from (the Z line); nullptr: none any more. False: not such a file.
+		bool set_size_file(const char *path)
+		{
+			if (path != nullptr && !size_rules::file_ok(path))
+			{
+				++refused;
+				return false;
+			}
+			std::lock_guard<std::mutex> lock(m_lock);
+			m_size_file = path != nullptr ? path : "";
+			++m_size_file_rev;
+			return true;
+		}
+		unsigned size_file(std::string &path, std::string &record)
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			path = m_size_file;
+			record = size_rules::record(m_size_n, m_size);
+			return m_size_file_rev;
+		}
+
 	private:
 		std::mutex m_lock;
 		std::vector<Cue> m_cues;
@@ -637,6 +679,9 @@ namespace provider
 		int64_t m_gather_at = 0;
 		double m_gather[3] = {};
 		std::string m_gather_file;
+		float m_size = 1.0f;
+		unsigned m_size_n = 1, m_size_file_rev = 0;
+		std::string m_size_file;
 	};
 
 	/// No NaN, no infinity (x - x is 0 only for a finite x).

@@ -34,10 +34,10 @@ struct World
 	int sent_mask = -1, sends = 0, said = 0;
 };
 
-static int run(World &w, Pace &pace, unsigned long long now, double lift = 0.0, Game her = { 10.0, 20.0, 5.0 })
+static int run(World &w, Pace &pace, unsigned long long now, double lift = 0.0, Game her = { 10.0, 20.0, 5.0 }, double size = 1.0)
 {
 	return hand_off(
-		pace, now, her, lift,
+		pace, now, her, size, lift,
 		[&](double l[3], double r[3]) {
 			for (int i = 0; i < 3; ++i)
 				l[i] = w.left[i], r[i] = w.right[i];

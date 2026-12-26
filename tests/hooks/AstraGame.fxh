@@ -3,3 +3,4 @@
 #define ASTRA_GAME_UI TESTGAMEUI
 #define ASTRA_GAME_UI_ACTIVE TestGameUiActive
 #define ASTRA_OCCLUDER_TEX TestOccluderTex
+#define ASTRA_TONE_BEND true

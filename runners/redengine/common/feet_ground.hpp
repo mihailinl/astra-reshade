@@ -41,10 +41,11 @@ inline void to_gl(const Game &p, double out[3])
 	out[0] = p.x, out[1] = p.z, out[2] = -p.y;
 }
 
-/// Is a foot at `f` one of hers now, beside her placement?
-inline bool near_her(const Game &f, const Game &her)
+/// Is a foot at `f` one of hers now, beside her placement? `size`: a big one's stride is longer.
+inline bool near_her(const Game &f, const Game &her, double size = 1.0)
 {
-	return std::hypot(f.x - her.x, f.y - her.y) <= kNearM && std::fabs(f.z - her.z) <= kNearM;
+	const double near_m = kNearM * std::fmax(size, 1.0);
+	return std::hypot(f.x - her.x, f.y - her.y) <= near_m && std::fabs(f.z - her.z) <= near_m;
 }
 
 /// Can ground at height `z` be under her foot, with her placed at `her_z`?
@@ -66,9 +67,9 @@ struct Pace
 /// - `send(left, right, mask)`: to the add-on (astra_provider_ground), every time - a zero mask too, so ground that is
 ///   gone is dropped at once.
 /// - `say(fmt, ...)`: the log line, every 10 s while some ground is found.
-/// `lift` raises the ground under her left foot ([debug] FootLift: a step where there is none). Returns the mask sent.
+/// `size`: hers now. `lift` raises the ground under her left foot ([debug] FootLift: a step where there is none). Returns the mask sent.
 template <class Feet, class Find, class Send, class Say>
-int hand_off(Pace &pace, unsigned long long now_ms, const Game &her, double lift, Feet &&feet, Find &&find, Send &&send,
+int hand_off(Pace &pace, unsigned long long now_ms, const Game &her, double size, double lift, Feet &&feet, Find &&find, Send &&send,
 	Say &&say)
 {
 	if (now_ms < pace.next)
@@ -83,7 +84,7 @@ int hand_off(Pace &pace, unsigned long long now_ms, const Game &her, double lift
 		if (!(known & (1 << k)))
 			continue;
 		const Game f = from_gl(gl[k]);
-		if (!near_her(f, her))
+		if (!near_her(f, her, size))
 			continue;
 		Ground g;
 		if (!find(k, f, g) || !under_her(g.at.z, her.z))
