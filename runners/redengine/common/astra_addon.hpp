@@ -69,6 +69,18 @@ struct Addon
 		return head && head(at) == 1;
 	}
 
+	/// Her engine does the rests now (the tokens rest_*): the add-on keeps a pipe of this name while it does
+	/// (include/astra_provider.h). Looked for, never read; seldom.
+	bool rests() const
+	{
+		if (!cue)
+			return false;
+		const HANDLE h = CreateFileW(L"\\\\.\\pipe\\astra-provider-rests", GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+		if (h != INVALID_HANDLE_VALUE)
+			return CloseHandle(h), true;
+		return GetLastError() != ERROR_FILE_NOT_FOUND;
+	}
+
 	/// True once the add-on is loaded and its two required functions are found.
 	bool bind()
 	{
