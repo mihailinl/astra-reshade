@@ -726,7 +726,14 @@ void frame()
 		g_last_seq = s[kSeq], g_seq_moved_at = now_ms;
 	// an add-on that does not say which call is for a picture of the game's own: the newest, as before
 	if (g_addon.draws)
-		g_turn.pick(s, g_addon.draws() != 0);
+	{
+		float rows[16], aspect = 0.0f;
+		astra::early::Went went;
+		// (the probe point is 10 m ahead and 1 m up: its view y is 0.1 / the view's half height)
+		const bool known = g_addon.camera_moved && g_addon.camera_moved(rows, &aspect) == 1 && std::fabs(s[kProbe + 1]) > 1e-4f &&
+			astra::early::went(rows, aspect, 0.1f / std::fabs(s[kProbe + 1]), g_set.near_m, went);
+		g_turn.pick(s, g_addon.draws() != 0, g_addon.camera_moved != nullptr, known ? &went : nullptr);
+	}
 	const bool stalled = now_ms - g_seq_moved_at > 400;
 	if (stalled && now_ms - g_seq_moved_at > 5000)
 		g_want_scan = true; // a stale copy left by a load, or a long pause: look whether a live one is elsewhere
@@ -754,9 +761,9 @@ void frame()
 			said = now_ms + 30000;
 			const auto &e = g_turn;
 			logf("the script's records, each picture its own: %u pictures so far, %u with the next tick there already, %u before theirs, "
-				 "%u without theirs, moved over %u times; %u compared with the tick's own, apart (mean / worst): camera %.4f / %.4f m, its aim "
+				 "%u without theirs, %u told by the game's camera, moved over %u times; %u compared with the tick's own, apart (mean / worst): camera %.4f / %.4f m, its aim "
 				 "%.5f / %.5f, Geralt %.4f / %.4f m, the clock %.5f / %.5f s",
-				e.pictures, e.held, e.late, e.missed, e.moved, e.compared, e.mean(0), e.worst[0], e.mean(1), e.worst[1], e.mean(2), e.worst[2], e.mean(3), e.worst[3]);
+				e.pictures, e.held, e.late, e.missed, e.told, e.moved, e.compared, e.mean(0), e.worst[0], e.mean(1), e.worst[1], e.mean(2), e.worst[2], e.mean(3), e.worst[3]);
 		}
 	}
 	send_link(s, flags, !stalled && !(flags & kLoading), now_ms);

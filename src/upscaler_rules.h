@@ -166,6 +166,12 @@ namespace upscaler_rules
 			return m_motionPresented;
 		}
 
+		/// The matrices of the newest evaluation, when no present() came after it (else not known: they are a picture old).
+		Motion motion_now() const
+		{
+			return m_sinceEval == 0 ? m_newestMotion : Motion();
+		}
+
 	private:
 		struct Slot
 		{

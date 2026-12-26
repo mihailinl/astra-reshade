@@ -450,6 +450,14 @@ namespace
 			native->SetPrivateData(kListGuid, sizeof cmd, &cmd);
 	}
 
+	/// Her pass runs inside the game's call of its upscaler: the newest matrices are this picture's there, and only there.
+	thread_local bool t_evaluating = false;
+	struct Evaluating
+	{
+		Evaluating() { t_evaluating = true; }
+		~Evaluating() { t_evaluating = false; }
+	};
+
 	int hook_set_constants(const void *values, const void *frame, const void *viewport)
 	{
 		if (!g_off && values != nullptr && frame != nullptr)
@@ -558,6 +566,7 @@ namespace
 								x.native = t.native, x.state = t.state, x.w = t.ew, x.h = t.eh;
 							return x;
 						};
+						const Evaluating now;
 						pretone::at_upscaler(list, tagged(colour), tagged(depth), tagged(mv));
 					}
 				}
@@ -761,6 +770,7 @@ namespace
 				t.native = uint64_t(uintptr_t(in.tex[i])), t.state = state[i], t.w = in.x.in_w, t.h = in.x.in_h;
 			return t;
 		};
+		const Evaluating now;
 		pretone::at_upscaler(list, tagged(kInColour, true), tagged(kInDepth, use.depth), tagged(kInMv, use.mv));
 	}
 
@@ -962,6 +972,12 @@ namespace upscaler
 	{
 		std::lock_guard<std::mutex> hold(g_lock);
 		return g_keep.motion();
+	}
+
+	upscaler_rules::Motion motion_now()
+	{
+		std::lock_guard<std::mutex> hold(g_lock);
+		return t_evaluating ? g_keep.motion_now() : upscaler_rules::Motion();
 	}
 
 	Jitter at_present(Jitter *previous)

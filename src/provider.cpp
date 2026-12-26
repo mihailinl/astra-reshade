@@ -5,6 +5,7 @@
 #include "log.h"
 #include "provider.h"
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -39,6 +40,12 @@ namespace provider
 	{
 		static bool on = true; // written and read on the thread that runs the callback
 		return on;
+	}
+
+	CameraMoved &camera_moved()
+	{
+		static CameraMoved now; // as draws()
+		return now;
 	}
 
 	bool run_present_callback()
@@ -83,6 +90,17 @@ extern "C" void astra_provider_camera2(unsigned long long frame, const double po
 extern "C" int astra_provider_draws(void)
 {
 	return provider::draws() ? 1 : 0;
+}
+
+extern "C" int astra_provider_camera_moved(float rows[16], float *aspect)
+{
+	const provider::CameraMoved &m = provider::camera_moved();
+	if (!m.known || rows == nullptr)
+		return 0;
+	std::copy(m.rows, m.rows + 16, rows);
+	if (aspect != nullptr)
+		*aspect = m.aspect;
+	return 1;
 }
 
 extern "C" void astra_provider_clock(double game_s)

@@ -211,6 +211,14 @@ astra_provider_sizes_her(1);           // "my avatars' scale has it already". Wi
                                        // Z <file>, then Z 1
 ```
 
+Version 15, for a provider that keeps the cameras of its last frames:
+
+```c
+astra_provider_camera_moved(rows, &aspect);  // in the present callback, where astra_provider_draws() says 1: how the game's camera
+                                       // went from the picture before to the one about to be drawn (the game's clip space, four
+                                       // rows). By it the provider finds which of its cameras the picture is of. 0: not known
+```
+
 A game whose integration needs more of the compositor (the game's UI laid back over her, another mod's world in front
 of her, a tone curve steep at its top) ships its own `AstraGame.fxh` beside `AstraPassthrough.fx`, in place of the foundation's empty one: the hooks
 are listed at the top of the effect.

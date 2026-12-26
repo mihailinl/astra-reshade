@@ -58,6 +58,8 @@ struct Addon
 	// (provider API 14) her size in this game as the player set it in Astra, and "the scale of my avatars has it already"
 	float (*size)(void) = nullptr;
 	void (*sizes_her)(int) = nullptr;
+	// (provider API 15) how the game's camera went from the picture before to this one, as it tells its upscaler
+	int (*camera_moved)(float rows[16], float *aspect) = nullptr;
 	ULONGLONG next_try = 0;
 
 	/// The player's size for her; 1 with an add-on that has no such word (it, or her engine, multiplies then).
@@ -121,6 +123,7 @@ struct Addon
 		get(gather, "astra_provider_gather");
 		get(size, "astra_provider_size");
 		get(sizes_her, "astra_provider_sizes_her");
+		get(camera_moved, "astra_provider_camera_moved");
 		get(log, "astra_provider_log");
 		get(on_present, "astra_provider_on_present");
 		get(link_context, "astra_provider_link_context");

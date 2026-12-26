@@ -2858,6 +2858,16 @@ static void test_upscaler_jitter()
 	k.constants(0, 13, 0.1f, 0.1f);
 	k.constants(0, 13, 0.2f, 0.2f);
 	CHECK(k.evaluated(0, 13) && k.present().x == 0.2f);
+	{ // the matrices of the evaluation under way: known until her pass has taken them, then a picture old
+		Keeper now;
+		Motion m;
+		m.known = true, m.prev_clip[0][3] = 0.5f;
+		now.constants(0, 20, 0.1f, 0.1f, m);
+		CHECK(!now.motion_now().known);
+		CHECK(now.evaluated(0, 20) && now.motion_now().known && now.motion_now().prev_clip[0][3] == 0.5f);
+		now.present();
+		CHECK(!now.motion_now().known && now.motion().known);
+	}
 	// FidelityFX, XeSS: the evaluation carries it
 	k.evaluated_with(kXess, 0.3f, -0.3f);
 	j = k.present();

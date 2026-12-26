@@ -14,6 +14,13 @@ namespace provider
 		float aspect, float near_m, float far_m, double game_s);
 	/// The present callback that runs now is for a picture the game draws, not for a generated one (astra_provider_draws).
 	bool &draws();
+	/// astra_provider_camera_moved's answer, for the same call.
+	struct CameraMoved
+	{
+		bool known = false;
+		float rows[16] = {}, aspect = 0.0f;
+	};
+	CameraMoved &camera_moved();
 
 	/// Calls refused for bad values (NaN, parallel basis...), for the overlay.
 	unsigned long long refused();

@@ -162,6 +162,11 @@ namespace
 		g_frameBegun = true;
 		g_camerasAtBegin = provider::state().cameras.count();
 		provider::draws() = draws;
+		provider::CameraMoved &moved = provider::camera_moved();
+		const upscaler_rules::Motion m = draws ? upscaler::motion_now() : upscaler_rules::Motion();
+		moved.known = m.known && g_bbHeight > 0;
+		if (moved.known)
+			std::memcpy(moved.rows, m.prev_clip, sizeof moved.rows), moved.aspect = float(g_bbWidth) / float(g_bbHeight);
 		enginelink::frame(int(g_bbWidth), int(g_bbHeight));
 	}
 

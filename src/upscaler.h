@@ -30,6 +30,9 @@ namespace upscaler
 	/// The frame matrices of the evaluation the last at_present() took the jitter of (Motion::known false: none, or not
 	/// Streamline's): what her motion vectors into the upscaler are made with.
 	upscaler_rules::Motion motion();
+	/// Those of the evaluation that is under way, asked from inside it (her pass before the upscaler). Not known anywhere
+	/// else: the newest are of a picture before there.
+	upscaler_rules::Motion motion_now();
 	/// Log the next events again, as after install (livetune's `retrace`: the first ones are a menu's).
 	void retrace();
 	/// One line for the overlay.
