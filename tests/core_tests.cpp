@@ -1648,6 +1648,20 @@ static void test_pretone_rules()
 				never.result(ms, false);
 			}
 		CHECK(never.given_up && lost == pretone_rules::Fallback::kGiveUp);
+		// Present went on over a pass: held at once for the longest time, and passes that draw between do not wipe the
+		// count - the third is the last (each one stood the game still for a second)
+		pretone_rules::Fallback over;
+		uint64_t t = 0;
+		for (int n = 1; n <= pretone_rules::Fallback::kOverruns; ++n)
+		{
+			over.result(t, true);
+			over.overran(t);
+			CHECK(over.overruns == n && over.given_up == (n == pretone_rules::Fallback::kOverruns));
+			CHECK(over.holding(t + pretone_rules::Fallback::kMaxHold - 1));
+			t += pretone_rules::Fallback::kMaxHold;
+			CHECK(over.holding(t) == over.given_up);
+			over.result(t, true);
+		}
 	}
 
 	// ReShade's effects switched off by the user: no tries (each would be a miss - 8 gave pretone up for the session);
