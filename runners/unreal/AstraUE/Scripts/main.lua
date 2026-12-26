@@ -1884,7 +1884,19 @@ function M.lens_place(s, p, sweep, ground, near)
         if g == nil or math.abs(g - z) > 30 * k then return nil end
         z = g
     end
-    if M.lens_away(lens.z - z, lens.pitch, k, half, near) == nil then return nil end -- (the ground there may be a step lower)
+    -- the ground there may be a step from where she is now: the lens is as high as it is over THAT ground
+    local on_it = M.lens_away(lens.z - z, lens.pitch, k, half, near)
+    if on_it == nil then return nil end
+    if ground ~= nil and math.abs(on_it - away) > 1 then
+        away = on_it
+        x, y = lens.x + math.cos(math.rad(lens.yaw)) * away, lens.y + math.sin(math.rad(lens.yaw)) * away
+        local from = s.ground or s.z
+        local g = ground(x, y, from + 60, from - 60)
+        if g == nil or math.abs(g - from) > 30 * k then return nil end
+        z = g
+        local again = M.lens_away(lens.z - z, lens.pitch, k, half, near)
+        if again == nil or math.abs(again - away) > 5 * k then return nil end -- (no even ground between the two: not here)
+    end
     -- out of his body, and no nearer it on the way than where she sets off or ends
     if not p.from_camera then
         local sx, sy = x - s.x, y - s.y
