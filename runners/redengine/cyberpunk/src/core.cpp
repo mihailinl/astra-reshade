@@ -40,6 +40,7 @@
 #include "../../common/astra_addon.hpp"
 #include "../../common/feet_ground.hpp"
 #include "../../common/follow.hpp"
+#include "../../common/rest_places.hpp"
 #include "../../common/health_rules.hpp"
 #include "../../common/link_facts.hpp"
 #include "../../common/link_tools.hpp"
@@ -102,6 +103,9 @@ struct Settings
 	int ground = 1;         // trace the ground under her
 	int foot_ground = 1;    // a ray under each of her feet, for her legs (stairs, a kerb, a slope; 0: she stands on one floor)
 	int ride = 1;           // in V's car she sits in the passenger seat (0: hidden while he drives)
+	int rest = 1;           // while V's player is away she sits down, lies down, knocks on the screen (common/rest.hpp; 0: never)
+	float rest_haste = 1;   // debug: her waits for that this many times shorter
+	int rest_only = 0;      // debug: always this one (rest::kind_of)
 	int petting = 1;        // the game's prompt over her, by which V pets her on the head (0: never offered)
 	int world_time = 1;     // her body slows with the world (a Sandevistan, the scanner): world_rate.hpp (0: never)
 	int photo_mode = 1;     // in the photo mode she stays on screen, standing still (0: hidden). The game's own photo
@@ -212,6 +216,9 @@ void read_settings()
 	g_set.photo_mode = static_cast<int>(ini_float(L"her", L"PhotoMode", 1, p));
 	g_set.world_time = static_cast<int>(ini_float(L"her", L"WorldTime", 1, p));
 	g_set.petting = static_cast<int>(ini_float(L"her", L"Petting", 1, p));
+	g_set.rest = static_cast<int>(ini_float(L"her", L"Rest", 1, p));
+	g_set.rest_haste = std::clamp(ini_float(L"debug", L"RestHaste", 1, p), 1.0f, 30.0f);
+	g_set.rest_only = static_cast<int>(ini_float(L"debug", L"RestOnly", 0, p));
 }
 
 // ---- RTTI helpers ----
@@ -753,6 +760,11 @@ void set_visible(int v)
 // set throws the smoke: astra-companion's teleport_* rows). Every tick she is shown, in the car seat too.
 void raise_her_puffs()
 {
+	astra::rest::raise_rests(g_her.rest, [](const char *token) {
+		if (g_addon.cue)
+			g_addon.cue("trigger", token);
+		logf("her rest: %s at (%.2f %.2f %.2f) yaw %.0f, he has been away %.0f s", token, g_her.x, g_her.y, g_her.z, g_her.yaw, g_her.rest.away_for);
+	});
 	astra::follow::raise_puffs(g_her, g_puffs, [](const char *token) {
 		if (g_addon.cue)
 			g_addon.cue("trigger", token);
@@ -955,6 +967,69 @@ bool line_clear(IScriptable *sq, double x0, double y0, double z0, double x1, dou
 		}
 	}
 	return true;
+}
+
+// What a line of hers meets (common/rest_places.hpp): her floor is the Static and Terrain groups, what is in her way the
+// Static and Vehicle ones, a wall to lean on the Static alone.
+astra::rest::Hit rest_line(IScriptable *sq, const astra::rest::Ray &r)
+{
+	astra::rest::Hit out;
+	const char *groups[2] = { "Static", r.what == r.Floor ? "Terrain" : r.what == r.Body ? "Vehicle" : nullptr };
+	Vector4 a{ static_cast<float>(r.ax), static_cast<float>(r.ay), static_cast<float>(r.az), 1.0f };
+	Vector4 b{ static_cast<float>(r.bx), static_cast<float>(r.by), static_cast<float>(r.bz), 1.0f };
+	double nearest = 1e9;
+	for (const char *name : groups)
+	{
+		if (!name)
+			continue;
+		CName group(name);
+		bool static_only = strcmp(name, "Vehicle") != 0, dynamic_only = false, hit = false;
+		alignas(16) uint8_t res[0x80]{};
+		if (!invoke(sq, g_b.raycast, &hit, { &a, &b, &group, res, &static_only, &dynamic_only }) || !hit)
+			continue;
+		const Vector3 at = *reinterpret_cast<const Vector3 *>(res);
+		const double d = std::hypot(at.X - r.ax, at.Y - r.ay, at.Z - r.az);
+		if (d < nearest)
+			nearest = d, out = { true, at.X, at.Y, at.Z };
+	}
+	return out;
+}
+
+// A rest of hers is due: a place for it, some lines a tick.
+void rest_look(IScriptable *sq, const astra::follow::Player &p)
+{
+	constexpr int kLinesATick = 32;
+	static astra::rest::Finder finder;
+	static double worst_ms = 0;
+	static int said = 0;
+	const bool looked = g_her.rest.phase == astra::rest::Phase::Look;
+	if (!looked && !finder.wants(g_her, p))
+		return;
+	LARGE_INTEGER q0, q1, qf;
+	QueryPerformanceCounter(&q0);
+	for (int left = kLinesATick; left > 0 && finder.wants(g_her, p);)
+	{
+		astra::rest::Hit h[kLinesATick];
+		int n = 0;
+		for (const auto &r : finder.search().asked())
+			if (n < left)
+				h[n++] = rest_line(sq, r);
+		finder.search().answer(h, static_cast<size_t>(n));
+		left -= n;
+	}
+	QueryPerformanceCounter(&q1);
+	QueryPerformanceFrequency(&qf);
+	worst_ms = std::max(worst_ms, double(q1.QuadPart - q0.QuadPart) * 1000.0 / double(qf.QuadPart));
+	if (g_her.rest.phase == astra::rest::Phase::Look || said++ >= 200)
+		return;
+	const auto &r = g_her.rest;
+	if (r.phase == astra::rest::Phase::Walk)
+		logf("her rest: %s at (%.2f %.2f %.2f) yaw %.0f, %.1f m to go%s; %zu lines, %.2f ms a tick at most", astra::rest::token(r.to.kind), r.to.x, r.to.y, r.to.z,
+			r.to.yaw, std::hypot(r.to.x - g_her.x, r.to.y - g_her.y), r.to.round ? " round him" : "", finder.search().cast(), worst_ms);
+	else
+		logf("her rest: no place for %s; %zu lines, %.2f ms a tick at most", r.looks_for == astra::rest::Kind::Camera ? "a visit" : "a rest",
+			finder.search().cast(), worst_ms);
+	worst_ms = 0;
 }
 
 // Is the human navmesh under (x, y, z) - within 0.35 m of it? ok=false: no navigation system to ask.
@@ -2591,6 +2666,7 @@ void pet_begin(const Handle<IScriptable> &player, const Vector4 &ppos, const Qua
 	}
 	if (g_pet.drop_at)
 		pet_drop_device(); // the last one's, still standing
+	g_her.rest.drop();
 	const ULONGLONG now = GetTickCount64();
 	g_pet.phase = Pet::Phase::Coming;
 	g_pet.there = g_pet.late = false;
@@ -3185,7 +3261,7 @@ void pet_prompt_step(const Handle<IScriptable> &player, const Vector4 &ppos, con
 	// with no Astra to see there is nothing to pet, and the hand's aim needs her head anyway
 	double head_gl[3];
 	const bool seen = g_addon.head && g_addon.head(head_gl) == 1;
-	f.free = world && g_set.petting && astra::pet_prompt::within_reach(her_scale()) && g_prompt.able && !g_prompt.benched && seen && player && g_her.placed && ok[0] && ok[1] && ok[2] &&
+	f.free = world && g_set.petting && !g_her.rest.resting() && astra::pet_prompt::within_reach(her_scale()) && g_prompt.able && !g_prompt.benched && seen && player && g_her.placed && ok[0] && ok[1] && ok[2] &&
 		v[0] != kInCombat && v[1] == kLocomotionDefault && v[2] <= kSceneTier1 && !(ok[3] && v[3] == kVisionFocus) && !full;
 	// the same widgets show the game's own: a door's hub, a dialogue's list, the loot's
 	bool ours = false;
@@ -3523,6 +3599,9 @@ void tick()
 		}
 		if (g_addon.engine)
 			g_addon.engine("redengine4");
+		// her rests are asked for in here (rest_look): her engine is not to start one of its own
+		if (g_addon.param)
+			g_addon.param("own_rests", 1.0f);
 		// a core loaded again (hot reload, a new session) starts on her feet: the seat it may have left her in is undone
 		if (g_addon.anchor)
 			g_addon.anchor("feet");
@@ -3799,6 +3878,7 @@ void tick()
 	serve_tools(moment, have_player ? player : Handle<IScriptable>(), mounted ? vehicle.GetPtr() : nullptr, times);
 	if (hidden)
 	{
+		g_her.rest.away_for = 0; // a menu, a load, a car: somebody is there
 		set_visible(0);
 		// V is still in the world on a bike or in a full car: the context goes on (his health is read only while she is
 		// shown, the main menu's world having a V of its own)
@@ -3812,6 +3892,7 @@ void tick()
 	if (seated != was_seated)
 	{
 		was_seated = seated;
+		g_her.rest.drop();
 		if (g_addon.anchor)
 			g_addon.anchor(seated ? "hips" : "feet");
 		// in the car the air rides with her: her hair does not stream with the car
@@ -3918,6 +3999,7 @@ void tick()
 			logf("placed ahead %.1f m: (%.2f %.2f %.2f)", g_set.place_ahead, g_her.x, g_her.y, g_her.z);
 		}
 	}
+	static bool car_on_her = false;
 	// her spot off parked cars and walls: asked 4 times a second, the answer kept between
 	if (g_set.free_spot && g_her.placed)
 	{
@@ -3955,6 +4037,7 @@ void tick()
 			// her and her spot she was put there in a puff (2026-12-24).
 			const bool was_blocked = blocked, walks = g_her.speed > 0.2;
 			const bool in_car = car_at(sq, g_her.x, g_her.y, g_her.z, walks ? 0.1 : 0.3);
+			car_on_her = in_car;
 			bool here_ok = false;
 			blocked = in_car || (use_nav && !on_navmesh(g_her.x, g_her.y, g_her.z, here_ok, walks ? 0.8 : 0.35) && here_ok);
 			if (blocked != was_blocked)
@@ -4042,6 +4125,30 @@ void tick()
 			worst_ms = 0;
 		}
 	}
+	{
+		// away from the keyboard: V's eyes, and what she does not sit through
+		const V3 look = rotate(cam.orientation, { 0, 1, 0 });
+		p.has_eye = true, p.eye_x = cam.position.X, p.eye_y = cam.position.Y, p.eye_z = cam.position.Z;
+		p.view = std::atan2(look.y, look.x) * 180.0 / astra::follow::PI;
+		p.tilt = std::asin(std::clamp(double(look.z), -1.0, 1.0)) * 180.0 / astra::follow::PI;
+		p.half_tall = (g_set.fov_horizontal ? fov * 9 / 16 : fov) * g_set.fov_scale / 2;
+		p.rest_now = !(g_facts.ok[0] && g_facts.value[0] == kInCombat) && !(g_facts.ok[1] && g_facts.value[1] == 1) && !scene && !popup && !photo &&
+			!car_on_her && g_pet.phase == Pet::Phase::None;
+		static ULONGLONG asked_at = 0;
+		static bool takes = false;
+		if (now_ms >= asked_at && g_her.rest.away_for + 1 >= g_her.rest.after())
+		{
+			asked_at = now_ms + 5000;
+			const bool was = takes;
+			takes = g_addon.rests();
+			if (takes != was)
+				logf("her engine %s", takes ? "takes the rests" : "does not take the rests");
+		}
+		p.rests = takes && g_set.rest && g_set.follow && sq && g_b.raycast;
+		g_her.rest.haste = g_set.rest_haste, g_her.rest.only = astra::rest::kind_of(g_set.rest_only);
+		if (p.rests && !photo)
+			rest_look(sq, p);
+	}
 	// in the photo mode the world stands still and so does she, wherever the drone camera flies
 	// the pet: she walks under the palm (pet_approach_step), then stands still until V has left her
 	if (!pet_approach_step(dt))
@@ -4060,7 +4167,7 @@ void tick()
 	if (photo_shown && !photo_was)
 		photo_from = photo_ms = now_ms;
 	photo_was = photo_shown;
-	if (photo_shown && g_her.placed && now_ms - photo_from < 3000)
+	if (photo_shown && g_her.placed && now_ms - photo_from < 3000 && !g_her.rest.resting())
 	{
 		const double wall_dt = std::min(0.1, double(now_ms - photo_ms) / 1000.0);
 		photo_ms = now_ms;

@@ -29,10 +29,23 @@ goes as fast as he does while that is enough. A big one's paces grow by the root
 she keeps the usual ones where a wall is in the way. A change comes in at 1.5 a second. In a car's seat she is never
 bigger than 100 % (the roof), and the prompt to pet her comes only at 80 to 130 %, where V's hand gets to her head.
 
+**While he is away** from the keyboard (45 s without a step or a turn of his view; `common/rest.hpp`, the law and the
+numbers of the other games) she now and then sits down or lies down on open floor, sits by a wall or leans on it, comes up
+to the camera and knocks on it, or warms up where she stands: `rest_*` tokens, and only while her engine takes them. A step
+away, a fight, a talk, a menu, a horse or a car ends it; a turn of his view sends her from the camera. The places
+(`common/rest_places.hpp`) are looked for with straight lines the game casts: in Cyberpunk at once (32 a tick at most), in
+The Witcher 3 through the script (8 a tick). Before the camera she stands where her face is in its picture (its
+height over her, its tilt and its field of view), 0.4 m from it or more, and no farther than she knocks: 1.2 m from her
+shoulder. So 1.0 m before V's eyes, and 0.85 m before the camera behind Geralt as it stands by itself (1.9 m up, 10° down);
+where it looks level she would be under its picture, and there is no such visit. There the place lies between the camera
+and Geralt, and she comes round him to it. The game says `own_rests` (a parameter of hers), so that
+her engine starts no rest of its own. `[her] Rest=0`: none of it. `[debug] RestHaste=<n>`: her waits n times shorter;
+`[debug] RestOnly`: always 1 floor, 2 lying, 3 wall, 4 leaning, 5 the camera, 6 the warm-up.
+
 | | Cyberpunk 2077 (`cyberpunk/`) | The Witcher 3 (`witcher3/`) |
 |---|---|---|
 | game build | 2.51 (the measurements below are 2.5's), DX12, `bin\x64\Cyberpunk2077.exe` | Remastered 5.02, DX12, `bin\x64_dx12\witcher3.exe` |
-| how the data is read | a RED4ext plugin (`AstraRED4.dll`) calls the game's RTTI: `GetCameraSystem`, the player's `GetWorldTransform`, blackboards (`UI_System.IsInMenu`), the mounting system | a script mod (`mod/modAstra`, one new `local` script, no Script Merger) writes 201 floats with a marker every tick (the marker's last value names the layout: a script from before her feet, 64 floats, is told apart in the log - install the mod and the provider from one release); `AstraW3.addon64` finds that array in the game's memory once and reads it at every Present |
+| how the data is read | a RED4ext plugin (`AstraRED4.dll`) calls the game's RTTI: `GetCameraSystem`, the player's `GetWorldTransform`, blackboards (`UI_System.IsInMenu`), the mounting system | a script mod (`mod/modAstra`, one new `local` script, no Script Merger) writes 292 floats with a marker every tick (the marker's last value names the layout: a script from before her feet, 64 floats, is told apart in the log - install the mod and the provider from one release); `AstraW3.addon64` finds that array in the game's memory once and reads it at every Present |
 | needs | [RED4ext](https://github.com/WopsS/RED4ext) (MIT) 1.32.0 or later in the game: the first for 2.51 | nothing but ReShade |
 | camera | position + orientation; the vertical FOV `GetActiveCameraFOV` (51 on foot, 69 in a car's third person) | the camera director's position + axes; the vertical FOV from the camera's own projection of a probe point (`WorldVectorToViewRatio`): `GetFov` disagrees with it on foot |
 | near plane (measured) | 0.02 m | 0.2 m (the camera component's `nearPlane` enum reads 2) |

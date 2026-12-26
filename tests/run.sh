@@ -20,7 +20,8 @@
 #      it placed beside the game's exe against its digest at each Play;
 #  10. the REDengine providers' sun (runners/redengine/common/sun.hpp): The Witcher 3's marks measured from Geralt's
 #      shadow, Cyberpunk's astronomical path; the world's rate (common/world_rate.hpp), V's health as raw facts
-#      (common/health_rules.hpp), her walk beside the player (common/follow.hpp), the ground under her feet (common/feet_ground.hpp) and when Cyberpunk's prompt
+#      (common/health_rules.hpp), her walk beside the player (common/follow.hpp), what she does while
+#      he is away (common/rest.hpp, rest_places.hpp), the ground under her feet (common/feet_ground.hpp) and when Cyberpunk's prompt
 #      «[F] Погладить» shows (common/pet_prompt.hpp), her walk under V's palm (common/pet_approach.hpp), the parts of his clip
 #      (common/pet_clip.hpp) - native C++;
 #  11. Astra Link, the game's side (src/gamelink_rules.h: the link file, hello and resume, rates, the context, events,
