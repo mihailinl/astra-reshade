@@ -3692,6 +3692,16 @@ do
         check(free ~= nil and near(free.x, 47, 1) and tight ~= nil and near(tight.x, 65, 1),
             string.format("away: before his lens as near as her face is in the picture, and a step farther where she does not fit (%s, %s)",
                 free and free.x or "-", tight and tight.x or "-"))
+        -- the ground there is a step lower than where she sets off: as far as her face takes from THAT ground
+        local down = M.find_lens(her, p, function() return false, 1 end, function(x) return x < 200 and -20 or 0 end)
+        local as = M.lens_away(155, 0, 1, math.deg(math.atan(0.6)) * M.LENS_PART, M.LENS_OFF)
+        check(down ~= nil and as ~= nil and near(down.x, as, 1) and down.x > free.x + 10,
+            string.format("away: a step lower before his lens she stands as far as her face takes there (%s, not %s)", down and down.x or "-", as or "-"))
+        -- a step between the two places: whatever it finds, the ground it stands on agrees with how far it is
+        local edge = function(x) return x < 60 and -20 or 0 end
+        local to = M.find_lens(her, p, function() return false, 1 end, edge)
+        check(to == nil or math.abs((M.lens_away(135 - edge(to.x), 0, 1, math.deg(math.atan(0.6)) * M.LENS_PART, 40) or 0) - to.x) < 36
+            and (to.x >= 60 or to.x >= as - 6), string.format("away: at a step's edge she takes no place where her face is under the picture (%s)", to and to.x or "-"))
     end
     -- he turns and stands on: she comes into his picture, whatever she was at, and past him if he is in her way
     for _, view in ipairs({ "his own eyes", "a camera behind him" }) do
