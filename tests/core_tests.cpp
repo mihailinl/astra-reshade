@@ -2,6 +2,7 @@
 // camera math and the frame-ring reader (crop included). Run: tests/run.sh (any Linux/macOS clang++ or g++).
 #include "carry.h"
 #include "camera_pace.h"
+#include "config.h"
 #include "config_rules.h"
 #include "cue_rules.h"
 #include "feet_rules.h"
@@ -18,6 +19,7 @@
 #include "tone.h"
 #include "view.h"
 #include "wait_rules.h"
+#include <random>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -110,6 +112,12 @@ struct Recorder : lines::Sink
 		calls.push_back("gather_file");
 		a = p;
 	}
+	void size_file(const char *p) override
+	{
+		calls.push_back("size_file");
+		a = p;
+	}
+	void sizes_her(int on) override { calls.push_back(on ? "sizes_her1" : "sizes_her0"); }
 	void param(const char *n, float v) override
 	{
 		calls.push_back("param");
@@ -193,6 +201,64 @@ static void test_gather()
 		CHECK(!file_ok(no));
 }
 
+static void test_size()
+{
+	using namespace size_rules;
+	// what her engine says of it
+	CHECK(of_reply("{\"t\":\"hello\",\"maxW\":2560,\"caps\":[\"cues\",\"size\"],\"bones_rev\":1,\"size\":1.2}") == 1.2f);
+	CHECK(of_reply("{\"t\":\"hello\",\"maxW\":2560,\"caps\":[\"cues\"]}") == 1.0f); // an engine from before the word
+	CHECK(is("{\"t\":\"size\",\"k\":0.8}") && of_message("{\"t\":\"size\",\"k\":0.8}") == 0.8f && !is("{\"t\":\"hello\",\"size\":2}"));
+	for (const char *no : {"{\"t\":\"size\"}", "{\"t\":\"size\",\"k\":null}", "{\"t\":\"size\",\"k\":0}", "{\"t\":\"size\",\"k\":-2}",
+			 "{\"t\":\"size\",\"k\":nan}", "{\"t\":\"size\",\"k\":inf}"})
+		CHECK(of_message(no) == 1.0f);
+
+	// one side multiplies, never both: before the provider says that it does, after it, and after it takes it back
+	provider::State s;
+	CHECK(s.size() == 1.0f && !s.set_size(1, 1));
+	for (const float k : {0.5f, 1.0f, 2.0f})
+	{
+		s.set_size(k, 1);
+		CHECK(s.size() == k);
+		CHECK(near(sent_scale(1.1f, false, s.size()), 1.1f * k));         // it does not know the word
+		CHECK(near(sent_scale(1.1f * s.size(), true, s.size()), 1.1f * k)); // it does
+	}
+	CHECK(s.set_size(2, 1.5f) && s.size() == 3.0f && !s.set_size(2, 1.5f)); // with the add-on's own
+	CHECK(s.set_size(100, 100) && s.size() == kMost && s.set_size(NAN, 1) && s.size() == 1.0f);
+
+	// the file for a provider on the pipe
+	CHECK(record(3, 0.5f).rfind("3 0.5000 3 ", 0) == 0 && record(3, 0.5f).size() == kRecord && record(3, 0.5f).back() == '\n');
+	CHECK(record(~0u, 4.0f).size() == kRecord && record(~0u, 4.0f).rfind("4294967295 4.0000 4294967295 ", 0) == 0);
+	std::string path, first, now;
+	const unsigned none = s.size_file(path, first);
+	CHECK(path.empty() && !s.set_size_file("C:\\Temp\\astra-gather-1.txt") && !s.set_size_file("astra-size.txt"));
+	CHECK(s.set_size_file("C:\\Temp\\astra-size-1.txt") && s.size_file(path, first) != none && path == "C:\\Temp\\astra-size-1.txt");
+	const unsigned named = s.size_file(path, first);
+	s.set_size(0.5f, 1);
+	CHECK(s.size_file(path, now) == named && now != first); // a change: another number
+	CHECK(s.set_size_file(nullptr) && s.size_file(path, now) != named && path.empty());
+
+	// a new connection: nothing of her before the reply, nor before the provider has her at another size than it had
+	Hold h;
+	CHECK(!h.holds(0, 0));
+	h.connected(1000);
+	CHECK(h.holds(1001, 50));
+	h.told(1010, 50, true, true);
+	CHECK(h.holds(1011, 51) && h.holds(1030, 52) && !h.holds(1040, 53) && !h.holds(1041, 53));
+	h.told(1100, 60, true, true); // the slider while she is there: nothing waits
+	CHECK(!h.holds(1101, 60));
+	h.connected(2000);
+	h.told(2010, 70, false, true); // the size it had
+	CHECK(!h.holds(2011, 70));
+	h.connected(3000);
+	h.told(3010, 80, true, false); // the add-on multiplies: the next placement has it
+	CHECK(!h.holds(3011, 80));
+	h.connected(4000);
+	CHECK(h.holds(4000 + Hold::kMs - 1, 90) && !h.holds(4000 + Hold::kMs, 90)); // no reply at all
+	h.connected(5000);
+	h.told(5010, 90, true, true);
+	CHECK(h.holds(5011, 90) && !h.holds(5010 + Hold::kMs, 90)); // a provider that places her no more
+}
+
 static void test_lines()
 {
 	Recorder r;
@@ -231,6 +297,9 @@ static void test_lines()
 	CHECK(parse(r, "S C:\\Users\\a b\\Temp\\astra-gather-Some Game.txt\r") && r.calls.back() == "gather_file" &&
 		r.a == "C:\\Users\\a b\\Temp\\astra-gather-Some Game.txt"); // spaces kept
 	CHECK(!parse(r, "S") && !parse(r, ("S " + std::string(600, 'a')).c_str()));
+	CHECK(parse(r, "Z C:\\Users\\a b\\Temp\\astra-size-Some Game.txt\r") && r.calls.back() == "size_file" &&
+		r.a == "C:\\Users\\a b\\Temp\\astra-size-Some Game.txt");
+	CHECK(parse(r, "Z 1") && r.calls.back() == "sizes_her1" && parse(r, "Z 0\r") && r.calls.back() == "sizes_her0" && !parse(r, "Z"));
 	CHECK(!parse(r, "G 1 2") && !parse(r, "G 1 2 3 4") && !parse(r, "G 1 nan 3"));
 	CHECK(parse(r, "K seated 1") && r.calls.back() == "param" && r.a == "seated" && near(r.value, 1));
 	CHECK(parse(r, "K vspeed -2.5") && near(r.value, -2.5));
@@ -1015,6 +1084,11 @@ static void test_star_carry()
 		provider::Avatar b = av;
 		b.pos[0] += body;
 		const carry::Carry c = carry::flown(then, carry::seen(b, 1016), star, vel, 0.02);
+	{ // the step told to the upscaler and to frame generation is the star's, whatever her hidden body does
+			const carry::Seen shown = carry::star_seen(then, c, vel);
+			CHECK(std::abs(shown.feet[0] - c.to[0]) < 1e-9 && std::abs(shown.feet[1] - c.to[1]) < 1e-9 && std::abs(shown.feet[2] - c.to[2]) < 1e-9);
+			CHECK(std::abs(shown.speed - std::sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2])) < 1e-4 && shown.flight == 0);
+		}
 		c.point(star, at);
 		CHECK(near(at[0], 103.16) && near(at[1], 1.5) && near(at[2], -30.04));
 		const float ahead[3] = {0, 0, 1};
@@ -1560,6 +1634,44 @@ static void test_pretone_rules()
 	CHECK(pretone_rules::choose(seen).where == Where::present);
 	seen.declared = "unreal";
 	CHECK(pretone_rules::choose(seen).where == Where::before);
+	// The Witcher 3 and Cyberpunk 2077: before the upscaler with nothing asked for, at Present while there is none (DLSS
+	// off) or when the ini asks for that
+	for (const char *engine : {"redengine3", "redengine4"})
+	{
+		Facts red;
+		red.declared = engine;
+		red.present_callback = true;
+		CHECK(pretone_rules::choose(red).where == Where::present);
+		red.upscaler_seen = true;
+		CHECK(pretone_rules::choose(red).where == Where::upscaler);
+		red.path_present = true;
+		CHECK(pretone_rules::choose(red).where == Where::present);
+		red.path_present = false;
+		red.hdr_output = true;
+		CHECK(pretone_rules::choose(red).where == Where::present);
+	}
+
+	// frame generation: presents without a pass of hers show a picture that already holds her - never drawn over it again
+	{
+		pretone_rules::InPicture p;
+		const auto up = Where::upscaler;
+		CHECK(!p.present(up, false, false, false, 1000)); // no pass yet: drawn at presentation
+		CHECK(!p.present(up, true, true, false, 1008));   // her pass ran: nothing of hers is left for presentation there
+		CHECK(p.present(up, false, false, false, 1016));  // the generated frame after it
+		CHECK(!p.present(up, false, false, true, 1024));  // a frame made without her: presentation draws her...
+		CHECK(!p.present(up, false, false, false, 1032)); // ...and in its generated twin
+		CHECK(!p.present(up, true, true, false, 1040));   // until her next pass
+		CHECK(p.present(up, false, false, false, 1048));
+		CHECK(!p.present(up, true, true, true, 1056)); // missed, then run, between two presents: she is in the later one
+		CHECK(p.present(up, false, false, false, 1064));
+		CHECK(!p.present(up, false, false, false, 1600)); // the game stopped evaluating its upscaler
+		CHECK(!p.present(up, true, false, false, 1608));  // a pass that did not draw (the effects compile)
+		CHECK(!p.present(up, false, false, false, 1616));
+		pretone_rules::InPicture q; // a tonemapper's frame has no such twin
+		CHECK(!q.present(Where::before, true, true, false, 1000) && !q.present(Where::before, false, false, false, 1008));
+		CHECK(pretone_rules::next_pass(10, 11) && pretone_rules::next_pass(10, 12) && pretone_rules::next_pass(10, 14));
+		CHECK(!pretone_rules::next_pass(10, 10) && !pretone_rules::next_pass(10, 30));
+	}
 
 	// her pass at the tonemapper that did not draw (ReShade compiling the effects for the scene colour): one frame lost,
 	// then the Present path held, longer each time, then given up - never a run of frames without her
@@ -1908,21 +2020,21 @@ static void test_hello_rules()
 			CHECK(p.w >= 16 && p.h >= 16 && p.w <= hello_rules::kMaxW && p.h <= hello_rules::kMaxH && p.w <= std::max(w, 16) && p.h <= std::max(h, 16));
 		}
 
-	// a provider that puts her where her star is says so, before the token; any other's hello is as it was
+	// a provider that puts her where her star is says so, before the token; her size every hello says
 	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "t0k", Size{}, true) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
-		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"caps\":[\"gather\"],\"token\":\"t0k\"}");
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"caps\":[\"gather\",\"size\"],\"token\":\"t0k\"}");
 	// the hello's bytes: her feet's and head's bones and `want` after `crop`, the token last; no `want` before the back buffer
 	// is known
 	CHECK(hello_rules::hello("ScarletSkips", "0.2.0", "astra.unreal", "", Size{ 2560, 1440 }) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/ScarletSkips\",\"game\":\"ScarletSkips\",\"foundation\":\"0.2.0\",\"integration\":"
-		"\"astra.unreal\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"want\":[2560,1440]}");
+		"\"astra.unreal\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"want\":[2560,1440],\"caps\":[\"size\"]}");
 	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "t0k", Size{ 3840, 1080 }) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
-		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"want\":[3840,1080],\"token\":\"t0k\"}");
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"want\":[3840,1080],\"caps\":[\"size\"],\"token\":\"t0k\"}");
 	CHECK(hello_rules::hello("G", "0.2.0", "astra.reshade", "", Size{}) ==
 		"{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/G\",\"game\":\"G\",\"foundation\":\"0.2.0\",\"integration\":\"astra.reshade\","
-		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"]}");
+		"\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"],\"caps\":[\"size\"]}");
 
 	// the reply (BRIDGE.md's own example), an engine before `want`, and `want` outside caps is not the word
 	hello_rules::Reply r = hello_rules::read_reply("{\"t\":\"hello\",\"v\":1,\"engine\":\"astra-avatar-engine\",\"ver\":\"0.2.0\",\"shm\":\"/dev/shm/astra-frame\","
@@ -2281,6 +2393,76 @@ static void test_tone()
 	tone::display_to_scene(lut.data(), m, white, 1.0f, sw);
 	tone::display_to_scene(lut.data(), m, black, 1.0f, sb);
 	CHECK(std::isfinite(sw[0]) && sw[1] > 2.0f && sw[1] < 100.0f && sb[0] == 0.0f && sb[1] == 0.0f && sb[2] == 0.0f);
+}
+
+/// A game's curve measured from what it shows (tone::Fit, the effect's tone_fit): her white keeps its place while the
+/// view turns from the shade to the sun, a car's paint, the sky; no bin's noise and no thing's colour moves it.
+static void test_tone_fit()
+{
+	std::vector<float> lut(size_t(tone::kLutN) * 2);
+	tone::fill_lut(lut.data());
+	std::mt19937 rng(7);
+	std::normal_distribution<double> gauss;
+	double exposure = 1.3;
+	const double contrast = 1.15;
+	const auto shows = [&](double x) { return double(tone::curve_from_lut(lut.data(), float(std::exp2(tone::Fit::kMid + std::log2(exposure) + contrast * (std::log2(x) - tone::Fit::kMid))))); };
+	tone::Fit f;
+	const double white = 0.88;
+	double worst = 0, jump = 0, last = 0, before = 0;
+	int eased = 0;
+	for (int frame = 0; frame < 1500; ++frame)
+	{
+		const int view = frame / 300;                                           // 5 s each
+		const double middle[5] = {-6.5, -3.0, -6.5, -1.5, -7.0}, wide[5] = {1.2, 1.4, 1.0, 0.8, 0.8};
+		exposure += ((view % 2 != 0 ? 0.9 : 1.6) - exposure) * 0.02;            // the game's eye
+		double pairs[500][2];
+		for (int i = 0; i < 500; ++i)
+		{
+			const double x = i < 40 && f.known ? f.inverse(lut.data(), white) * (0.8 + 0.005 * i) : std::exp2(middle[view] + wide[view] * gauss(rng));
+			pairs[i][0] = x;
+			pairs[i][1] = std::clamp(shows(x) * std::exp(0.25 * gauss(rng)), 0.0, 1.0); // antialiasing, grain, a wall's colour
+		}
+		f.frame(lut.data(), pairs, 500);
+		// she goes over to it from the model little by little, from nothing
+		CHECK(f.share >= before && f.share - before < 0.03);
+		eased += f.known && f.share < 1.0, before = f.share;
+		const double shown = std::sqrt(shows(f.inverse(lut.data(), white)));
+		if (frame > 60)
+		{
+			worst = std::max(worst, std::abs(shown - std::sqrt(white)));
+			jump = std::max(jump, std::abs(shown - last));
+		}
+		last = shown;
+	}
+	printf("tone: her white through a measured curve, off by %.3f at worst, %.4f from one frame to the next\n", worst, jump);
+	CHECK(f.known && worst < 0.06 && jump < 0.008);
+	CHECK(f.share == 1.0 && eased > 30 && eased < 60);
+
+	// out of a house into the sun and back: the exposure moves three stops at once, which no game's eye does
+	for (const double times : {0.125, 8.0})
+	{
+		exposure *= times;
+		int caught = 0;
+		double over = 0;
+		for (int frame = 1; frame <= 240; ++frame)
+		{
+			double pairs[500][2];
+			for (int i = 0; i < 500; ++i)
+			{
+				const double x = i < 40 ? f.inverse(lut.data(), white) * (0.8 + 0.005 * i) : std::exp2(-4.0 + 1.5 * gauss(rng));
+				pairs[i][0] = x;
+				pairs[i][1] = std::clamp(shows(x) * std::exp(0.25 * gauss(rng)), 0.0, 1.0);
+			}
+			f.frame(lut.data(), pairs, 500);
+			const double off = std::sqrt(shows(f.inverse(lut.data(), white))) - std::sqrt(white);
+			if (std::abs(off) > 0.06)
+				caught = frame;
+			if (frame > 5)
+				over = std::max(over, times < 1 ? off : -off); // past the mark, to the other side
+		}
+		printf("tone: the exposure x%.3g at once: her white right again after %d frames, past it by %.3f\n", times, caught, over);
+		CHECK(caught < 60 && over < 0.06);
+	}
 }
 
 /// AstraPassthrough.fx takes tone.h's model from the add-on: it must declare every uniform tone.h sets, the curve's
@@ -3350,6 +3532,13 @@ static void test_config_rules()
 	CHECK(config_rules::pick_bridge({ src(L"a", true, L"65535", L"") }).port == 65535);
 	CHECK(config_rules::clean_token(L" a\"b\\c\x01" L"d\x7f" L"e ") == "abcde");
 	CHECK(config_rules::clean_token(std::wstring(400, L'z')).size() == 256);
+	// [tone] Path's word: present and upscaler in any case, anything else is the default
+	for (const wchar_t *word : { L"present", L"Present", L"PRESENT" })
+		CHECK(config::tone_path_of(word) == 1);
+	CHECK(config::tone_path_of(L"upscaler") == 2 && config::tone_path_of(L"Upscaler") == 2);
+	for (const wchar_t *word : { L"", L"auto", L"presents", L"presen", L"1", L"\x43f\x440\x435" })
+		CHECK(config::tone_path_of(word) == 0);
+	CHECK(config::Settings().tone_path == 0);
 
 	// ReShade.ini's lists through its API: elements each ended by '\0'
 	const char raw[] = ".\\a\\**\0.\\b\0";
@@ -3409,6 +3598,7 @@ static void test_reshade_keys()
 
 int main(int argc, char **argv)
 {
+	test_size();
 	test_lines();
 	test_gather();
 	test_provider();
@@ -3438,6 +3628,7 @@ int main(int argc, char **argv)
 	test_one_version();
 	test_tone();
 	test_tone_in_effect();
+	test_tone_fit();
 	test_frame_meta();
 	test_upscaler_jitter();
 	test_upscaler_motion();

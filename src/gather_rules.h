@@ -86,14 +86,15 @@ namespace gather_rules
 		return s + '\n';
 	}
 
-	/// The file a provider may name: an absolute path whose name is "astra-gather...txt". The add-on writes into it, so
+	/// The file a provider may name: an absolute path whose name is `begins`...txt ("astra-gather"). The add-on writes into it, so
 	/// it takes no other (and it opens the file the provider made, never makes one: link.cpp).
-	inline bool file_ok(const std::string &path)
+	inline bool file_named(const std::string &path, const std::string &begins)
 	{
 		const size_t slash = path.find_last_of("\\/");
 		if (slash == std::string::npos || path.size() < 3 || path[1] != ':')
 			return false;
 		const std::string name = path.substr(slash + 1);
-		return name.rfind("astra-gather", 0) == 0 && name.size() > 16 && name.compare(name.size() - 4, 4, ".txt") == 0 && name.find(':') == std::string::npos;
+		return name.rfind(begins, 0) == 0 && name.size() > begins.size() + 4 && name.compare(name.size() - 4, 4, ".txt") == 0 && name.find(':') == std::string::npos;
 	}
+	inline bool file_ok(const std::string &path) { return file_named(path, "astra-gather"); }
 }

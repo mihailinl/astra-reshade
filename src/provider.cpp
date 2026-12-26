@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace provider
 {
@@ -34,6 +35,12 @@ namespace provider
 		return state().refused;
 	}
 
+	bool &draws()
+	{
+		static bool on = true; // written and read on the thread that runs the callback
+		return on;
+	}
+
 	bool run_present_callback()
 	{
 		// NOT under this add-on's guard: a provider built on the same fault guard (minecraft-in-death-stranding's
@@ -56,6 +63,11 @@ extern "C" int astra_provider_version(void)
 	return ASTRA_PROVIDER_VERSION;
 }
 
+namespace
+{
+	thread_local double g_clock = std::numeric_limits<double>::quiet_NaN(); // the next camera's, from this thread
+}
+
 extern "C" void astra_provider_camera(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg,
 	int fov_is_horizontal, float aspect, float near_m)
 {
@@ -65,7 +77,17 @@ extern "C" void astra_provider_camera(unsigned long long frame, const double pos
 extern "C" void astra_provider_camera2(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg,
 	int fov_is_horizontal, float aspect, float near_m, float far_m)
 {
-	provider::camera(frame, pos, fwd, up, fov_deg, fov_is_horizontal, aspect, near_m, far_m, std::numeric_limits<double>::quiet_NaN());
+	provider::camera(frame, pos, fwd, up, fov_deg, fov_is_horizontal, aspect, near_m, far_m, std::exchange(g_clock, std::numeric_limits<double>::quiet_NaN()));
+}
+
+extern "C" int astra_provider_draws(void)
+{
+	return provider::draws() ? 1 : 0;
+}
+
+extern "C" void astra_provider_clock(double game_s)
+{
+	g_clock = game_s;
 }
 
 void provider::camera(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg, int fov_is_horizontal,
@@ -124,11 +146,13 @@ extern "C" void astra_provider_avatar(const double pos[3], const float fwd[3], c
 	a.speed = speed < 0.0f ? 0.0f : speed;
 	a.airborne = airborne != 0;
 	a.scale = scale > 0.0f ? scale : 1.0f;
+	a.sized = s.sizes_her;
 	a.at_ms = provider::now_ms();
 	s.frame_now(a.frame_epoch, a.turn);
 	a.has_look = s.look_now(a.look);
 	a.cuts = s.cuts;
 	s.avatar.write(a);
+	++s.placed;
 }
 
 extern "C" void astra_provider_rebase(const float turn[4])
@@ -170,6 +194,18 @@ extern "C" unsigned astra_provider_gather(double pos[3], int *age_ms)
 	if (age_ms != nullptr)
 		*age_ms = int(p.age_ms);
 	return p.n;
+}
+
+extern "C" float astra_provider_size(void)
+{
+	return provider::state().size();
+}
+
+extern "C" void astra_provider_sizes_her(int on)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	s.sizes_her = on != 0;
 }
 
 extern "C" void astra_provider_cut(void)

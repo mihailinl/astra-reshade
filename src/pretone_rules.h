@@ -32,6 +32,13 @@ namespace pretone_rules
 		return e == "unreal";
 	}
 
+	/// The engines whose games she is drawn into at their upscaler's input without being asked to ([tone] Path=present
+	/// takes it back): seen live there - The Witcher 3 and Cyberpunk 2077. Anywhere else [tone] Path=upscaler asks for it.
+	inline bool upscaler_engine(const std::string &engine)
+	{
+		return engine == "redengine3" || engine == "redengine4";
+	}
+
 	/// How her planes get into her textures.
 	enum class Upload : uint8_t
 	{
@@ -93,6 +100,9 @@ namespace pretone_rules
 			return f.upscaler_seen ? Choice{Where::upscaler, "[tone] Path=upscaler: into the game's upscaler's input colour"}
 								   : Choice{Where::present, "[tone] Path=upscaler, but no upscaler evaluated on a command list this add-on knows yet"};
 		const std::string &engine = !f.declared.empty() ? f.declared : f.ini;
+		if (upscaler_engine(engine))
+			return f.upscaler_seen ? Choice{Where::upscaler, "this engine's games: into their upscaler's input colour"}
+								   : Choice{Where::present, "no upscaler evaluated on a command list this add-on knows yet (DLSS and XeSS off in the game?)"};
 		if (engine.empty())
 			return {Where::present, "no game engine declared (by the provider, or [tone] Engine=)"};
 		if (!known_engine(engine))
@@ -100,6 +110,36 @@ namespace pretone_rules
 		if (f.present_callback)
 			return {Where::present, "the provider reads its camera at presentation"};
 		return {Where::before, "an Unreal game"};
+	}
+
+	/// A presented picture that already holds her though no pass of hers ran for it: the game's frame generation presents
+	/// frames of its own between the ones its upscaler made, out of pictures she was drawn into. Drawn at presentation
+	/// there, she came twice, in two brightnesses by turns: she flickered (The Witcher 3 under DLSS-G). Past kHeld ms
+	/// without a pass the game has stopped evaluating its upscaler (a menu, a setting changed): presentation draws her. So
+	/// it does after a frame the upscaler made without her, until her next pass that draws: held there too, she was in no
+	/// picture at all.
+	struct InPicture
+	{
+		static constexpr uint64_t kHeld = 500; // ms
+		uint64_t ran_ms = 0;                   // when her pass last drew; 0: never, or a frame was made without her since
+
+		/// At each present. `tried`: her pass was run since the present before, and it drew (`ran`) or not; `missed`: the
+		/// upscaler was evaluated since then and her pass was not run. True: she is in the picture, nothing is to be drawn.
+		bool present(Where where, bool tried, bool ran, bool missed, uint64_t now_ms)
+		{
+			if (tried)
+				ran_ms = ran ? now_ms : 0;
+			else if (missed)
+				ran_ms = 0;
+			return where == Where::upscaler && !tried && ran_ms != 0 && now_ms - ran_ms < kHeld;
+		}
+	};
+
+	/// Whether her pass before this one is the frame before's to the upscaler, by the presents the two ran in: one apart,
+	/// or as many as the game's frame generation shows for each frame it makes (DLSS-G up to 4, and its pacing may slip).
+	inline bool next_pass(uint64_t before, uint64_t now)
+	{
+		return now > before && now - before <= 6;
 	}
 
 	/// Her pass at the tonemapper that did not draw: ReShade marks the frame's effects drawn BEFORE it checks they are

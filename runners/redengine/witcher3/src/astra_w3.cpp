@@ -1,7 +1,7 @@
 // astra_w3.cpp - AstraW3.addon64, the provider of the astra-reshade add-on for The Witcher 3 (REDengine 3, 5.x).
 //
 // The game has no native mod framework we can ship with, so the data comes from a script mod (mod/modAstra: astra.ws)
-// that every frame writes the camera and the player into an array of 96 floats starting with a marker. This module
+// that every frame writes the camera and the player into an array of 201 floats starting with a marker. This module
 // is a ReShade add-on only so that ReShade loads it (it registers and uses nothing of ReShade's): a background
 // thread finds the array once (VirtualQuery over the game's committed private memory), and astra.addon64 calls us at
 // the start of every Present (astra_provider_on_present), where we read the newest frame of it, walk Astra beside
@@ -13,11 +13,13 @@
 // field of view from it ([25..27]); GetFov() is the fallback, taken as horizontal.
 
 #include "../../common/astra_addon.hpp"
+#include "../../common/early.hpp"
 #include "../../common/feet_ground.hpp"
 #include "../../common/follow.hpp"
 #include "../../common/health_rules.hpp"
 #include "../../common/link_facts.hpp"
 #include "../../common/sun.hpp"
+#include "../../../../src/process_end.h" // the entry point: the scanner thread is never joined, and nothing destroys it
 
 #include <windows.h>
 #include <psapi.h>
@@ -37,10 +39,13 @@ void on_present(void *);
 
 namespace
 {
-constexpr int kLen = 96;
+constexpr int kLen = 201;
 // The marker's last value names the array's layout: a script from before her feet ([64..85]) wrote 64 floats ending
-// with -2718.75 - read as 96 its frame number never matched, so she never came and nothing said why; it is told apart.
-constexpr float kMarker[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.5f };
+// with -2718.75 - read as 96 floats its frame number never matched, so she never came and nothing said why; it is told apart, and
+// so are the one of 128 before the kept records ([96..199]) and the one of 200 before her size ([200]).
+constexpr float kMarker[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.0f };
+constexpr float kMarker200[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.25f };
+constexpr float kMarker128[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.5f };
 constexpr float kMarker64[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.75f };
 enum Slot
 {
@@ -62,9 +67,13 @@ enum Slot
 	kGoal = 44,       // her goal, 1 if she is on her way there (written by us)
 	kWayAnswer = 47,  // the goal the answer is about, 0 straight / 1 around / 2 no way, the next point of the way around
 	kClock = 52,      // the game's clock (hours), how clear the sky is
-	kSunDir = 54,     // toward the sun or the moon, 1 if it is (written by us)
+	kSunDir = 54,     // toward the sun or the moon, then how high her chest is, 0: there is none (written by us)
 	kInSun = 58,      // 1 if nothing stands between her chest and it, 1 if answered
-	kNavZ = 60,       // the navmesh's height where she stands, 1 if found (the log: her ground is the static world's)
+	kNavZ = 60,       // the navmesh's height where she stands, -100000: none (the log: her ground is the static world's)
+	kSteps = 61,      // the world's steps before this camera, seconds: 2 to 66, over again (below 2: a script without it)
+	kAsk = 62,        // where she may gather: x, y (written by us), then the question's number [91], last; the answer:
+	kAskN = 91,       // [93] the floor's height, [94] 0 not free / 1 free, by a drop / 2 free, then [92] its number, last
+	kAskAnswer = 92,
 	kFeet = 64,       // her feet (written by us): left x, y, z, 1 if known; right the same
 	kFeetAnswer = 72, // per foot: the x, y it is about, the ground's height, its up (x, y, z), 1 if found
 	kVitality = 86,   // Astra Link: Geralt's vitality 0..1, [87] 1 in combat + 2 dead, [88] his region's code,
@@ -72,7 +81,8 @@ enum Slot
 	kRegion = 88,
 	kGoals = 89,
 	kLinkOk = 90,
-	kSeqEnd = 95,
+	kSeqEnd = 95,    // [96..199]: the last four records, the next tick's among them (early.hpp)
+	kWider = 200,    // how much farther off Geralt she stands for her size, 1 or more (written by us)
 };
 enum Flag
 {
@@ -138,7 +148,9 @@ struct Settings
 	// her spot beside Geralt: W3's camera hangs ~2.5 m behind him, so the follow brain's default (1.4 m behind) put her
 	// almost at the lens, filling the bottom of the screen (shots w3-016/017, 2026-12-06)
 	float back = 0.2f, side = 1.1f; // where she appears beside Geralt (the camera hangs ~2.5 m behind him)
-	float keep = 1.6f, follow_start = 3.5f, roam_radius = 5.0f, max_speed = 7.0f; // the follow brain's numbers
+	float keep = 1.6f, follow_start = 3.5f, roam_radius = 5.0f, max_speed = 5.2f; // the follow brain's numbers
+	// beside him at most a jog, a run only after one who runs, a walk while he has only just set off - as in Cyberpunk
+	float run_off = 4.5f, calm = 1.6f, jog = 4.0f;
 	int free_spot = 1; // her spot moved off fences and walls by the game's navmesh
 	int paths = 1;     // her way around a fence (Geralt's trail, a corner) instead of through it
 	// the sun from the game's clock (common/sun.hpp): between marks measured from Geralt's own shadow, or - with
@@ -183,7 +195,10 @@ void read_settings()
 	g_set.keep = ini_float(L"her", L"KeepDistance", 1.6f, p);
 	g_set.follow_start = ini_float(L"her", L"FollowStart", 3.5f, p);
 	g_set.roam_radius = ini_float(L"her", L"RoamRadius", 5.0f, p);
-	g_set.max_speed = ini_float(L"her", L"MaxSpeed", 7.0f, p);
+	g_set.max_speed = ini_float(L"her", L"MaxSpeed", 5.2f, p);
+	g_set.run_off = ini_float(L"her", L"RunOff", 4.5f, p);
+	g_set.calm = ini_float(L"her", L"Calm", 1.6f, p);
+	g_set.jog = ini_float(L"her", L"Jog", 4.0f, p);
 	g_set.free_spot = static_cast<int>(ini_float(L"her", L"FreeSpot", 1, p));
 	g_set.paths = static_cast<int>(ini_float(L"her", L"Paths", 1, p));
 	g_set.sun = static_cast<int>(ini_float(L"sun", L"Sun", 1, p));
@@ -250,7 +265,7 @@ bool has_marker(const float *b, const float (&marker)[4] = kMarker)
 	return diff == 0;
 }
 
-/// The block's payload ([4..95]) into out (out[0..3] = 0), if b still starts with the marker.
+/// The block's payload ([4..199]) into out (out[0..3] = 0), if b still starts with the marker.
 bool read_block(const float *b, float out[kLen])
 {
 	if (!has_marker(b) || !safe_read(b + 4, out + 4, sizeof(float) * (kLen - 4)))
@@ -272,7 +287,7 @@ std::vector<float *> scan()
 	uint32_t m0;
 	std::memcpy(&m0, &kMarker[0], 4);
 	std::vector<float *> hits;
-	size_t older = 0; // arrays of a script from before her feet (kMarker64)
+	size_t older = 0; // arrays of a script from before her feet (kMarker64, kMarker128, kMarker200)
 	SYSTEM_INFO si;
 	GetSystemInfo(&si);
 	auto *a = static_cast<uint8_t *>(si.lpMinimumApplicationAddress);
@@ -306,7 +321,7 @@ std::vector<float *> scan()
 						continue;
 					if (has_marker(at) && (hits.empty() || hits.back() != at))
 						hits.push_back(at);
-					else if (has_marker(at, kMarker64))
+					else if (has_marker(at, kMarker64) || has_marker(at, kMarker128) || has_marker(at, kMarker200))
 						older++;
 				}
 				if (n < kChunk)
@@ -319,7 +334,7 @@ std::vector<float *> scan()
 	std::memset(chunk.data(), 0, kChunk);
 	logf("scan: %zu MiB of private memory, %zu marker(s)", bytes >> 20, hits.size());
 	if (older)
-		logf("scan: %zu array(s) of an older modAstra script (64 floats): install mods\\modAstra from the same release "
+		logf("scan: %zu array(s) of an older modAstra script: install mods\\modAstra from the same release "
 			 "as this AstraW3.addon64",
 			older);
 	return hits;
@@ -393,6 +408,9 @@ void scanner()
 				g_addon.engine("redengine3");
 			if (g_addon.anchor)
 				g_addon.anchor("feet");
+			// asked before the first camera: her engine then knows that she is put where her star is
+			if (g_addon.gather && g_addon.cut)
+				g_addon.gather(nullptr, nullptr);
 			g_addon.on_present(&on_present, nullptr);
 			g_registered_present = true;
 			g_rebound = true;
@@ -404,9 +422,14 @@ void scanner()
 
 // ---- the frame (the present thread) ----
 astra::follow::Her g_her;
+astra::follow::Sized g_size;      // her size as the player set it in Astra
+astra::follow::Gather g_gather;   // where her star flies as she comes back to a body
+float g_asked = 0;                // the number of the last question about a place there
+int g_asked_spot = -1;            // ...and which place of g_gather it was about; -1: none is open
 astra::follow::PuffsSeen g_puffs; // her teleport's puffs the engine was told of
 astra::follow::Motion g_motion;
 float g_last[kLen];
+astra::early::Turn g_turn;        // which of the script's records is this picture's
 bool g_have_last = false;
 float g_last_seq = -1;
 ULONGLONG g_seq_moved_at = 0;
@@ -524,6 +547,9 @@ void to_gl(double x, double y, double z, float out[3])
 // standing foot keeps still). Off ([her] FootGround=0, or an add-on before API 6, which has neither call), her feet in
 // the array are zero and the script traces nothing: she stands on one floor at her placement, as before.
 constexpr double kFootAnswerM = 0.25;
+// Geralt stands 1.85 m; the head he is known by is this share of it above his feet
+constexpr double GERALT_TALL = 1.85;
+constexpr double HEAD_UP = 0.93;
 void send_feet_ground(float *b, const float s[kLen], ULONGLONG now_ms)
 {
 	const bool on = g_set.ground && g_set.foot_ground && g_her.placed && g_addon.feet && g_addon.ground;
@@ -542,7 +568,7 @@ void send_feet_ground(float *b, const float s[kLen], ULONGLONG now_ms)
 		return;
 	static astra::feet::Pace pace;
 	astra::feet::hand_off(
-		pace, now_ms, { g_her.x, g_her.y, g_her.z }, g_set.foot_lift,
+		pace, now_ms, { g_her.x, g_her.y, g_her.z }, g_set.scale * g_size.now, g_set.foot_lift,
 		[&](double l[3], double r[3]) {
 			std::copy(gl[0], gl[0] + 3, l), std::copy(gl[1], gl[1] + 3, r);
 			return known;
@@ -556,6 +582,49 @@ void send_feet_ground(float *b, const float s[kLen], ULONGLONG now_ms)
 			return true;
 		},
 		g_addon.ground, [](const char *fmt, auto... a) { logf(fmt, a...); });
+}
+
+/// Her star's place (astra_provider_gather): the script is asked about one place after another - free, its floor, a drop
+/// beside it - and she is put at the best (follow.hpp Gather). True: put in this frame. She is not on a horse, in a boat
+/// or in the water: there her star goes to her as before.
+bool gather(float *b, const float s[kLen], const astra::follow::Player &p, int flags, double dt)
+{
+	if (!g_addon.gather || !g_addon.cut)
+		return false;
+	double gl[3] = {};
+	int age_ms = 0;
+	const unsigned n = g_addon.gather(gl, &age_ms);
+	const astra::feet::Game star = astra::feet::from_gl(gl);
+	if (n != g_gather.seen)
+		g_asked_spot = -1; // an open question was the last gathering's
+	const bool looked = g_gather.looking;
+	if (g_asked_spot >= 0 && s[kAskAnswer] == g_asked)
+	{
+		astra::follow::gather_answer(g_gather, s[kAskAnswer + 2] > 0.5f, s[kAskAnswer + 1], s[kAskAnswer + 2] > 1.5f);
+		g_asked_spot = -1;
+	}
+	const bool can = g_set.follow && !(flags & (kHorse | kBoat | kSwim));
+	const bool cut = astra::follow::gather_step(g_gather, g_her, p, n, age_ms, star.x, star.y, can, dt);
+	double x, y;
+	if (cut)
+	{
+		g_asked_spot = -1;
+		g_ground = g_her.z;
+		logf("she gathers where her star is: star (%.2f %.2f), Geralt (%.2f %.2f %.2f) -> her (%.2f %.2f %.2f), %s, %d places asked, %d ms",
+			star.x, star.y, p.x, p.y, p.z, g_her.x, g_her.y, g_her.z, g_gather.chosen == astra::follow::GATHER_USUAL ? "none free there: her usual place" : "beside it",
+			g_gather.next, age_ms);
+	}
+	else if (looked && !g_gather.looking)
+		logf("she gathers where she ran: %s, %d places asked, %d ms", can ? "no free floor by her star" : "he rides or swims", g_gather.next, age_ms);
+	else if (g_asked_spot < 0 && astra::follow::gather_spot(g_gather, x, y))
+	{
+		g_asked_spot = g_gather.next;
+		g_asked = g_asked < 1e6f ? g_asked + 1 : 1;
+		const float at[2] = { static_cast<float>(x), static_cast<float>(y) };
+		safe_write(b + kAsk, at, sizeof at);
+		safe_write(b + kAskN, &g_asked, sizeof g_asked); // last: the script answers a number it has not answered
+	}
+	return cut;
 }
 
 void frame()
@@ -577,12 +646,15 @@ void frame()
 	{
 		if (!g_have_last)
 			return;
-		std::memcpy(s, g_last, sizeof s);
+		std::memcpy(s, g_last, sizeof(float) * astra::early::kKept); // the kept ones are whole by themselves
 	}
 	else
 		std::memcpy(g_last, s, sizeof s), g_have_last = true;
 	if (s[kSeq] != g_last_seq)
 		g_last_seq = s[kSeq], g_seq_moved_at = now_ms;
+	// an add-on that does not say which call is for a picture of the game's own: the newest, as before
+	if (g_addon.draws)
+		g_turn.pick(s, g_addon.draws() != 0);
 	const bool stalled = now_ms - g_seq_moved_at > 400;
 	if (stalled && now_ms - g_seq_moved_at > 5000)
 		g_want_scan = true; // a stale copy left by a load, or a long pause: look whether a live one is elsewhere
@@ -599,8 +671,20 @@ void frame()
 				 "seq %g%s | her (%.2f %.2f %.2f) ground %.2f (navmesh %.2f) | camera component: nearPlane %g, custom near %.3f, fov %.1f | her spot %s",
 				s[kCamPos], s[kCamPos + 1], s[kCamPos + 2], s[kCamFwd], s[kCamFwd + 1], s[kCamFwd + 2], s[kFov], s[kProbe],
 				s[kProbe + 1], s[kProbe + 2], s[kPos], s[kPos + 1], s[kPos + 2], flags, s[kSeq], stalled ? " (stalled)" : "",
-				g_her.x, g_her.y, g_her.z, g_ground, s[kNavZ + 1] > 0.5f ? s[kNavZ] : NAN, s[kCamComp], s[kCamComp + 1], s[kCamComp + 2],
+				g_her.x, g_her.y, g_her.z, g_ground, s[kNavZ] > -9999.0f ? s[kNavZ] : NAN, s[kCamComp], s[kCamComp + 1], s[kCamComp + 2],
 				s[kSpotAnswer + 2] > 0.5f ? "free" : s[kSpotAnswer + 5] > 0.5f ? "blocked, moved to a free one" : "blocked, none free near");
+		}
+	}
+	{
+		static ULONGLONG said = 0;
+		if (now_ms >= said)
+		{
+			said = now_ms + 30000;
+			const auto &e = g_turn;
+			logf("the script's records, each picture its own: %u pictures so far, %u with the next tick there already, %u before theirs, "
+				 "%u without theirs, moved over %u times; %u compared with the tick's own, apart (mean / worst): camera %.4f / %.4f m, its aim "
+				 "%.5f / %.5f, Geralt %.4f / %.4f m, the clock %.5f / %.5f s",
+				e.pictures, e.held, e.late, e.missed, e.moved, e.compared, e.mean(0), e.worst[0], e.mean(1), e.worst[1], e.mean(2), e.worst[2], e.mean(3), e.worst[3]);
 		}
 	}
 	send_link(s, flags, !stalled && !(flags & kLoading), now_ms);
@@ -619,8 +703,17 @@ void frame()
 	p.x = s[kPos], p.y = s[kPos + 1], p.z = s[kPos + 2];
 	p.yaw = std::atan2(s[kFwd + 1], s[kFwd]) * 180.0 / astra::follow::PI;
 	p.camera_dist = std::hypot(s[kCamPos] - p.x, s[kCamPos + 1] - p.y);
+	p.has_lens = true, p.lens_x = s[kCamPos], p.lens_y = s[kCamPos + 1];
 	p.back = g_set.back, p.side = g_set.side;
-	p.keep = g_set.keep, p.follow_start = g_set.follow_start, p.roam_radius = g_set.roam_radius, p.max_speed = g_set.max_speed;
+	p.keep = g_set.keep, p.follow_start = g_set.follow_start, p.roam_radius = g_set.roam_radius, p.max_speed = g_set.max_speed, p.over = 1.0;
+	p.run_off = g_set.run_off, p.calm = g_set.calm, p.jog = g_set.jog;
+	g_size.fit(p, g_her, g_set.scale, g_addon.size_set(), g_addon.seen(), dt);
+	static double size_said = 1;
+	if (std::fabs(g_size.now - size_said) > 0.005 && g_size.now == g_addon.size_set())
+	{
+		size_said = g_size.now;
+		logf("her size is %.0f%%: her pace x%.2f, her distances x%.2f", size_said * 100, p.pace_by, p.wider);
+	}
 	g_motion.sample(p.x, p.y, t);
 
 	// the ground under her: the script's navmesh answer for the spot we wrote last frame
@@ -691,7 +784,12 @@ void frame()
 	}
 	else
 		stuck_since = -1;
-	if (g_set.follow || !g_her.placed)
+	// a new add-on counts its gatherings from 1 again
+	static HMODULE gathers_of = nullptr;
+	if (gathers_of != g_addon.mod)
+		gathers_of = g_addon.mod, g_gather = {}, g_her.held = false;
+	const bool cut = gather(b, s, p, flags, dt);
+	if (!cut && (g_set.follow || !g_her.placed))
 		astra::follow::step(g_her, p, g_motion, dt, g_ground);
 	// her teleport in a puff of smoke: her animation set throws it (astra-companion's teleport_* rows)
 	astra::follow::raise_puffs(g_her, g_puffs, [](const char *token) {
@@ -701,6 +799,8 @@ void frame()
 	});
 	{
 		const float v[2] = { static_cast<float>(nx), static_cast<float>(ny) };
+		const float wider = static_cast<float>(p.wider);
+		safe_write(b + kWider, &wider, sizeof wider);
 		safe_write(b + kSpot, v, sizeof v);
 		const bool going = g_set.paths && std::hypot(g_her.goal_x - g_her.x, g_her.goal_y - g_her.y) > 0.3;
 		const float w[3] = { static_cast<float>(g_her.goal_x), static_cast<float>(g_her.goal_y), going ? 1.0f : 0.0f };
@@ -724,7 +824,7 @@ void frame()
 			in_sun_eased += (ray - in_sun_eased) * std::min(1.0, dt / 0.25);
 		const double in_sun = in_sun_eased;
 		// the sky's clearness comes from the weather's NAME, a step; the game blends one weather into the next over a
-		// minute or so, and her shadow vanished in one frame where the game's faded (Nikita, 2026-12-07) - so it is eased
+		// minute or so, and her shadow vanished in one frame where the game's faded (2026-12-07) - so it is eased
 		// over ~20 s
 		static double sky_eased = -1.0;
 		const double sky = std::clamp(static_cast<double>(s[kClock + 1]), 0.0, 1.0);
@@ -737,7 +837,8 @@ void frame()
 		float toward[3];
 		to_gl(l.toward[0], l.toward[1], l.toward[2], toward);
 		g_addon.light(toward, l.color, l.intensity, l.visible);
-		const float d[4] = { static_cast<float>(l.toward[0]), static_cast<float>(l.toward[1]), static_cast<float>(l.toward[2]), 1.0f };
+		const float d[4] = { static_cast<float>(l.toward[0]), static_cast<float>(l.toward[1]), static_cast<float>(l.toward[2]),
+			static_cast<float>(1.2 * std::max(g_set.scale * g_size.now, 0.45)) };
 		safe_write(b + kSunDir, d, sizeof d);
 		static ULONGLONG said = 0;
 		if (now_ms >= said)
@@ -758,7 +859,19 @@ void frame()
 	to_gl(std::cos(hy), std::sin(hy), 0, hf);
 	to_gl(0, 0, 1, up);
 	to_gl(g_her.vx, g_her.vy, 0, vel);
-	g_addon.avatar(feet, hf, up, vel, static_cast<float>(g_her.speed), 0, g_set.scale);
+	// his head, before her placement: his camera is behind him, so without it her engine only guesses where he is and how
+	// fast he goes
+	if (g_addon.look)
+	{
+		double head[3];
+		to_gl(p.x, p.y, p.z + HEAD_UP * GERALT_TALL, head);
+		g_addon.look(head);
+	}
+	if (cut)
+		g_addon.cut();
+	if (g_addon.sizes_her)
+		g_addon.sizes_her(1);
+	g_addon.avatar(feet, hf, up, vel, static_cast<float>(g_her.speed), 0, static_cast<float>(g_set.scale * g_size.now));
 
 	double eye[3];
 	float cf[3], cu[3];
@@ -777,6 +890,15 @@ void frame()
 		horizontal = 0;
 	fov *= g_set.fov_scale;
 	g_frame++;
+	if (g_addon.clock && s[kSteps] >= 2.0f)
+	{
+		static double steps = 0.0;
+		static float last = 0.0f;
+		const float by = s[kSteps] - last;
+		steps += by < -32.0f ? by + 64.0f : by; // it starts over at 64
+		last = s[kSteps];
+		g_addon.clock(steps);
+	}
 	if (g_addon.camera2)
 		g_addon.camera2(g_frame, eye, cf, cu, fov, horizontal, 0.0f, g_set.near_m, g_set.far_m);
 	else
