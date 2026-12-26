@@ -42,8 +42,9 @@ namespace
 constexpr int kLen = 201;
 // The marker's last value names the array's layout: a script from before her feet ([64..85]) wrote 64 floats ending
 // with -2718.75 - read as 96 floats its frame number never matched, so she never came and nothing said why; it is told apart, and
-// so is the one of 128 before the kept records ([96..199]).
-constexpr float kMarker[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.25f };
+// so are the one of 128 before the kept records ([96..199]) and the one of 200 before her size ([200]).
+constexpr float kMarker[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.0f };
+constexpr float kMarker200[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.25f };
 constexpr float kMarker128[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.5f };
 constexpr float kMarker64[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.75f };
 enum Slot
@@ -286,7 +287,7 @@ std::vector<float *> scan()
 	uint32_t m0;
 	std::memcpy(&m0, &kMarker[0], 4);
 	std::vector<float *> hits;
-	size_t older = 0; // arrays of a script from before her feet (kMarker64, kMarker128)
+	size_t older = 0; // arrays of a script from before her feet (kMarker64, kMarker128, kMarker200)
 	SYSTEM_INFO si;
 	GetSystemInfo(&si);
 	auto *a = static_cast<uint8_t *>(si.lpMinimumApplicationAddress);
@@ -320,7 +321,7 @@ std::vector<float *> scan()
 						continue;
 					if (has_marker(at) && (hits.empty() || hits.back() != at))
 						hits.push_back(at);
-					else if (has_marker(at, kMarker64) || has_marker(at, kMarker128))
+					else if (has_marker(at, kMarker64) || has_marker(at, kMarker128) || has_marker(at, kMarker200))
 						older++;
 				}
 				if (n < kChunk)
