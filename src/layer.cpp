@@ -35,6 +35,8 @@ namespace layer
 		{
 			resource tex = {0};
 			resource_view srv = {0};
+			resource_view given = {0}; // what the effect's semantic was last bound to (bind_one), once `told`
+			bool told = false;
 		};
 
 		std::atomic<bool> g_active{false}, g_hdrPass{false}, g_inputPass{false}; // input: into the upscaler's input (hdr only)
@@ -106,6 +108,29 @@ namespace layer
 		bool g_inputRan = false, g_shownPair = false, g_shownBind = false, g_shownFailSaid = false;
 		std::atomic<unsigned long long> g_tonePairs{0}; // passes the game's tone curve was measured at
 		bool g_inPicture = false; // the picture presented now already holds her (set_in_picture)
+		// ReShade's update_texture_bindings waits for the graphics queue on Direct3D 12, under the queue's lock - and its
+		// Present holds that lock all along, while it waits for a pass on a recording thread to end (pretone's
+		// present_begins). A pass that binds is the other half of a deadlock. So on a recording thread nothing is bound:
+		// what a pass finds missing is asked for here, and made and bound at the next Present (present_work).
+		std::atomic<bool> g_presentWork{false};
+		std::atomic<bool> g_whyPicture{false}, g_whySun{false}; // ... asked for by a new size of her picture, of her sun map
+		PresentBinds g_binds;									 // the present thread's
+		unsigned g_bindCalls = 0;
+		std::atomic<bool> g_binding{false};
+
+		/// g_binding, for as long as present_work binds: down again on every way out of it.
+		struct Binding
+		{
+			Binding() { g_binding = true; }
+			~Binding() { g_binding = false; }
+		};
+		std::atomic<DWORD> g_overThread{0}; // the present thread, while its Present goes on over a pass (set_present_over_pass)
+
+		bool over_pass()
+		{
+			return g_overThread == GetCurrentThreadId();
+		}
+
 		Layer g_frameMeta; // frame_meta.h: what the effect reads in step with the frame it draws (ASTRAFRAME)
 		bool g_frameMetaFailed = false;
 		float g_metaHeld[frame_meta::kTexels * 4] = {}; // what the texture holds (once g_metaKnown)
@@ -258,6 +283,7 @@ namespace layer
 			destroy(dev, g_shown);
 			g_shownDesc = resource_desc();
 			g_inputRan = g_shownPair = g_shownBind = false;
+			g_presentWork = false;
 			g_frameMetaFailed = false;
 			g_metaKnown = false;
 			g_retiredLayers.collect(~uint64_t(0) >> 1, [dev](Layer &l) { destroy(dev, l); }); // the GPU was waited for
@@ -311,17 +337,33 @@ namespace layer
 			return w != 0 && h != 0;
 		}
 
-		void bind(effect_runtime *runtime)
+		bool on_recording_thread(effect_runtime *runtime)
 		{
-			runtime->update_texture_bindings("ASTRAWORLD", g_world.srv, g_world.srv);
-			runtime->update_texture_bindings("ASTRADEPTH", g_depth.srv, g_depth.srv);
-			runtime->update_texture_bindings("ASTRASUN", g_sunMap.srv, g_sunMap.srv);
-			runtime->update_texture_bindings("ASTRATONE", g_toneLut.srv, g_toneLut.srv);
-			runtime->update_texture_bindings("ASTRAFRAME", g_frameMeta.srv, g_frameMeta.srv);
-			runtime->update_texture_bindings(g_inDepth.semantic, g_inDepth.layer.srv, g_inDepth.layer.srv);
-			runtime->update_texture_bindings(g_inMv.semantic, g_inMv.layer.srv, g_inMv.layer.srv);
-			runtime->update_texture_bindings(g_bloom.semantic, g_bloom.layer.srv, g_bloom.layer.srv);
-			runtime->update_texture_bindings("ASTRASHOWN", g_shown.srv, g_shown.srv);
+			return g_hdrPass && runtime->get_device()->get_api() == device_api::d3d12;
+		}
+
+		/// `l` bound to `semantic`, if it is not already: on Direct3D 12 every binding waits for the GPU. `again`: in any case.
+		void bind_one(effect_runtime *runtime, const char *semantic, Layer &l, bool again = false)
+		{
+			if (l.told && l.given.handle == l.srv.handle && !again)
+				return;
+			runtime->update_texture_bindings(semantic, l.srv, l.srv);
+			l.given = l.srv;
+			l.told = true;
+			++g_bindCalls;
+		}
+
+		/// Every texture that is a new one since it was last bound; `again`: all of them.
+		void bind(effect_runtime *runtime, bool again = false)
+		{
+			bind_one(runtime, "ASTRAWORLD", g_world, again);
+			bind_one(runtime, "ASTRADEPTH", g_depth, again);
+			bind_one(runtime, "ASTRASUN", g_sunMap, again);
+			bind_one(runtime, "ASTRATONE", g_toneLut, again);
+			bind_one(runtime, "ASTRAFRAME", g_frameMeta, again);
+			for (InputCopy *c : {&g_inDepth, &g_inMv, &g_bloom})
+				bind_one(runtime, c->semantic, c->layer, again);
+			bind_one(runtime, "ASTRASHOWN", g_shown, again);
 			g_shownBind = false;
 		}
 
@@ -503,7 +545,15 @@ namespace layer
 			device *dev = runtime->get_device();
 			if (!f.empty)
 			{
-				if (f.rw != g_texW || f.rh != g_texH)
+				const bool resized = f.rw != g_texW || f.rh != g_texH;
+				if (on_recording_thread(runtime) && (resized || (f.sun.valid && f.sun.n != g_sunN)))
+				{
+					// the picture before stays for this pass; the next Present makes the textures and takes this one
+					(resized ? g_whyPicture : g_whySun) = true;
+					g_presentWork = true;
+					return;
+				}
+				if (resized)
 				{
 					retire(g_world);
 					retire(g_depth);
@@ -652,6 +702,11 @@ namespace layer
 				return true;
 			if (g_frameMetaFailed)
 				return false;
+			if (on_recording_thread(runtime))
+			{
+				g_presentWork = true;
+				return false;
+			}
 			if (!create_layer(runtime->get_device(), g_frameMeta, frame_meta::kTexels, 1, format::r32g32b32a32_float))
 			{
 				destroy(runtime->get_device(), g_frameMeta);
@@ -719,6 +774,8 @@ namespace layer
 
 		void on_begin_effects(effect_runtime *runtime, command_list *cmd, resource_view, resource_view)
 		{
+			if (over_pass())
+				return; // ReShade itself skips the effects here once the pass has begun them (one run a frame)
 			const double run_began = now_ms();
 			++g_runs;
 			{
@@ -742,9 +799,9 @@ namespace layer
 				make_tone_lut(runtime); // on the present thread only (an upload): pretone waits for it (tone_ready)
 			if (!make_frame_meta(runtime))
 				return; // the effect reads zeros: she is not drawn, the game passes through
-			if (g_shownBind)
+			if (g_shownBind && !on_recording_thread(runtime))
 			{
-				runtime->update_texture_bindings("ASTRASHOWN", g_shown.srv, g_shown.srv); // made at a Present (no runtime there)
+				bind_one(runtime, "ASTRASHOWN", g_shown); // made at a Present (no runtime there)
 				g_shownBind = false;
 			}
 			bool on = g_active && (hdr || !g_inPicture) && (!hdr || g_toneLut.tex.handle != 0) && open_mapping();
@@ -933,7 +990,7 @@ namespace layer
 
 		void on_reloaded_effects(effect_runtime *runtime)
 		{
-			bind(runtime);
+			bind(runtime, true);
 		}
 
 		void on_render_technique(effect_runtime *runtime, effect_technique technique, command_list *, resource_view, resource_view)
@@ -961,6 +1018,50 @@ namespace layer
 		reshade::register_event<reshade::addon_event::reshade_reloaded_effects>(on_reloaded_effects);
 		reshade::register_event<reshade::addon_event::reshade_render_technique>(on_render_technique);
 		reshade::register_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_effect_runtime);
+	}
+
+	void set_present_over_pass(bool over)
+	{
+		g_overThread = over ? GetCurrentThreadId() : 0;
+	}
+
+	void present_work(effect_runtime *runtime)
+	{
+		if (over_pass() || !present_work_due())
+			return;
+		const Binding now;
+		const double began = now_ms();
+		const unsigned calls = g_bindCalls;
+		make_frame_meta(runtime);
+		Fetched next; // the picture whose size the textures are not made for: they are, here, and it goes into them at once
+		if (g_active && open_mapping())
+			fetch(runtime, next);
+		if (next.ok)
+			commit(runtime, runtime->get_command_queue()->get_immediate_command_list(), next, g_metaHeld);
+		bind(runtime);
+		g_presentWork = false;
+		++g_binds.times;
+		g_binds.bindings += g_bindCalls - calls;
+		const bool picture = g_whyPicture.exchange(false), sun = g_whySun.exchange(false);
+		++(picture ? g_binds.picture : sun ? g_binds.sun : g_binds.other);
+		g_binds.worst_ms = std::max(g_binds.worst_ms, now_ms() - began);
+	}
+
+	bool present_work_due()
+	{
+		return g_presentWork || g_shownBind;
+	}
+
+	bool binding()
+	{
+		return g_binding;
+	}
+
+	PresentBinds present_binds()
+	{
+		const PresentBinds b = g_binds;
+		g_binds = PresentBinds();
+		return b;
 	}
 
 	void set_active(bool active)
@@ -1040,11 +1141,12 @@ namespace layer
 					c.desc = resource_desc();
 					return false;
 				}
-				// a new texture: bound once (the descriptor is written now; the copy below fills it in step from here on)
-				runtime->update_texture_bindings(c.semantic, c.layer.srv, c.layer.srv);
+				g_presentWork = true; // a new texture: bound once, at the next Present
 				logf("layer: the %s the game's upscaler takes (%ux%u, format %u) is copied for her pass before it", c.what, d.texture.width,
 					d.texture.height, uint32_t(d.texture.format));
 			}
+			if (g_presentWork)
+				return false; // not bound yet: this pass goes without it
 			const resource_usage was = resource_usage(state);
 			if (was != resource_usage::copy_source)
 				cmd->barrier(game, was, resource_usage::copy_source);
@@ -1226,11 +1328,16 @@ namespace layer
 				c.desc = resource_desc();
 				return false;
 			}
-			runtime->update_texture_bindings(c.semantic, c.layer.srv, c.layer.srv);
+			if (dev->get_api() == device_api::d3d12)
+				g_presentWork = true;
+			else
+				bind_one(runtime, c.semantic, c.layer);
 			logf("layer: the game's bloom (%ux%u of %ux%u, 1/%u of the scene colour, format %u) is dimmed under her before its tonemapper", w, h,
 				d.texture.width, d.texture.height, div, uint32_t(d.texture.format));
 		}
 		const bool d3d12 = dev->get_api() == device_api::d3d12; // D3D11 has no transitions
+		if (d3d12 && g_presentWork)
+			return false; // not bound yet: this pass goes without it
 		const resource_usage was = resource_usage(state);
 		const subresource_box box{0, 0, 0, w, h, 1};
 		if (d3d12)
@@ -1304,6 +1411,8 @@ namespace layer
 
 	void shown_at_present(command_queue *queue, swapchain *swap)
 	{
+		if (over_pass())
+			return;
 		const bool ran = g_inputRan;
 		g_inputRan = false;
 		// no pass into the upscaler's input since the present before: nothing to pair the picture with - and the pair made
