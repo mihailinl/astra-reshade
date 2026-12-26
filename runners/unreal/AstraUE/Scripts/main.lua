@@ -288,8 +288,8 @@ M.VISIT_SECONDS = 12.0          -- how long she stands before his lens
 M.WAVE_SECONDS = 4.8            -- he is back while she is there: she waves (an engine that knows player_back), and stands so long
 M.LIE_CHANCE = 0.15             -- on open floor she lies down rather than sits, this often, where there is room...
 M.LIE_ROOM = 75.0               -- ...so far to each side of her feet
-M.LENS_NEAR = 75.0              -- before his lens she stands this far from it, her face and shoulders in the picture...
-M.LENS_OFF, M.LENS_FAR = 40.0, 75.0 -- ...or, with no room for that, this far; or farther, up to so far, where a lens
+M.LENS_OFF, M.LENS_STEP, M.LENS_FAR = 40.0, 5.0, 75.0 -- before his lens she stands this far from it, at the glass, her knuckles
+                                -- on it; or, where she does not fit there, a step farther, up to so far; and so too where a lens
 M.CROWN, M.LENS_SEES = 130.0, 27.0  -- over her would see nothing of her: her feet stay on the ground, so the top of her head,
                                 -- so high, is no lower than so many degrees under the middle of its picture...
 M.LENS_TILT = 35.0              -- ...one tilted more than this (degrees) has no place before it...
@@ -1863,7 +1863,12 @@ end
 --- The place before his lens, facing it, when there is one: her ground there, she in its picture, and a straight
 --- way there that does not go through him. {x, y, yaw, token} or nil. p.lens: {x, y, z, yaw, pitch} in her frame.
 function M.find_lens(s, p, sweep, ground)
-    return M.lens_place(s, p, sweep, ground, M.LENS_NEAR) or M.lens_place(s, p, sweep, ground, M.LENS_OFF)
+    -- as near as she fits: she knocks at the glass, not at the air before it
+    for near = M.LENS_OFF, M.LENS_FAR, M.LENS_STEP do
+        local to = M.lens_place(s, p, sweep, ground, near)
+        if to ~= nil then return to end
+    end
+    return nil
 end
 function M.lens_place(s, p, sweep, ground, near)
     local lens = p.lens
