@@ -3846,6 +3846,12 @@ do
     local quick, nearly = walk(0.5, 600, 30), walk(0.8, 500, 30)
     check(quick.top <= M.RUN_TOP * 0.5 * M.HURRY + 0.01 and nearly.top <= M.RUN_TOP + 0.01 and nearly.hurry <= 1.25 + 1e-9,
         string.format("her size: hurrying she is never faster than at 100 %% (%.0f cm/s at 80 %%)", nearly.top))
+    -- behind a player who walks on and on she is never put beside him: what she hurries from is her run, not her jog
+    for _, pace in ipairs({ 160, 250, 350 }) do
+        local long = walk(0.5, pace, 120)
+        check(long.s.teleports == 0 and long.far < 1000, string.format("her size: at 50 %% she keeps up with a walk of %d cm/s for two minutes (%d teleports, %.0f cm off at most)",
+            pace, long.s.teleports, long.far))
+    end
     -- a corridor 5 m wide, he in its middle: the wide place beside him is in the wall
     local walls = function(_, y1, _, y2)
         if math.abs(y2) <= 250 or math.abs(y2) <= math.abs(y1) then return false, 1 end
