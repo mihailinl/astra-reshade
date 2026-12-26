@@ -1198,12 +1198,15 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	// own will: he is not there
 	const bool her_blocked = p.her_blocked && s.rest.phase != rest::Phase::Walk;
 	const bool visiting = s.rest.visiting();
+	// (and the search felt that very way line by line: the game's map of ways may not know the place - ground at a fence
+	// that it leaves out is no way in or out by it, and there she stayed after her first rest)
+	const bool felt_way = s.rest.phase == rest::Phase::Walk;
 
 	// no way to her goal for STUCK_TIME (or none out of the car or wall she stands in): put at it - the free spot the
 	// game found - or a stroll just ends. Not while her arrival settles (PUFF_DONE): what the game says of a blocked
 	// spot then may still be of the place she left - read so, it put her elsewhere again 2-4 times in half a second,
 	// each in a puff of its own, and each new puff out cut the one before short (Cyberpunk, 2026-12-06)
-	if (p.way_stuck && s.done_left <= 0)
+	if (p.way_stuck && !felt_way && s.done_left <= 0)
 	{
 		if (s.mode == Mode::Roam && !her_blocked)
 			begin_idle(s, false);
@@ -1393,7 +1396,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	// the straight way is blocked (a fence, a car): she heads for the game's way point instead, as fast as she wanted
 	// to go, never past it (no way found: the point is where she stands, and she waits)
 	double reach = 1e9;
-	if (p.has_way && (wx != 0 || wy != 0))
+	if (p.has_way && !felt_way && (wx != 0 || wy != 0))
 	{
 		const double dx = p.way_x - s.x, dy = p.way_y - s.y, d = std::hypot(dx, dy);
 		const double w = std::hypot(wx, wy);

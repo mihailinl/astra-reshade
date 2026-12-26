@@ -692,6 +692,24 @@ static void rests(Player cp, Player w3)
 		a.run(600);
 		CHECK(a.said.empty() && a.s.rest.looks == 0, "asked an engine that has none");
 	}
+	// the game's map of ways knows no way from where she stands (a place at a fence): she walks to her rest all the same
+	for (const Player &like : { cp, w3 })
+		for (Kind k : { Kind::Floor, Kind::Camera })
+			for (uint32_t seed = 1; seed <= 10; ++seed)
+			{
+				Away a(like, seed * 613u);
+				a.s.rest.only = k, a.s.rest.haste = 10;
+				double stuck = 0;
+				for (int i = 0; i < 120 * 60 && !a.s.rest.resting(); ++i)
+				{
+					stuck = std::hypot(a.s.goal_x - a.s.x, a.s.goal_y - a.s.y) > 0.3 ? stuck + 1.0 / 60 : 0;
+					a.p.has_way = true, a.p.way_x = a.s.x, a.p.way_y = a.s.y, a.p.way_stuck = stuck > 2;
+					if (a.p.way_stuck)
+						stuck = 0;
+					a.run(1.0 / 60);
+				}
+				CHECK(a.s.rest.resting(), "%s %u: she did not get there (filmed %d)", astra::rest::token(k), seed, like.has_lens);
+			}
 	// a pit two metres off: nobody sits over it
 	for (uint32_t seed = 1; seed <= 20; ++seed)
 	{
