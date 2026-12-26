@@ -3679,20 +3679,19 @@ do
         check(math.abs((M.lens_away(c[1], c[2], c[3]) or 0) - c[4]) < 1, "away: how far from a lens she stands: " .. c[5])
     end
     -- where his picture is known her face is in it, no farther than she knocks (the same places as the Unity games')
-    for _, c in ipairs({ { 164, 0, 1.25, 30, 94 }, { 145, 0, 1, 30, 75 }, { 160, 0, 1, 26, 102.5 }, { 320, 0, 2, 26, 205 }, { 190, -17, 1, 24, 86.7 },
-        { 190, 0, 1, 24, 0 }, { 162, -50, 1, 30, 0 }, { 162, 40, 1, 30, 0 }, { 110, 26, 1, 33.7, 75 }, { 110, 28, 1, 27, 75 }, { 110, 34, 1, 20, 0 },
-        { 60, 0, 1, 30, 0 }, { 300, -20, 1, 30, 0 }, { 162, 0, 1, nil, 75 } }) do
-        local at = M.lens_away(c[1], c[2], c[3], c[4], M.LENS_NEAR) or 0
+    for _, c in ipairs({ { 164, 0, 1.25, 30, 50 }, { 145, 0, 1, 30, 60.6 }, { 160, 0, 1, 26, 102.5 }, { 320, 0, 2, 26, 205 }, { 190, -17, 1, 24, 86.7 },
+        { 190, 0, 1, 24, 0 }, { 162, -50, 1, 30, 0 }, { 162, 40, 1, 30, 0 }, { 110, 26, 1, 33.7, 40 }, { 110, 28, 1, 27, 40 }, { 110, 34, 1, 20, 0 },
+        { 60, 0, 1, 30, 0 }, { 300, -20, 1, 30, 0 }, { 162, 0, 1, nil, 63 } }) do
+        local at = M.lens_away(c[1], c[2], c[3], c[4], M.LENS_OFF) or 0
         check(math.abs(at - c[5]) < 2, string.format("away: a lens %d up, tilted %d, its half %s: she stands %.0f from it, not %.0f", c[1], c[2], tostring(c[4]), c[5], at))
     end
-    local tight = M.lens_away(135, 0, 1, 30, M.LENS_OFF)
-    check(tight >= M.LENS_OFF and tight < M.LENS_NEAR - 10, string.format("away: with little room before the lens she stands nearer (%.0f)", tight))
     do
         local her, p = { scale = 1, x = 300, y = 200, z = 0, ground = 0 }, { x = 0, y = 0, z = 0, lens = { x = 0, y = 0, z = 135, yaw = 0, pitch = 0, tan_v = 0.6 } }
         local free = M.find_lens(her, p, function() return false, 1 end)
-        local wall = M.find_lens(her, p, function(_, _, x2) return x2 > 60, 0.5 end)
-        check(free ~= nil and near(free.x, 75, 1) and wall ~= nil and wall.x >= 40 and wall.x < 60,
-            string.format("away: before his lens at 75, by a wall there nearer (%s, %s)", free and free.x or "-", wall and wall.x or "-"))
+        local tight = M.find_lens(her, p, function(_, _, x2) return x2 > 0 and x2 < 62, 0.5 end)
+        check(free ~= nil and near(free.x, 47, 1) and tight ~= nil and near(tight.x, 65, 1),
+            string.format("away: before his lens as near as her face is in the picture, and a step farther where she does not fit (%s, %s)",
+                free and free.x or "-", tight and tight.x or "-"))
     end
     -- he turns and stands on: she comes into his picture, whatever she was at, and past him if he is in her way
     for _, view in ipairs({ "his own eyes", "a camera behind him" }) do
@@ -3721,7 +3720,7 @@ do
         check(stood > 1500 and off < 0.05 * stood, string.format("picture: through %s: he turned and stands, and she is out of it %.1f%% of the time from 15 s on", view, 100 * off / stood))
         check(ended == 0, string.format("picture: through %s: no rest goes on where he does not see it (%d frames)", view, ended))
     end
-    local off_lens = M.lens_away(162, -5, 1, nil, M.LENS_NEAR)
+    local off_lens = M.lens_away(162, -5, 1, nil, M.LENS_OFF)
     local function eyes(p_) p_.lens = { x = p_.x, y = p_.y, z = p_.z + 162, yaw = p_.view or p_.yaw, pitch = -5 } end
     local visits, plays_, before, stays, nearest = 0, 0, true, true, 1e9
     for seed = 1, 6 do
