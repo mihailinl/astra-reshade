@@ -353,15 +353,26 @@ private:
 	Reply find_lens(Place &out)
 	{
 		const double k = him_.her_scale, a = him_.view * follow::PI / 180;
-		double z = s_.z, away = lens_away(him_.eye_z - z, him_.tilt, k, him_.half_tall);
-		if (!him_.has_eye || !(away > 0))
+		if (!him_.has_eye)
 			return No;
-		const double x = him_.eye_x + std::cos(a) * away, y = him_.eye_y + std::sin(a) * away;
-		Reply ok = floor_at(x, y, s_.z, 0.6, z);
-		if (ok != Yes)
-			return ok;
-		if (std::fabs(z - s_.z) > 0.3 * k || !(lens_away(him_.eye_z - z, him_.tilt, k, him_.half_tall) > 0)) // (the ground there may be a step lower)
-			return No;
+		// how far off is up to the ground THERE, a slope or a step away from hers: asked again from each ground it finds
+		double z = s_.z, x = 0, y = 0, away = lens_away(him_.eye_z - z, him_.tilt, k, him_.half_tall);
+		Reply ok = Yes;
+		for (int i = 0;; ++i)
+		{
+			if (!(away > 0) || i == 4) // (on the edge of a step each answer may send her over it)
+				return No;
+			x = him_.eye_x + std::cos(a) * away, y = him_.eye_y + std::sin(a) * away;
+			ok = floor_at(x, y, s_.z, 0.6, z);
+			if (ok != Yes)
+				return ok;
+			const double from_there = lens_away(him_.eye_z - z, him_.tilt, k, him_.half_tall);
+			if (std::fabs(z - s_.z) > 0.3 * k)
+				return No;
+			if (from_there > 0 && std::fabs(from_there - away) < 0.01 * k)
+				break;
+			away = from_there;
+		}
 		out = { x, y, z, him_.view + 180, Kind::Camera };
 		if (std::hypot(him_.eye_x - him_.x, him_.eye_y - him_.y) >= 0.5) // (nearer, they are his own eyes)
 		{

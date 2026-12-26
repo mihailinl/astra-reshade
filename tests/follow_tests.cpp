@@ -456,6 +456,11 @@ struct Room
 	};
 	std::vector<Box> boxes;
 	double pit_x = 1e9; // no floor past it
+	struct Step
+	{
+		double x, z; // nearer him than x the ground is at z: the last one that holds
+	};
+	std::vector<Step> steps;
 	int a_frame = 64;
 	size_t cast = 0;
 
@@ -467,7 +472,10 @@ struct Room
 		for (int i = 0; i <= n; ++i)
 		{
 			const double k = double(i) / n, x = r.ax + dx * k, y = r.ay + dy * k, z = r.az + dz * k;
-			bool in = z <= 0 && x < pit_x;
+			double ground = 0;
+			for (const Step &t : steps)
+				ground = x < t.x ? t.z : ground;
+			bool in = z <= ground && x < pit_x;
 			for (const Box &b : boxes)
 				in = in || (x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 && z <= b.top);
 			if (in)
@@ -596,6 +604,33 @@ static void watched(const Player &cp, const Player &w3)
 				}
 				std::printf("he stands, %s%s, x%.0f: out of the picture %.2f%% of the time from 30 s on, %.0f s at most\n", v.name, off_map ? ", no way known" : "", haste, 100 * out / all, longest);
 				CHECK(out < all * (haste > 1 ? 0.07 : 0.02), "%s: out of his picture %.1f%% of the time", v.name, 100 * out / all);
+			}
+	// the ground before his lens is not the one she comes from: how far off she stands goes by the ground there
+	for (const Player &like : { cp, w3 })
+		for (double rise : { -0.12, -0.04, 0.04, 0.12 })
+			for (bool step : { true, false })
+			{
+				int stood = 0;
+				for (uint32_t seed = 1; seed <= 8; ++seed)
+				{
+					Away a(like, seed * 7177u);
+					a.s.rest.only = astra::rest::Kind::Camera;
+					a.p.eye_z = like.has_lens ? 1.92 : 1.6, a.p.tilt = like.has_lens ? -9.8 : -12;
+					// up (or down) to it from 1.6 m before his eyes on, a step or a slope of 1 in 10
+					const double from = a.p.eye_x + 1.6;
+					for (int i = 0; i < (step ? 1 : 12); ++i)
+						a.room.steps.push_back({ step ? from : from - 0.1 * i, step ? rise : rise / 12 * (i + 1) });
+					while (a.t < 200 && a.s.rest.phase != astra::rest::Phase::Down)
+						a.frame();
+					if (a.s.rest.to.kind != astra::rest::Kind::Camera || a.s.rest.phase != astra::rest::Phase::Down)
+						continue;
+					++stood;
+					const double off = std::hypot(a.s.x - a.p.eye_x, a.s.y - a.p.eye_y), ground = a.s.rest.to.z;
+					const double right = astra::rest::lens_away(a.p.eye_z - ground, a.p.tilt, 1, a.p.half_tall);
+					CHECK(std::fabs(off - right) < 0.012, "%s, a %s of %.2f m: %.3f m from his lens, %.3f from the ground there", like.has_lens ? "w3" : "cp", step ? "step" : "slope", rise, off, right);
+				}
+				std::printf("before his lens, %s, a %s of %+.2f m: %d of 8 stood there\n", like.has_lens ? "w3" : "cp", step ? "step" : "slope", rise, stood);
+				CHECK(stood == 8 || (like.has_lens && rise < 0), "%d of 8", stood); // (lower still under that lens her hand does not reach it)
 			}
 	// he faces a wall a metre off and she is behind him: a few tries, then strolls as seldom as ever - and into his picture
 	// once he turns to where there is a way
