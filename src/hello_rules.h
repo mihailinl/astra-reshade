@@ -71,6 +71,7 @@ namespace hello_rules
 		Size ring;               // maxW x maxH: the ring it made (unknown: an engine that did not say)
 		bool takes_want = false; // its caps lists `want`: an engine that ignores it would answer every hello the same
 		bool rests = false;      // its caps lists `rest`: her set does the rests (rest_floor and the others)
+		bool player_back = false; // its caps lists `player_back`: she waves to him who is back while she knocks
 		int bones_rev = 0;       // the revision the ring's bone sections carry for this hello's list (0: none streamed)
 	};
 
@@ -93,6 +94,7 @@ namespace hello_rules
 			const std::string list = m.substr(caps, end == std::string::npos ? std::string::npos : end - caps);
 			r.takes_want = list.find("\"want\"") != std::string::npos;
 			r.rests = list.find("\"rest\"") != std::string::npos;
+			r.player_back = list.find("\"player_back\"") != std::string::npos;
 		}
 		return r;
 	}
