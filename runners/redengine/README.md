@@ -207,23 +207,11 @@ stack and buffer.
   hold) and, at uninstall, removed it unread and wrote `glitch.remove`; without a companion root the plan is
   `pack-inbox-unavailable` (Astra always names it: the daemon's `plan_as`). Not yet seen: an install by Astra itself
   (it needs Astra 0.2.9's launcher and a first-party release).
-- After the stage B security review (2026-12-10), every loader - Cyberpunk's plugin, The Witcher 3's dsound.dll, the
-  Unreal games' dwmapi.dll - and the add-on take `-AstraConfig` only as a file in one of Astra's profiles,
-  `<games root>\<profile>\<file>` on a local drive, judged by its full path (`steam_env::astra_config_path`), and the
-  Unreal proxy takes `--ue4ss-path` only as a `UE4SS.dll` inside the game's folder: a
-  `steam://run/<appid>//-AstraConfig \\host\...` link loaded a DLL from that share (and handed the share the
-  player's Windows login), one naming a Workshop item's folder loaded that folder's `reshade\`. The proxy now takes
-  the helpers, `launch()`, `judge_start()` and `load_our_reshade()` from `loader/start_win.h` (its own copy had lacked
-  the check). After #3's review: what is checked is what is used - the full path - and the profile is the games root
-  and that one folder (`config_rules::profile_dir_of`), never the folder of the string given (`<profile>\x\y\..` had
-  made `<profile>\x\y\` the profile); a string ending in `.` or `..` is refused. A profile's `[reshade]` sets only
-  `DEPTH` keys to plain values (`config_rules::kReShadeSections`): never a `GENERAL`/`ADDON`/`SCREENSHOT` key, which
-  names a folder ReShade loads from or writes into. Checked on Windows: `tools/proxytest.ps1` (the proxy built with
-  this PC's LLVM; main's proxy before #3 fails the share and outside cases, the one after it `dir-dotdot`, `dot-end`
-  and `slashes`) and `tools/w3loadertest.ps1` (`share`, `outside`, `dotdot`). Under Wine (2026-12-10, WineHQ's 11.0,
-  clang 20, a plain user, C.UTF-8): `tools/proxytest.sh` passes on main 81983d8 with the DLL overrides below,
-  `dir-dotdot` and the Cyrillic cases included; the proxy before #4 fails `dir-dotdot`. Not yet run: any loader with Astra itself launching the game (the
-  live profile must now be Astra's own).
+- The checks every loader and the add-on make at the start live in one place each: `steam_env::astra_config_path` and
+  `config_rules` (pure functions, tested by `core_tests`), and `loader/start_win.h` for the helpers, `launch()`,
+  `judge_start()` and `load_our_reshade()`. A profile's `[reshade]` sets only `DEPTH` keys to plain values
+  (`config_rules::kReShadeSections`). Checked on Windows by `tools/proxytest.ps1` and `tools/w3loadertest.ps1`, under
+  Wine by `tools/proxytest.sh` (WineHQ's 11.0, a plain user, C.UTF-8, with the DLL overrides below).
 - Under Wine 10 and older - Proton 9 and 10, the Steam Deck's - no loader found Astra's games root: they read only
   `WINE_HOST_HOME` / `WINE_HOST_XDG_DATA_HOME`, the names ntdll gives the Unix `$HOME` / `$XDG_DATA_HOME` since
   wine-11.0; older ones pass `XDG_DATA_HOME` as it is and drop `HOME`, leaving `WINEHOMEDIR` (`\??\Z:\home\<user>`).
