@@ -3640,7 +3640,7 @@ do
         local open = io.open
         local asked
         io.open = function(name) asked = name return nil, "Invalid argument", 22 end
-        check(M.engine_waves() and asked == [[\\.\pipe\astra-provider-waves]], "the sign that her engine waves")
+        check(M.engine_waves() and asked == [[\\.\pipe\astra-provider-player-back]], "the sign that her engine waves")
         io.open = function() return nil, "No such file or directory", 2 end
         check(not M.engine_waves(), "no sign: an engine without the wave")
         io.open = open
@@ -3689,6 +3689,33 @@ do
         local wall = M.find_lens(her, p, function(_, _, x2) return x2 > 60, 0.5 end)
         check(free ~= nil and near(free.x, 75, 1) and wall ~= nil and wall.x >= 40 and wall.x < 60,
             string.format("away: before his lens at 75, by a wall there nearer (%s, %s)", free and free.x or "-", wall and wall.x or "-"))
+    end
+    -- he turns and stands on: she comes into his picture, whatever she was at, and past him if he is in her way
+    for _, view in ipairs({ "his own eyes", "a camera behind him" }) do
+        local stood, off, ended = 0, 0, 0
+        for seed = 1, 6 do
+            local her, dt = { rng = seed * 7919 }, 1 / 30
+            local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = 88 }
+            local function look(deg)
+                local back = view == "his own eyes" and 0 or 400
+                p.yaw = deg
+                p.lens = { x = -back * math.cos(math.rad(deg)), y = -back * math.sin(math.rad(deg)), z = back > 0 and 230 or 162, yaw = deg,
+                    pitch = back > 0 and -12 or -5, tan_v = math.tan(math.rad(30)), tan_h = 16 / 9 * math.tan(math.rad(30)) }
+            end
+            look(0)
+            for i = 1, 600 * 30 do
+                if i % 2700 == 0 then look((seed * 37 + i / 2700 * 131) % 360) end
+                M.follow(her, p, dt, i * dt, function() return 0 end, function() return false, 1 end)
+                local down = her.rest_phase == "down" and M.off_picture(her, p) and (her.away_for or 0) > M.FRAMED_AFTER + 0.1
+                if down then ended = ended + 1 end
+                if (her.away_for or 0) > 15 then
+                    stood = stood + dt
+                    if M.off_picture(her, p) then off = off + dt end
+                end
+            end
+        end
+        check(stood > 1500 and off < 0.05 * stood, string.format("picture: through %s: he turned and stands, and she is out of it %.1f%% of the time from 15 s on", view, 100 * off / stood))
+        check(ended == 0, string.format("picture: through %s: no rest goes on where he does not see it (%d frames)", view, ended))
     end
     local off_lens = M.lens_away(162, -5, 1, nil, M.LENS_NEAR)
     local function eyes(p_) p_.lens = { x = p_.x, y = p_.y, z = p_.z + 162, yaw = p_.view or p_.yaw, pitch = -5 } end

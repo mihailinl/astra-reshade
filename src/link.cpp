@@ -179,11 +179,12 @@ namespace enginelink
 				map_again("the hello asking for a larger ring could not be queued");
 		}
 
-		/// The pipes \\.\pipe\astra-provider-rests, there while her engine does the rests and gone otherwise, and -waves, there
-		/// while it has her wave at a player who is back. Nothing is said over them and nobody serves them: a provider at
-		/// the pipe can only write (a read would hold its game up), but it sees at once whether a name is there.
-		void put_sign(HANDLE &sign, const wchar_t *name, bool on, const char *what)
+		/// The pipe \\.\pipe\astra-provider-rests, there while her engine does the rests and gone otherwise. Nothing is
+		/// said over it and nobody serves it: a provider at the pipe can only write (a read would hold its game up), but
+		/// it sees at once whether a name is there.
+		void rests_sign(bool on)
 		{
+			static HANDLE sign = INVALID_HANDLE_VALUE;
 			if (on == (sign != INVALID_HANDLE_VALUE))
 				return;
 			if (!on)
@@ -192,17 +193,10 @@ namespace enginelink
 				sign = INVALID_HANDLE_VALUE;
 				return;
 			}
-			sign = CreateNamedPipeW(name, PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+			sign = CreateNamedPipeW(ASTRA_PROVIDER_PIPE L"-rests", PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
 				PIPE_UNLIMITED_INSTANCES, 0, 0, 0, nullptr);
 			if (sign == INVALID_HANDLE_VALUE)
-				logf("link: the sign that she can %s cannot be put up (error %lu)", what, GetLastError());
-		}
-
-		void rests_sign(bool rests, bool waves = false)
-		{
-			static HANDLE rest = INVALID_HANDLE_VALUE, wave = INVALID_HANDLE_VALUE;
-			put_sign(rest, ASTRA_PROVIDER_PIPE L"-rests", rests, "rest");
-			put_sign(wave, ASTRA_PROVIDER_PIPE L"-waves", waves, "wave");
+				logf("link: the sign that she can rest cannot be put up (error %lu)", GetLastError());
 		}
 
 		/// The engine refused this connection's hello (an `error` before any reply: its games paused after a crash, a
@@ -254,7 +248,7 @@ namespace enginelink
 			provider::state().touch_taken = g_capsTouch;
 			const hello_rules::Reply reply = hello_rules::read_reply(m);
 			g_bonesRev = reply.bones_rev;
-			rests_sign(reply.rests, reply.waves);
+			rests_sign(reply.rests);
 			g_asked.answered(reply);
 			g_backoff.answered();
 			g_helloUnanswered = false;
