@@ -5,7 +5,7 @@
 #              mods/modAstra/, the script mod
 #   reshade/   into the profile: ReShade's Addon ReShade64.dll (tools/pins.sh) under the loaders' name for it
 #              (loader/loader_rules.h::kOurReShadeFile), our add-on and the provider (AstraW3.addon64) beside it,
-#              astra-reshade/Shaders/ (her effect, the foundation's empty game hooks, ReShade.fxh) - what the loader loads
+#              astra-reshade/Shaders/ (her effect, this game's hooks into it, ReShade.fxh) - what the loader loads
 #              on Astra's own start
 #   astra/     Astra Link: the context's and the events' schemas, her skill for the game
 #   LICENSES/
@@ -32,6 +32,7 @@ mkdir -p "$OUT/game/bin/x64_dx12" "$OUT/game/mods" "$OUT/LICENSES"
 cp "$LOADER" "$OUT/game/bin/x64_dx12/dsound.dll"
 cp -r "$W3/mod/modAstra" "$OUT/game/mods/modAstra"
 reshade_stage "$OUT/reshade"
+cp "$W3/AstraGame.fxh" "$OUT/reshade/astra-reshade/Shaders/AstraGame.fxh"
 cp "$PROVIDER" "$OUT/reshade/AstraW3.addon64"
 cp -r "$W3/astra" "$OUT/astra"
 reshade_licenses "$OUT/LICENSES"

@@ -2463,6 +2463,55 @@ static void test_tone_fit()
 	}
 }
 
+/// A game whose own curve is steeper at its top than the film curve (The Witcher 3's, as measured at two places of it: log2
+/// of the scene value from -4.25 in half stops, the shown sRGB). A straight fit asks for so much light there that her
+/// skin is shown white; with the bend she is shown as her engine drew her.
+static void test_tone_bend()
+{
+	std::vector<float> lut(size_t(tone::kLutN) * 2);
+	tone::fill_lut(lut.data());
+	const double measured[2][17] = {{0.05, 0.05, 0.06, 0.07, 0.10, 0.15, 0.17, 0.21, 0.26, 0.33, 0.42, 0.52, 0.62, 0.75, 0.83, 0.97, 0.99},
+		{0.05, 0.05, 0.06, 0.08, 0.11, 0.13, 0.16, 0.20, 0.26, 0.37, 0.48, 0.59, 0.71, 0.85, 0.94, 0.985, 0.995}};
+	for (int place = 0; place < 2; ++place)
+		for (const bool bends : {false, true})
+		{
+			const auto shows = [&](double x) {
+				const double at = std::clamp((std::log2(std::max(x, 1e-12)) + 4.25) / 0.5, 0.0, 16.0);
+				const int i = std::min(int(at), 15);
+				return tone::srgb_decode(measured[place][i] + (measured[place][i + 1] - measured[place][i]) * (at - i));
+			};
+			std::mt19937 rng(11);
+			std::normal_distribution<double> gauss;
+			tone::Fit f;
+			f.bends = bends;
+			double worst = 0, dark = 0, jump = 0, last[4] = {};
+			for (int frame = 0; frame < 2400; ++frame)
+			{
+				// the sun, a shaded wood with nothing bright in it, the sun again, the sky; she is in view, but for the wood
+				const int view = frame / 600;
+				const double middle[4] = {0.0, -2.5, 0.5, 2.0}, wide[4] = {1.6, 0.8, 1.5, 0.9};
+				const double hers[4] = {0.93, 0.80, 0.60, 0.40}; // her skin's red, green and blue, her hair; sRGB 0.97, 0.91, 0.80, 0.67
+				double pairs[500][2];
+				for (int i = 0; i < 500; ++i)
+				{
+					const bool her = i < 40 && f.known && view != 1;
+					pairs[i][0] = her ? f.inverse(lut.data(), hers[i % 4]) : std::exp2(middle[view] + wide[view] * gauss(rng));
+					pairs[i][1] = std::clamp(shows(pairs[i][0]) * std::exp(0.15 * gauss(rng)), 0.0, 1.0);
+				}
+				f.frame(lut.data(), pairs, 500);
+				for (int c = 0; c < 4; ++c)
+				{
+					const double now = tone::srgb_encode(shows(f.inverse(lut.data(), hers[c])));
+					if (frame > 300)
+						worst = std::max(worst, now - tone::srgb_encode(hers[c])), dark = std::max(dark, tone::srgb_encode(hers[c]) - now), jump = std::max(jump, std::abs(now - last[c]));
+					last[c] = now;
+				}
+			}
+			printf("tone: a curve steep at its top, place %d, the bend %s: she is too bright by %.3f at worst, too dark by %.3f, %.4f from one frame to the next; bend %.2f\n", place, bends ? "on" : "off", worst, dark, jump, f.bend);
+			CHECK(bends ? worst < 0.065 && dark < 0.05 && jump < 0.012 : worst > 0.12);
+		}
+}
+
 /// AstraPassthrough.fx takes tone.h's model from the add-on: it must declare every uniform tone.h sets, the curve's
 /// table, the same number of fixed-point steps - and its measure of the world must not use her exposure trim.
 static void test_tone_in_effect()
@@ -2480,6 +2529,9 @@ static void test_tone_in_effect()
 	CHECK(all);
 	CHECK(std::regex_search(fx, std::regex(R"(uniform\s+float4\s+ToneLut\b)")) && std::regex_search(fx, std::regex(R"(texture\s+AstraToneTex\s*:\s*ASTRATONE\s*;)")));
 	std::smatch m;
+	CHECK(std::regex_search(fx, std::regex(R"(uniform bool ToneBendOn <[^>]*> = ASTRA_TONE_BEND;)"))); // only a game that asks for it gets the bend
+	CHECK(std::regex_search(fx, std::regex(R"(#ifndef ASTRA_TONE_BEND\s+#define ASTRA_TONE_BEND false\s+#endif)")));
+	CHECK(std::regex_search(fx, m, std::regex(R"(ToneBendFrom = (-?[0-9.]+);)")) && near(std::stod(m[1].str()), tone::Fit::kBendFrom, 1e-6));
 	CHECK(std::regex_search(fx, m, std::regex(R"(static const int ToneUnexpand\s*=\s*([0-9]+)\s*;)")) && std::stoi(m[1].str()) == tone::kUnexpand);
 	const size_t at = fx.find("float3 host_display(float3 c)");
 	CHECK(at != std::string::npos);
@@ -3627,6 +3679,7 @@ int main(int argc, char **argv)
 	test_tone();
 	test_tone_in_effect();
 	test_tone_fit();
+	test_tone_bend();
 	test_frame_meta();
 	test_upscaler_jitter();
 	test_upscaler_motion();
