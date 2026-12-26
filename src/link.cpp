@@ -181,24 +181,28 @@ namespace enginelink
 				map_again("the hello asking for a larger ring could not be queued");
 		}
 
-		/// The pipe \\.\pipe\astra-provider-rests, there while her engine does the rests and gone otherwise. Nothing is
-		/// said over it and nobody serves it: a provider at the pipe can only write (a read would hold its game up), but
-		/// it sees at once whether a name is there.
-		void rests_sign(bool on)
+		/// The pipes \\.\pipe\astra-provider-rests and -player-back, there while her engine does the rests and takes the
+		/// token `player_back`, and gone otherwise. Nothing is said over them and nobody serves them: a provider at the
+		/// pipe can only write (a read would hold its game up), but it sees at once whether a name is there.
+		void sign(HANDLE &up, const wchar_t *name, bool on)
 		{
-			static HANDLE sign = INVALID_HANDLE_VALUE;
-			if (on == (sign != INVALID_HANDLE_VALUE))
+			if (on == (up != INVALID_HANDLE_VALUE))
 				return;
 			if (!on)
 			{
-				CloseHandle(sign);
-				sign = INVALID_HANDLE_VALUE;
+				CloseHandle(up);
+				up = INVALID_HANDLE_VALUE;
 				return;
 			}
-			sign = CreateNamedPipeW(ASTRA_PROVIDER_PIPE L"-rests", PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
-				PIPE_UNLIMITED_INSTANCES, 0, 0, 0, nullptr);
-			if (sign == INVALID_HANDLE_VALUE)
-				logf("link: the sign that she can rest cannot be put up (error %lu)", GetLastError());
+			up = CreateNamedPipeW(name, PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 0, 0, 0, nullptr);
+			if (up == INVALID_HANDLE_VALUE)
+				logf("link: the sign %ls cannot be put up (error %lu)", name, GetLastError());
+		}
+		void signs(bool rests, bool player_back)
+		{
+			static HANDLE rests_up = INVALID_HANDLE_VALUE, back_up = INVALID_HANDLE_VALUE;
+			sign(rests_up, ASTRA_PROVIDER_PIPE L"-rests", rests);
+			sign(back_up, ASTRA_PROVIDER_PIPE L"-player-back", player_back);
 		}
 
 		/// The engine refused this connection's hello (an `error` before any reply: its games paused after a crash, a
@@ -212,7 +216,7 @@ namespace enginelink
 			if (g_stopper.joinable())
 				g_stopper.join();
 			g_parked = true;
-			rests_sign(false);
+			signs(false, false);
 			g_stopper = std::thread([] { g_ws.stop(); });
 		}
 
@@ -250,7 +254,7 @@ namespace enginelink
 			provider::state().touch_taken = g_capsTouch;
 			const hello_rules::Reply reply = hello_rules::read_reply(m);
 			g_bonesRev = reply.bones_rev;
-			rests_sign(reply.rests);
+			signs(reply.rests, reply.player_back);
 			g_asked.answered(reply);
 			g_backoff.answered();
 			g_helloUnanswered = false;
@@ -345,7 +349,7 @@ namespace enginelink
 		if (g_stopper.joinable())
 			g_stopper.join();
 		g_ws.stop();
-		rests_sign(false);
+		signs(false, false);
 		g_opened = false; // the next start() re-arms the camera gate (passes at once if a camera already came)
 	}
 
@@ -452,7 +456,7 @@ namespace enginelink
 		if (!g_ws.connected())
 		{
 			g_answered = false;
-			rests_sign(false);
+			signs(false, false);
 			ps.set_gather(nullptr, 0, now);
 			return;
 		}
@@ -489,7 +493,7 @@ namespace enginelink
 			g_cutsKnown = false;
 			provider::state().set_gather(nullptr, 0, now);
 			provider::state().touch_taken = false;
-			rests_sign(false);
+			signs(false, false);
 			g_bonesRev = 0;
 			g_timeSaid = std::numeric_limits<float>::quiet_NaN();
 			g_touchSaid = false;
