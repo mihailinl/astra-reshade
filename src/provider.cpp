@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace provider
 {
@@ -34,6 +35,12 @@ namespace provider
 		return state().refused;
 	}
 
+	bool &draws()
+	{
+		static bool on = true; // written and read on the thread that runs the callback
+		return on;
+	}
+
 	bool run_present_callback()
 	{
 		// NOT under this add-on's guard: a provider built on the same fault guard (minecraft-in-death-stranding's
@@ -56,6 +63,11 @@ extern "C" int astra_provider_version(void)
 	return ASTRA_PROVIDER_VERSION;
 }
 
+namespace
+{
+	thread_local double g_clock = std::numeric_limits<double>::quiet_NaN(); // the next camera's, from this thread
+}
+
 extern "C" void astra_provider_camera(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg,
 	int fov_is_horizontal, float aspect, float near_m)
 {
@@ -65,7 +77,17 @@ extern "C" void astra_provider_camera(unsigned long long frame, const double pos
 extern "C" void astra_provider_camera2(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg,
 	int fov_is_horizontal, float aspect, float near_m, float far_m)
 {
-	provider::camera(frame, pos, fwd, up, fov_deg, fov_is_horizontal, aspect, near_m, far_m, std::numeric_limits<double>::quiet_NaN());
+	provider::camera(frame, pos, fwd, up, fov_deg, fov_is_horizontal, aspect, near_m, far_m, std::exchange(g_clock, std::numeric_limits<double>::quiet_NaN()));
+}
+
+extern "C" int astra_provider_draws(void)
+{
+	return provider::draws() ? 1 : 0;
+}
+
+extern "C" void astra_provider_clock(double game_s)
+{
+	g_clock = game_s;
 }
 
 void provider::camera(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg, int fov_is_horizontal,

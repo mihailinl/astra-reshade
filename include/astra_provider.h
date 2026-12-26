@@ -72,8 +72,9 @@ extern "C" {
  * 10: + head.
  * 11: + rebase.
  * 12: + look.
- * 13: + gather, cut. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
-#define ASTRA_PROVIDER_VERSION 13
+ * 13: + gather, cut.
+ * 14: + clock. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
+#define ASTRA_PROVIDER_VERSION 14
 
 #ifdef ASTRA_PROVIDER_EXPORTS
 #define ASTRA_PROVIDER_API __declspec(dllexport)
@@ -99,6 +100,11 @@ ASTRA_PROVIDER_API void astra_provider_camera(unsigned long long frame, const do
  * astra_provider_camera assumes). Version 2. */
 ASTRA_PROVIDER_API void astra_provider_camera2(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3],
 	float fov_deg, int fov_is_horizontal, float aspect, float near_m, float far_m);
+
+/* The game's own clock at the NEXT camera given from this thread: seconds from any zero, a sum of the steps its world had
+ * made when it stood as that camera shows it (a camera read before the frame's step shows the step BEFORE). Say it before
+ * every camera: her star flies by it, and by the cameras' arrivals alone it trembles as they do. Version 14. */
+ASTRA_PROVIDER_API void astra_provider_clock(double game_s);
 
 /* Where she stands this frame: pos = her FEET; fwd her facing; up (may be NULL: she stays upright);
  * vel her velocity m/s (may be NULL); speed her ground speed m/s (a raw fact - her animation set decides
@@ -295,6 +301,11 @@ ASTRA_PROVIDER_API void astra_provider_link_world(int alone);
  * 14 ms of every frame (33-38 fps where it made 144, 2026-12-07). The add-on logs the callback's time every 10 s
  * (`pace:`) and warns when it passes a millisecond. */
 ASTRA_PROVIDER_API void astra_provider_on_present(void (*callback)(void *context), void *context);
+
+/* In that callback: is a picture of the game's own about to be drawn with this camera (1), or is this a Present of frame
+ * generation, which shows another picture of the one already drawn (0)? With frame generation the callback runs about
+ * twice for every frame the game makes. Whatever is counted by the game's frames is counted where this says 1. Version 14. */
+ASTRA_PROVIDER_API int astra_provider_draws(void);
 
 #ifdef __cplusplus
 }
