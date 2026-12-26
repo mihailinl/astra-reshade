@@ -650,10 +650,10 @@ void rest_look(float *b, const float s[kLen], const astra::follow::Player &p, do
 		return;
 	const auto &r = g_her.rest;
 	if (r.phase == astra::rest::Phase::Walk)
-		logf("her rest: %s at (%.2f %.2f %.2f) yaw %.0f, %.1f m to go%s; %zu lines", astra::rest::token(r.to.kind), r.to.x, r.to.y, r.to.z, r.to.yaw,
+		logf("her rest: %s at (%.2f %.2f %.2f) yaw %.0f, %.1f m to go%s; %zu lines", r.to.kind == astra::rest::Kind::Stand ? "a stroll" : astra::rest::token(r.to.kind), r.to.x, r.to.y, r.to.z, r.to.yaw,
 			std::hypot(r.to.x - g_her.x, r.to.y - g_her.y), r.to.round ? " round him" : "", finder.search().cast());
 	else
-		logf("her rest: no place for %s; %zu lines", r.looks_for == astra::rest::Kind::Camera ? "a visit" : "a rest", finder.search().cast());
+		logf("her rest: no place for %s; %zu lines", r.looks_for == astra::rest::Kind::Camera ? "a visit" : r.looks_for == astra::rest::Kind::Stand ? "a stroll" : "a rest", finder.search().cast());
 }
 
 /// Her star's place (astra_provider_gather): the script is asked about one place after another - free, its floor, a drop
@@ -870,17 +870,19 @@ void frame()
 		p.view = std::atan2(s[kCamFwd + 1], s[kCamFwd]) * 180.0 / astra::follow::PI;
 		p.tilt = std::asin(std::clamp(double(s[kCamFwd + 2]), -1.0, 1.0)) * 180.0 / astra::follow::PI;
 		p.half_tall = s[kProbe + 2] > 0.5f && std::fabs(s[kProbe + 1]) > 1e-4f ? std::atan(0.1 / std::fabs(s[kProbe + 1])) * 180.0 / astra::follow::PI : 0; // (as the camera below)
+		p.half_wide = p.half_tall > 0 && std::fabs(s[kProbe]) > 1e-4f ? std::atan(0.1 / std::fabs(s[kProbe])) * 180.0 / astra::follow::PI : 0;
 		p.rest_now = !(s[kLinkOk] > 0.5f && static_cast<int>(s[kLinkFlags]) != 0) && !(flags & kHorse);
 		static ULONGLONG asked_at = 0;
-		static bool takes = false;
+		static bool takes = false, waves = false;
 		if (now_ms >= asked_at && g_her.rest.away_for + 1 >= g_her.rest.after())
 		{
 			asked_at = now_ms + 5000;
 			const bool was = takes;
-			takes = g_addon.rests();
+			takes = g_addon.rests(), waves = takes && g_addon.waves();
 			if (takes != was)
-				logf("her engine %s", takes ? "takes the rests" : "does not take the rests");
+				logf("her engine %s%s", takes ? "takes the rests" : "does not take the rests", waves ? ", and waves to him when he is back" : "");
 		}
+		p.waves = waves;
 		p.rests = takes && g_set.rest && g_set.follow;
 		g_her.rest.haste = g_set.rest_haste, g_her.rest.only = astra::rest::kind_of(g_set.rest_only);
 		if (p.rests && !cut)

@@ -13,7 +13,8 @@ constexpr double WALL_BACK = 0.36;   // m: her feet from the wall - her set's wa
 constexpr double WALL_WITHIN = 9.0;  // m: a wall this near her is one to rest at...
 constexpr double WALL_FLAT = 0.06;   // m: ...no less flat than this over her back (a shelf, a railing, a trunk are none)
 constexpr double LIE_ROOM = 0.75;    // m to each side of her feet
-constexpr int FLOOR_LOOKS = 16;      // spots near him looked at for one with room to sit
+constexpr int FLOOR_LOOKS = 16;      // spots near him in his picture looked at for one with room to sit...
+constexpr int FLOOR_SPOTS = 120;     // ...of so many tried at most
 constexpr int WALL_LOOKS = 12;
 constexpr size_t RAYS_MOST = 1500;   // in one search
 constexpr double BODY = 0.12;        // m: half as wide as her legs together
@@ -214,19 +215,29 @@ private:
 
 	/// Open floor to rest on, half turned to him, whichever way there is room: where she stands, else a spot near him she
 	/// walks straight to.
-	Reply find_floor(Place &out, bool lying)
+	/// Kind::Stand: a spot to stroll to, elsewhere.
+	Reply find_floor(Place &out, Kind what)
 	{
+		const bool lying = what == Kind::Lie;
 		const double nearer = std::max(him_.keep * 1.2, 1.0);
-		for (int i = 0; i <= FLOOR_LOOKS; ++i)
+		const double side = follow::picture_side(him_);
+		const bool stuck = what == Kind::Stand && (!follow::in_picture(him_, s_.x, s_.y) || follow::at_his_lens(s_, him_));
+		int looked = 0;
+		for (int i = 0; i <= FLOOR_SPOTS && looked <= FLOOR_LOOKS; ++i)
 		{
 			double x = s_.x, y = s_.y;
+			const bool round = stuck && (i > FLOOR_SPOTS / 2 || looked >= FLOOR_LOOKS / 2); // (none in it she can walk straight to)
+			const double all = round || him_.has_lens || !him_.has_eye ? 180.0 : side;
 			if (i > 0)
 			{
-				const double a = follow::range(s_, 0, 2 * follow::PI), r = follow::range(s_, nearer, std::max(nearer + 1, him_.roam_radius));
+				const double a = (him_.view + follow::range(s_, -all, all)) * follow::PI / 180, r = follow::range(s_, nearer, std::max(nearer + 1, him_.roam_radius));
 				x = him_.x + std::cos(a) * r, y = him_.y + std::sin(a) * r;
-				if (!clear_of_him(x, y) || !follow::stroll_in_picture(s_, him_, x, y))
+				if (!clear_of_him(x, y) || (!round && !follow::stroll_in_picture(s_, him_, x, y)))
 					continue;
 			}
+			if (!(round ? follow::round_him(s_, him_, x, y) : follow::in_picture(him_, x, y)) || (what == Kind::Stand && std::hypot(x - s_.x, y - s_.y) < 1.5))
+				continue;
+			++looked;
 			double z = 0;
 			Reply ok = floor_at(x, y, s_.z, 0.6, z); // (on the ground itself: she stands a little off it on a slope, a rug)
 			if (ok == Yes)
@@ -238,6 +249,8 @@ private:
 			if (ok == No)
 				continue;
 			const double to_him = std::atan2(him_.y - y, him_.x - x) * 180 / follow::PI;
+			if (what == Kind::Stand)
+				return out = { x, y, z, to_him, what }, Yes;
 			const double turn = follow::range(s_, 25, 55) * (follow::rand01(s_) < 0.5 ? -1 : 1);
 			for (double more : { 1.0, -1.0, 2.2, -2.2 })
 			{
@@ -302,7 +315,7 @@ private:
 			const double c = std::cos(slope), sn = std::sin(slope), ix = w.ux * c - w.uy * sn, iy = w.ux * sn + w.uy * c;
 			const double wx = bx + w.ux * (d1 + d2) / 2, wy = by + w.uy * (d1 + d2) / 2;
 			const double x = wx - ix * WALL_BACK * k, y = wy - iy * WALL_BACK * k;
-			if (std::hypot(x - him_.x, y - him_.y) > FAR_OFF * him_.wider || !clear_of_him(x, y))
+			if (std::hypot(x - him_.x, y - him_.y) > FAR_OFF * him_.wider || !clear_of_him(x, y) || !follow::in_picture(him_, x, y))
 				continue;
 			Ray back[9];
 			int n = 0;
@@ -379,6 +392,8 @@ private:
 	{
 		if (what_ == Kind::Camera)
 			return find_lens(out);
+		if (what_ == Kind::Stand)
+			return find_floor(out, what_);
 		const bool any = only_ == Kind::None;
 		auto wall = [&] {
 			bool tall = false;
@@ -389,8 +404,8 @@ private:
 		};
 		const bool lies = any ? follow::rand01(s_) < LIE_CHANCE : only_ == Kind::Lie;
 		auto floor = [&] {
-			const Reply r = lies ? find_floor(out, true) : No;
-			return r != No || only_ == Kind::Lie ? r : find_floor(out, false);
+			const Reply r = lies ? find_floor(out, Kind::Lie) : No;
+			return r != No || only_ == Kind::Lie ? r : find_floor(out, Kind::Floor);
 		};
 		if (!any)
 			return only_ == Kind::Wall || only_ == Kind::Lean ? wall() : floor();

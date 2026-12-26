@@ -135,6 +135,8 @@ struct Player
 	bool has_eye = false;
 	double view = 0, tilt = 0, eye_x = 0, eye_y = 0, eye_z = 0;
 	double half_tall = 0; // degrees from the middle of his picture to its lower edge; 0: not known
+	double half_wide = 0; // ...and to its side
+	bool waves = false;   // her engine takes `player_back`: she waves to him when he is back while she knocks
 	double over = 1.25; // he outruns her top speed: she may go this much past it, to stay with him (1: never past it)
 	// the game's word that her goal (nominal_spot) is blocked - a fence, a wall, a parked car - and where the nearest
 	// free one is: she heads there instead
@@ -600,17 +602,65 @@ inline bool stroll_in_picture(const Her &s, const Player &p, double x, double y)
 		std::min(std::hypot(s.x - p.lens_x, s.y - p.lens_y), LENS_CLEAR) - 0.05;
 }
 
+/// How far to a side of his view she is in his picture, whole (degrees).
+inline double picture_side(const Player &p)
+{
+	const double part = std::atan(rest::PICTURE * std::tan(std::min(p.half_wide, 85.0) * PI / 180.0)) * 180.0 / PI;
+	return p.half_wide > 0 ? std::clamp(part, rest::PICTURE_LEAST, rest::PICTURE_MOST) : LENS_IN;
+}
+
+/// How far to a side of his view (x, y) is (degrees), through whosever eyes it is.
+inline double off_view(const Player &p, double x, double y)
+{
+	return p.has_eye ? std::fabs(wrap180(std::atan2(y - p.eye_y, x - p.eye_x) * 180.0 / PI - p.view)) : 0;
+}
+inline bool in_picture(const Player &p, double x, double y) { return off_view(p, x, y) <= picture_side(p); }
+
+/// He stands and looks one way, and she is not where he looks: half way from where her strolls end to the picture's edge
+/// (at one line, his breath moved it past her and back).
+inline bool out_of_picture(const Her &s, const Player &p)
+{
+	const double side = picture_side(p);
+	return s.rest.watched() && off_view(p, s.x, s.y) > std::max((side + p.half_wide) / 2, side + 2);
+}
+
+/// She stands between the lens and him: every way into the picture leads through his personal space.
+inline bool at_his_lens(const Her &s, const Player &p)
+{
+	return p.has_lens && std::hypot(s.x - p.lens_x, s.y - p.lens_y) < LENS_CLEAR && std::hypot(p.x - p.lens_x, p.y - p.lens_y) >= LENS_CLEAR;
+}
+
+/// (x, y) is a step toward his picture where none leads straight into it: nearer it, or, from before his lens, aside.
+inline bool round_him(const Her &s, const Player &p, double x, double y)
+{
+	if (at_his_lens(s, p))
+		return std::hypot(x - p.lens_x, y - p.lens_y) >= LENS_CLEAR && std::hypot(x - p.x, y - p.y) <= p.keep + 2;
+	return off_view(p, x, y) <= off_view(p, s.x, s.y) - 20;
+}
+
 /// A spot to stroll to: around him, out of his personal space, within roam_radius, more often where he looks (60%:
-/// within 75° of it), at least 1.5 m from where she stands, in the picture (stroll_in_picture). Whether it is free and how to get there is the game's word
-/// (has_free_spot, find_way) on the next frames, as for any goal of hers.
+/// within 75° of it), at least 1.5 m from where she stands, in the picture (stroll_in_picture). While he stands and looks
+/// one way it is in his picture (rest::WATCHES); from behind his back, with him in between, she comes round him first.
+/// Whether it is free and how to get there is the game's word (has_free_spot, find_way) on the next frames, as for any
+/// goal of hers.
 inline bool pick_roam(Her &s, const Player &p)
 {
 	const double nearer = std::max(p.keep * 1.2, 1.0);
 	if (p.roam_radius <= nearer)
 		return false;
-	for (int i = 0; i < (p.has_lens ? 40 : 12); ++i)
+	const bool watched = s.rest.watched() && p.has_eye, out = out_of_picture(s, p);
+	s.rest.into = out ? s.rest.into + 1 : 0;
+	const bool framed = watched && s.rest.into <= rest::PICTURE_TRIES;
+	if (s.rest.into > rest::PICTURE_TRIES)
+		s.rest.into = rest::PICTURE_TRIES - 1; // any stroll now, and from there into it again
+	const bool stuck = (framed && out) || at_his_lens(s, p); // (or none in it she can walk straight to)
+	const double side = picture_side(p);
+	const int tries = stuck ? 200 : framed ? 80 : p.has_lens ? 40 : 12;
+	for (int i = 0; i < tries; ++i)
 	{
-		const double a = (p.yaw + (rand01(s) < 0.6 ? range(s, -75, 75) : range(s, -180, 180))) * PI / 180.0;
+		const bool round = stuck && i >= tries / 2;
+		const double a = framed && !p.has_lens && !round ? (p.view + range(s, -side, side)) * PI / 180.0 :
+			(p.yaw + (rand01(s) < 0.6 ? range(s, -75, 75) : range(s, -180, 180))) * PI / 180.0;
 		const double r = range(s, nearer, p.roam_radius);
 		const double x = p.x + std::cos(a) * r, y = p.y + std::sin(a) * r;
 		if (std::hypot(x - s.x, y - s.y) < 1.5)
@@ -621,7 +671,12 @@ inline bool pick_roam(Her &s, const Player &p)
 		const double u = std::clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / std::max(sl, 1e-6), 0.0, 1.0);
 		if (std::hypot(s.x + sx * u - p.x, s.y + sy * u - p.y) < std::min(std::hypot(s.x - p.x, s.y - p.y), p.keep + STROLL_CLEAR) - 0.05)
 			continue;
-		if (!stroll_in_picture(s, p, x, y))
+		if (round)
+		{
+			if (!round_him(s, p, x, y))
+				continue;
+		}
+		else if (!stroll_in_picture(s, p, x, y) || (framed && !in_picture(p, x, y)))
 			continue;
 		s.roam_x = x, s.roam_y = y;
 		s.roam_speed = range(s, STROLL_SLOWEST, STROLL_FASTEST) * p.pace_by;
@@ -671,17 +726,22 @@ inline bool rest_due(Her &s, const Player &p, double dt)
 	rest::State &r = s.rest;
 	if (r.phase == rest::Phase::Look)
 	{
-		if (r.away() && p.rest_now && (r.left -= dt) > 0)
+		if ((r.away() || r.looks_for == rest::Kind::Stand) && p.rest_now && (r.left -= dt) > 0)
 			return true; // the game has not answered yet
 		r.phase = rest::Phase::None;
 		return false;
 	}
-	if (!p.rests || !p.rest_now || !r.away())
+	if (!p.rests || !p.rest_now)
 		return false;
 	auto look = [&](rest::Kind what) {
 		r.phase = rest::Phase::Look, r.looks_for = what, r.left = rest::LOOK_FOR, ++r.looks;
 		return true;
 	};
+	const bool out = (out_of_picture(s, p) && r.into < rest::PICTURE_TRIES) || at_his_lens(s, p); // into his picture first
+	if (r.off_map && (out || !r.away()))
+		return r.off_map = false, look(rest::Kind::Stand);
+	if (out || !r.away())
+		return false;
 	auto play = [&] {
 		r.own = rest::OWN_EVERY / r.haste, r.visit_since = -1;
 		r.say(rest::token(rest::Kind::Play));
@@ -702,12 +762,16 @@ inline bool rest_due(Her &s, const Player &p, double dt)
 	return play();
 }
 
-/// One frame at her place: she steps into it and turns, is down, gets up. `leave`: he went off; `at_once`: he runs.
+/// One frame at her place: she steps into it and turns, is down, gets up. `leave`: he went off, or looks elsewhere;
+/// `at_once`: he runs. Back while she knocks at his lens, he is waved to first (her engine's `player_back`).
 inline void rest_frame(Her &s, const Player &p, double dt, bool leave, bool at_once)
 {
 	rest::State &r = s.rest;
 	const bool at_lens = r.to.kind == rest::Kind::Camera;
-	leave = leave || !p.rest_now || (at_lens && !r.away()); // (there she is in his way as soon as he is back)
+	const bool back = at_lens && !r.away(); // (there she is in his way as soon as he is)
+	const bool too_far = std::hypot(p.x - s.x, p.y - s.y) > p.follow_start; // (she comes along, waving or not)
+	const bool waves = back && p.waves && p.rest_now && !leave && !too_far;
+	leave = leave || !p.rest_now || back;
 	double mx = 0, my = 0;
 	r.left -= dt;
 	if (r.phase == rest::Phase::Back)
@@ -734,16 +798,18 @@ inline void rest_frame(Her &s, const Player &p, double dt, bool leave, bool at_o
 	{
 		if (leave || r.left <= 0)
 		{
-			r.say("rest_end");
-			r.phase = rest::Phase::Up, r.left = at_once ? 0 : rest::gets_up(r.to.kind);
+			r.say(waves ? "player_back" : "rest_end");
+			r.phase = rest::Phase::Up, r.waving = waves, r.left = at_once ? 0 : waves ? rest::WAVES_FOR : rest::gets_up(r.to.kind);
 		}
 	}
-	else if (at_once || r.left <= 0)
+	else if (at_once || r.left <= 0 || (r.waving && (!p.rest_now || too_far)))
 	{
 		begin_idle(s, true);
 		if (at_lens)
 			s.idle_left = 0.3; // a stroll, out of his face
 	}
+	else if (r.waving && std::hypot(p.eye_x - s.x, p.eye_y - s.y) > 0.35)
+		s.yaw = turn(s.yaw, std::atan2(p.eye_y - s.y, p.eye_x - s.x) * 180.0 / PI, rest::TURN_BACK * dt); // to his eyes
 	s.x += mx, s.y += my;
 	s.vx = mx / dt, s.vy = my / dt, s.speed = std::hypot(s.vx, s.vy);
 	s.acc = 0, s.heading = s.yaw * PI / 180.0;
@@ -1182,7 +1248,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 		s.rest.drop();
 	if (s.rest.resting())
 	{
-		rest_frame(s, p, dt, runs_off || flat > (going_away ? p.follow_start : leash), runs_off);
+		rest_frame(s, p, dt, runs_off || flat > (going_away ? p.follow_start : leash) || out_of_picture(s, p), runs_off);
 		s.z += (gz - s.z) * std::min(1.0, dt * 8);
 		return;
 	}
@@ -1209,7 +1275,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	if (p.way_stuck && !felt_way && s.done_left <= 0)
 	{
 		if (s.mode == Mode::Roam && !her_blocked)
-			begin_idle(s, false);
+			begin_idle(s, false), s.rest.off_map = true;
 		else if (s.mode != Mode::Idle || her_blocked)
 		{
 			s.put_running = ran;
@@ -1352,7 +1418,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			s.rest.to.round = false, s.roam_x = s.rest.to.x, s.roam_y = s.rest.to.y; // past him: on to it, not stopping
 		gx = p.has_free_spot && !to_rest ? p.free_x : s.roam_x, gy = p.has_free_spot && !to_rest ? p.free_y : s.roam_y;
 		const double dx = gx - s.x, dy = gy - s.y, d = std::hypot(dx, dy);
-		if (to_rest && d < 0.3)
+		if (to_rest && d < 0.3 && s.rest.to.kind != rest::Kind::Stand)
 		{
 			s.mode = Mode::Idle;
 			s.rest.phase = rest::Phase::Back, s.rest.left = rest::STEP_BACK_FOR, s.rest.still = 0;
@@ -1378,6 +1444,8 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			if (v > WALKING)
 				s.idle_left = std::max(s.idle_left, 1.5);
 			s.idle_left -= dt;
+			if (s.rest.into <= rest::PICTURE_TRIES && s.rest.playing <= 0 && out_of_picture(s, p))
+				s.idle_left = std::min(s.idle_left, 1.0);
 			if (s.idle_left <= 0 && s.since_turned < LOOK_BEFORE_STROLL)
 				s.idle_left = LOOK_BEFORE_STROLL - s.since_turned; // just turned to him: she looks at him a moment first
 			if (s.idle_left <= 0 && !rest_due(s, p, dt))

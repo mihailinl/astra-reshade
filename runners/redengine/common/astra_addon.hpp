@@ -71,11 +71,14 @@ struct Addon
 
 	/// Her engine does the rests now (the tokens rest_*): the add-on keeps a pipe of this name while it does
 	/// (include/astra_provider.h). Looked for, never read; seldom.
-	bool rests() const
+	bool rests() const { return sign(L"\\\\.\\pipe\\astra-provider-rests"); }
+	/// ...and takes `player_back`, raised instead of rest_end when he is back while she knocks: she waves to him.
+	bool waves() const { return sign(L"\\\\.\\pipe\\astra-provider-player-back"); }
+	bool sign(const wchar_t *name) const
 	{
 		if (!cue)
 			return false;
-		const HANDLE h = CreateFileW(L"\\\\.\\pipe\\astra-provider-rests", GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+		const HANDLE h = CreateFileW(name, GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
 		if (h != INVALID_HANDLE_VALUE)
 			return CloseHandle(h), true;
 		return GetLastError() != ERROR_FILE_NOT_FOUND;

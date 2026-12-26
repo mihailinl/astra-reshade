@@ -693,6 +693,25 @@ void present_mode(bool bound)
 		g_set.present >= 0 ? "of the tick before the newest by [camera] Present" : "still from the tick (timing only)");
 }
 
+/// The game's picture, width over height, as its window is now; looked at once a second.
+double picture_aspect(ULONGLONG now_ms)
+{
+	static double aspect = 16.0 / 9.0;
+	static HWND window = nullptr;
+	static ULONGLONG next = 0;
+	if (now_ms < next)
+		return aspect;
+	next = now_ms + 1000;
+	const HWND front = GetForegroundWindow();
+	DWORD of = 0;
+	if (front && GetWindowThreadProcessId(front, &of) && of == GetCurrentProcessId())
+		window = front;
+	RECT r{};
+	if (window && GetClientRect(window, &r) && r.right > 200 && r.bottom > 200)
+		aspect = double(r.right) / r.bottom;
+	return aspect;
+}
+
 /// The game's camera for this tick: handed over now, or kept for the Present callback ([camera] Present).
 void send_camera(const double eye[3], const float fwd[3], const float up[3], float fov)
 {
@@ -1024,10 +1043,10 @@ void rest_look(IScriptable *sq, const astra::follow::Player &p)
 		return;
 	const auto &r = g_her.rest;
 	if (r.phase == astra::rest::Phase::Walk)
-		logf("her rest: %s at (%.2f %.2f %.2f) yaw %.0f, %.1f m to go%s; %zu lines, %.2f ms a tick at most", astra::rest::token(r.to.kind), r.to.x, r.to.y, r.to.z,
+		logf("her rest: %s at (%.2f %.2f %.2f) yaw %.0f, %.1f m to go%s; %zu lines, %.2f ms a tick at most", r.to.kind == astra::rest::Kind::Stand ? "a stroll" : astra::rest::token(r.to.kind), r.to.x, r.to.y, r.to.z,
 			r.to.yaw, std::hypot(r.to.x - g_her.x, r.to.y - g_her.y), r.to.round ? " round him" : "", finder.search().cast(), worst_ms);
 	else
-		logf("her rest: no place for %s; %zu lines, %.2f ms a tick at most", r.looks_for == astra::rest::Kind::Camera ? "a visit" : "a rest",
+		logf("her rest: no place for %s; %zu lines, %.2f ms a tick at most", r.looks_for == astra::rest::Kind::Camera ? "a visit" : r.looks_for == astra::rest::Kind::Stand ? "a stroll" : "a rest",
 			finder.search().cast(), worst_ms);
 	worst_ms = 0;
 }
@@ -4132,18 +4151,21 @@ void tick()
 		p.view = std::atan2(look.y, look.x) * 180.0 / astra::follow::PI;
 		p.tilt = std::asin(std::clamp(double(look.z), -1.0, 1.0)) * 180.0 / astra::follow::PI;
 		p.half_tall = (g_set.fov_horizontal ? fov * 9 / 16 : fov) * g_set.fov_scale / 2;
+		p.half_wide = g_set.fov_horizontal ? fov * g_set.fov_scale / 2 :
+			std::atan(std::tan(p.half_tall * astra::follow::PI / 180.0) * picture_aspect(now_ms)) * 180.0 / astra::follow::PI;
 		p.rest_now = !(g_facts.ok[0] && g_facts.value[0] == kInCombat) && !(g_facts.ok[1] && g_facts.value[1] == 1) && !scene && !popup && !photo &&
 			!car_on_her && g_pet.phase == Pet::Phase::None;
 		static ULONGLONG asked_at = 0;
-		static bool takes = false;
+		static bool takes = false, waves = false;
 		if (now_ms >= asked_at && g_her.rest.away_for + 1 >= g_her.rest.after())
 		{
 			asked_at = now_ms + 5000;
 			const bool was = takes;
-			takes = g_addon.rests();
+			takes = g_addon.rests(), waves = takes && g_addon.waves();
 			if (takes != was)
-				logf("her engine %s", takes ? "takes the rests" : "does not take the rests");
+				logf("her engine %s%s", takes ? "takes the rests" : "does not take the rests", waves ? ", and waves to him when he is back" : "");
 		}
+		p.waves = waves;
 		p.rests = takes && g_set.rest && g_set.follow && sq && g_b.raycast;
 		g_her.rest.haste = g_set.rest_haste, g_her.rest.only = astra::rest::kind_of(g_set.rest_only);
 		if (p.rests && !photo)

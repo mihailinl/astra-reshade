@@ -28,6 +28,12 @@ constexpr double FAR_OFF = 10.0;  // m: the farthest from him she rests
 constexpr double STEP_BACK = 0.45, STEP_BACK_FOR = 4.0; // m/s: she steps back to her place, turning; s: at most so long
 constexpr double TURN_BACK = 160.0; // degrees/s
 constexpr double LOOK_FOR = 6.0;  // s the game may take to answer about places
+constexpr double WAVES_FOR = 4.8; // s: he came back while she knocked, and does not go: she waves to him, then steps aside
+
+// He stands this long without moving his view: she is where he sees her. Her strolls and her rests are in his picture -
+// this part of its half width, no less and no more than so many degrees to a side - and she comes into it when she is not.
+constexpr double WATCHES = 10.0, PICTURE = 0.8, PICTURE_LEAST = 15.0, PICTURE_MOST = 45.0;
+constexpr int PICTURE_TRIES = 6; // no way into it after so many strolls: any stroll
 
 // Before a lens (at her usual size): this far from it, or farther where a lens over her would see nothing of her - her feet
 // stay on the ground, so the top of her head is no lower than so many degrees under the middle of its picture.
@@ -77,6 +83,7 @@ enum class Kind
 	Lean,
 	Camera,
 	Play,
+	Stand, // no rest: a stroll, its way felt as a rest's is
 };
 
 inline const char *token(Kind k)
@@ -89,6 +96,7 @@ inline const char *token(Kind k)
 	case Kind::Lean: return "rest_lean";
 	case Kind::Camera: return "rest_camera";
 	case Kind::Play: return "rest_play";
+	case Kind::Stand:
 	case Kind::None: break;
 	}
 	return "";
@@ -125,8 +133,11 @@ struct State
 	bool known = false;
 	double again = 0, own = 0; // s until the next rest, the next thing of her own
 	double visit_since = -1;   // she means to visit his lens: since he had been away this long
+	int into = 0;              // her strolls into his picture that have not brought her there
+	bool off_map = false;      // the game knew no way for her last stroll: the next is felt out line by line
+	bool waving = false;       // Up: she waves to him before she goes
 	Phase phase = Phase::None;
-	Kind looks_for = Kind::None; // Look: Camera, or any rest (Floor)
+	Kind looks_for = Kind::None; // Look: Camera, Stand, or any rest (Floor)
 	int looks = 0;               // counts them: a new one is a new search
 	Place to;
 	double left = 0, still = 0, playing = 0;
@@ -144,6 +155,7 @@ struct State
 	}
 	double after() const { return AFTER / haste; }
 	bool away() const { return away_for >= after(); }
+	bool watched() const { return away_for >= WATCHES; }
 	/// She is at her place: follow.hpp does not walk her.
 	bool resting() const { return phase == Phase::Back || phase == Phase::Down || phase == Phase::Up; }
 	bool visiting() const { return phase == Phase::Walk && to.kind == Kind::Camera; }

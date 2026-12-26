@@ -547,6 +547,92 @@ struct Away
 	}
 };
 
+/// He looks `view` degrees round now, his camera `back` metres behind him (0: his own eyes).
+static void looks(Player &p, double view, double back)
+{
+	p.view = p.yaw = view;
+	p.eye_x = p.x - std::cos(view * PI / 180) * back, p.eye_y = p.y - std::sin(view * PI / 180) * back;
+}
+
+/// He stands and looks one way: she is in his picture, wherever she stood and wherever he turns, and stays in it. He is
+/// back while she knocks: she waves to him before she goes.
+static void watched(const Player &cp, const Player &w3)
+{
+	struct View
+	{
+		const char *name;
+		const Player &like;
+		double back;
+	};
+	for (const View &v : { View{ "his eyes", cp, 0 }, View{ "from behind", w3, 2.5 }, View{ "a camera pressed to his back", w3, 0.8 } })
+		for (bool off_map : { false, true })
+			for (double haste : { 1.0, 12.0 })
+			{
+				double out = 0, all = 0, longest = 0;
+				for (uint32_t seed = 1; seed <= 24; ++seed)
+				{
+					Away a(v.like, seed * 7127u);
+					a.p.waves = true, a.s.rest.haste = haste;
+					looks(a.p, 0, v.back);
+					a.run(3);
+					double stuck = 0, away = 0, now = 0;
+					for (int turn = 0; turn < 6; ++turn)
+					{
+						looks(a.p, turn * 137.0 + seed * 15, v.back);
+						for (double t = 0; t < 240; t += a.dt)
+						{
+							// nothing her last stroll could be told a way to
+							stuck = off_map && std::hypot(a.s.goal_x - a.s.x, a.s.goal_y - a.s.y) > 0.3 ? stuck + a.dt : 0;
+							a.p.has_way = off_map, a.p.way_x = a.s.x, a.p.way_y = a.s.y, a.p.way_stuck = stuck > 2;
+							if (a.p.way_stuck)
+								stuck = 0;
+							a.frame();
+							const bool off = off_view(a.p, a.s.x, a.s.y) > v.like.half_wide;
+							now = off ? now + a.dt : 0;
+							if (t > 30)
+								all += a.dt, out += off ? a.dt : 0, longest = std::max(longest, now), away += off;
+						}
+					}
+				}
+				std::printf("he stands, %s%s, x%.0f: out of the picture %.2f%% of the time from 30 s on, %.0f s at most\n", v.name, off_map ? ", no way known" : "", haste, 100 * out / all, longest);
+				CHECK(out < all * (haste > 1 ? 0.07 : 0.02), "%s: out of his picture %.1f%% of the time", v.name, 100 * out / all);
+			}
+	// back at the lens: he turns his view, runs off, walks off past where she comes along, or her engine knows no wave
+	for (const Player &like : { cp, w3 })
+		for (int what = 0; what < 4; ++what)
+			for (uint32_t seed = 1; seed <= 10; ++seed)
+			{
+				Away a(like, seed * 3571u);
+				a.p.waves = what != 3;
+				a.s.rest.only = astra::rest::Kind::Camera, a.s.rest.haste = 10;
+				CHECK(a.until("rest_camera", 120), "never at his lens");
+				a.run(2);
+				a.s.rest.haste = 1; // (no second visit in this run)
+				const double x = a.s.x, y = a.s.y;
+				if (what == 1)
+					a.walk(6, 0.6);
+				else if (what == 2)
+					a.p.view += 20, a.run(0.2), a.walk(1.5, 3.2);
+				else
+					a.p.view += 20, a.run(0.2);
+				const char *const want = what == 3 ? "rest_end" : "player_back"; // (that he runs is known a moment after he moved)
+				CHECK(a.said.back() == want, "way %d: said %s", what, a.said.back().c_str());
+				if (what == 1)
+					a.walk(6, 1.3);
+				if (what == 0)
+				{
+					a.run(4.4);
+					CHECK(std::hypot(a.s.x - x, a.s.y - y) < 1e-6 && a.s.speed == 0, "she went off waving: %.2f m", std::hypot(a.s.x - x, a.s.y - y));
+					CHECK(std::fabs(wrap180(std::atan2(a.p.eye_y - a.s.y, a.p.eye_x - a.s.x) * 180 / PI - a.s.yaw)) < 2, "she waves past him");
+					a.run(6);
+				}
+				else if (what == 2)
+					a.run(4); // (she has to get up first)
+				CHECK(std::hypot(a.s.x - x, a.s.y - y) > 0.3 || what == 3, "way %d: she stays: %.2f m", what, std::hypot(a.s.x - x, a.s.y - y));
+				CHECK(a.said.back() == want, "way %d: then %s", what, a.said.back().c_str());
+			}
+}
+
 static double off_angle(double a, double b) { return std::fabs(wrap180(a - b)); }
 
 /// While he is away from the keyboard: what, where, how often, and what ends it. `cp`: through his own eyes; `w3`: from
@@ -554,8 +640,8 @@ static double off_angle(double a, double b) { return std::fabs(wrap180(a - b)); 
 static void rests(Player cp, Player w3)
 {
 	using astra::rest::Kind;
-	cp.eye_z = 1.59, cp.view = cp.yaw = 0, cp.tilt = 0, cp.half_tall = 25.5;
-	w3.has_lens = true, w3.eye_x = -2.5, w3.eye_z = 1.92, w3.view = w3.yaw = 0, w3.tilt = -9.8, w3.half_tall = 33.5;
+	cp.eye_z = 1.59, cp.view = cp.yaw = 0, cp.tilt = 0, cp.half_tall = 25.5, cp.half_wide = 40.3;
+	w3.has_lens = true, w3.eye_x = -2.5, w3.eye_z = 1.92, w3.view = w3.yaw = 0, w3.tilt = -9.8, w3.half_tall = 33.5, w3.half_wide = 49.6;
 	int bad = 0;
 	// the place before a lens (RestLaw.LensAway's own cases)
 	CHECK(astra::rest::lens_away(1.0, 0, 1) == 0, "a lens under her chest has a place");
@@ -656,7 +742,7 @@ static void rests(Player cp, Player w3)
 				const size_t before = a.said.size();
 				const uint32_t what = seed % 4;
 				if (what == 0) // he walks off
-					a.walk(1.5, 8);
+					a.walk(1.5, 11);
 				else if (what == 1) // he runs off
 					a.walk(6, 4);
 				else if (what == 2) // a fight
@@ -678,7 +764,7 @@ static void rests(Player cp, Player w3)
 	{
 		Away a(cp, seed * 31u);
 		for (int i = -16; i <= 16; ++i)
-			a.room.boxes.push_back({ i * 0.35, -6, i * 0.35 + 0.1, 6, 0.5 });
+			a.room.boxes.push_back({ i * 0.35, -6, i * 0.35 + 0.1, 6, i % 2 ? 0.5 : 0.62 });
 		a.s.rest.only = seed % 2 ? Kind::Floor : Kind::Lie, a.s.rest.haste = 10;
 		a.run(120);
 		CHECK(a.said.empty(), "she sat down among the boxes");
@@ -729,6 +815,7 @@ static void rests(Player cp, Player w3)
 		CHECK(a.said.back() == "rest_end" && std::hypot(a.p.x - a.s.x, a.p.y - a.s.y) < 6, "carried off sitting");
 	}
 	(void)bad;
+	watched(cp, w3);
 }
 
 int main()
