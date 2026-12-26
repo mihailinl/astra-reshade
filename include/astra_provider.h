@@ -45,9 +45,6 @@
  * While her engine takes the rests (the tokens rest_floor, rest_lie, rest_wall, rest_lean, rest_camera, rest_play, rest_end) a
  * second pipe exists, \\.\pipe\astra-provider-rests: look whether it is there (opening it succeeds, or fails with anything but
  * "no such file") before sending any of them, and never read it.
- * A third, \\.\pipe\astra-provider-waves, in the same way, while her engine takes player_back: the player is back while she
- * stands before his lens (rest_camera), and she waves to him. Send it instead of rest_end and keep her there 4.8 s, facing
- * him, or take her along at once if he goes off.
  * S: a pipe cannot be asked, so the add-on writes what astra_provider_gather answers into a small file of the provider's.
  * The provider makes it, empty, under a name astra-gather<...>.txt (its absolute path, the game's own code page), and
  * names it once, before its first camera. It holds one record of 96 bytes: "<n> <state> <x> <y> <z> <n>" - state 1: act

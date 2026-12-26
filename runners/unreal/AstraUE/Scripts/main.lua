@@ -22,7 +22,7 @@ local M = {}
 
 M.PIPE = [[\\.\pipe\astra-provider]]
 M.RESTS_PIPE = M.PIPE .. "-rests"
-M.WAVES_PIPE = M.PIPE .. "-waves"
+M.WAVES_PIPE = M.PIPE .. "-player-back"
 M.SIZE_RECORD = 32              -- bytes: the one record of the file the add-on writes the player's size of her into (the Z line)
 M.GATHER_RECORD = 96            -- bytes: the one record of the file the add-on writes her star's place into (the S line)
 M.INTEGRATION = "astra.unreal"
@@ -1371,7 +1371,12 @@ function M.stroll_in_picture(s, p, x, y, ds)
     local along = (dx * lx + dy * ly) / l
     if not (d >= M.PICTURE_NEAR * ds and along / d >= math.cos(math.rad(M.PICTURE_IN))) then return false end
     if along > l and math.abs(dx * ly - dy * lx) / along < M.PICTURE_HIDES * ds then return false end
-    local sx, sy = x - s.x, y - s.y
+    return M.clears_lens(s, p, x, y, ds)
+end
+--- Whether her straight way to (x, y) keeps clear of a camera that is not his eyes.
+function M.clears_lens(s, p, x, y, ds)
+    if not M.filmed(p, ds) then return true end
+    local cx, cy, sx, sy = p.lens.x, p.lens.y, x - s.x, y - s.y
     local u = clamp(((cx - s.x) * sx + (cy - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
     return hypot(s.x + sx * u - cx, s.y + sy * u - cy) >= math.min(hypot(s.x - cx, s.y - cy), M.PICTURE_CLEAR * ds) - 5
 end
@@ -1390,16 +1395,38 @@ function M.in_sight(s, p, sees, x, y, z, up, ds)
     return sees(x, y, z + up * M.body(s)) ~= false
 end
 
---- For the log: of the time he stood, his view still (FRAMED_AFTER on), how long her chest was outside his picture
---- (s.off_view of s.watched, seconds), and the longest at once (s.off_most).
-function M.seen_step(s, p, dt)
-    if p.lens == nil or p.lens.tan_h == nil or p.lens.tan_v == nil or not s.placed or (s.away_for or 0) < M.FRAMED_AFTER then s.off_now = 0 return end
+--- Whether she is outside his picture as it is drawn: neither her chest nor her waist (her chest, sitting) is in it. nil:
+--- the picture is not known.
+function M.off_picture(s, p)
+    if p.lens == nil or p.lens.tan_h == nil or p.lens.tan_v == nil then return nil end
     local cy, sy = math.cos(math.rad(p.lens.yaw)), math.sin(math.rad(p.lens.yaw))
     local cp, sp = math.cos(math.rad(p.lens.pitch)), math.sin(math.rad(p.lens.pitch))
-    local dx, dy, dz = s.x - p.lens.x, s.y - p.lens.y, s.z + 90 * M.body(s) - p.lens.z
-    local along = dx * cy + dy * sy
-    local deep, up, side = along * cp + dz * sp, dz * cp - along * sp, dy * cy - dx * sy
-    local off = deep <= 0 or math.abs(side) > deep * p.lens.tan_h or math.abs(up) > deep * p.lens.tan_v
+    local dx, dy = s.x - p.lens.x, s.y - p.lens.y
+    local along, side = dx * cy + dy * sy, dy * cy - dx * sy
+    local function shows(tall)
+        local dz = s.z + tall * M.body(s) - p.lens.z
+        local deep, up = along * cp + dz * sp, dz * cp - along * sp
+        return deep > 0 and math.abs(side) <= deep * p.lens.tan_h and math.abs(up) <= deep * p.lens.tan_v
+    end
+    return not (shows(M.CHEST_STANDING) or shows(M.CHEST_SITTING))
+end
+
+--- Whether she is so far to a side that she is to come in: past the middle between where her strolls end and the edge of
+--- the picture (at the edge itself a step would send her back and forth), or outside it altogether.
+function M.to_come_in(s, p, ds)
+    local off = M.off_picture(s, p)
+    if off ~= false then return off end
+    local half = math.deg(math.atan(p.lens.tan_h))
+    local ends = math.min(half, M.filmed(p, ds) and M.PICTURE_IN or M.frame_half(p.lens.tan_h))
+    local a = math.deg(math.atan(s.y - p.lens.y, s.x - p.lens.x)) - p.lens.yaw
+    return math.abs((a + 540) % 360 - 180) > math.max(ends + 2, (ends + half) / 2)
+end
+
+--- For the log: of the time he stood, his view still (FRAMED_AFTER on), how long she was outside his picture
+--- (s.off_view of s.watched, seconds), and the longest at once (s.off_most).
+function M.seen_step(s, p, dt)
+    local off = s.placed and (s.away_for or 0) >= M.FRAMED_AFTER and M.off_picture(s, p)
+    if type(off) ~= "boolean" or (s.away_for or 0) < M.FRAMED_AFTER then s.off_now = 0 return end
     s.watched = (s.watched or 0) + dt
     s.off_now = off and (s.off_now or 0) + dt or 0
     if off then s.off_view, s.off_most = (s.off_view or 0) + dt, math.max(s.off_most or 0, s.off_now) end
@@ -1412,9 +1439,9 @@ end
 --- (M.framed): most spots are not, so more are drawn. Through his own eyes any other will do once FRAMED_LOOKS in it were
 --- no good, if she stands outside it already: he may look at a wall. And in sight (M.in_sight, of ROAM_LOOKS of them):
 --- with none in sight she takes the first rather than stand hidden, and stays where he sees her now. A wall on the way is
---- the sweep's (and the stuck rule's: the stroll just ends).
+--- the sweep's (and the stuck rule's: the stroll just ends). `only`: in the picture or nowhere (come_step).
 M.ROAM_LOOKS, M.FRAMED_LOOKS = 12, 6
-local function pick_roam(s, p, keep, roam_radius, ds)
+local function pick_roam(s, p, keep, roam_radius, ds, only)
     local nearer = math.max(keep * 1.2, 100 * ds)
     if roam_radius <= nearer then return false end
     local filmed, framed = M.filmed(p, ds), M.framed(s, p, ds)
@@ -1422,7 +1449,7 @@ local function pick_roam(s, p, keep, roam_radius, ds)
     local half = framed and M.frame_half(p.lens.tan_h) or 0
     local looks, hx, hy = 0, nil, nil -- (hx, hy: the first that was fit but for the sight)
     for i = 1, framed and 60 or filmed and 40 or 12 do
-        local inside = framed and (seen or (looks < M.FRAMED_LOOKS and i <= 40))
+        local inside = framed and (only or seen or (looks < M.FRAMED_LOOKS and i <= 40))
         local a = math.rad(inside and p.lens.yaw + range(s, -half, half)
             or p.yaw + (rand01(s) < 0.6 and range(s, -75, 75) or range(s, -180, 180)))
         local r = range(s, nearer, roam_radius)
@@ -1451,6 +1478,34 @@ local function pick_roam(s, p, keep, roam_radius, ds)
     s.roam_speed = stroll_pace(s)
     s.roam_left = math.max(10, 1.5 * hypot(s.roam_x - s.x, s.roam_y - s.y) / s.roam_speed + 4)
     return true
+end
+
+--- The way into his picture where he himself (or his camera) stands in it: a spot on a ring round him, as far on toward
+--- where he looks as her straight way there stays clear of both. False: there is none.
+local function way_round(s, p, keep, roam_radius, ds)
+    local nearer = math.max(keep * 1.2, 100 * ds)
+    if roam_radius <= nearer or p.lens == nil then return false end
+    local from, d = math.atan(s.y - p.y, s.x - p.x), hypot(s.x - p.x, s.y - p.y)
+    local on = (math.rad(p.lens.yaw) - from + math.pi) % TAU - math.pi
+    local side = on < 0 and -1 or 1
+    for step = 120, 40, -20 do
+        for _, way in ipairs({ side, -side }) do
+            local whole = way == side and math.abs(on) or TAU - math.abs(on)
+            for _, far in ipairs({ clamp(d, nearer, roam_radius), (nearer + roam_radius) / 2, roam_radius }) do
+                local a = from + way * math.rad(step)
+                local x, y = p.x + math.cos(a) * far, p.y + math.sin(a) * far
+                local sx, sy = x - s.x, y - s.y
+                local u = clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / math.max(sx * sx + sy * sy, 1e-6), 0, 1)
+                if math.rad(step) < whole and M.keeps_clear(hypot(s.x + sx * u - p.x, s.y + sy * u - p.y), d, keep, ds)
+                    and M.clears_lens(s, p, x, y, ds) then
+                    s.roam_x, s.roam_y, s.roam_speed = x, y, stroll_pace(s)
+                    s.roam_left = math.max(10, 1.5 * hypot(sx, sy) / s.roam_speed + 4)
+                    return true
+                end
+            end
+        end
+    end
+    return false
 end
 
 --- The speed (cm/s) she slows into a stop `left` cm on at: ARRIVE's, begun her gait's own lag (SPEED_TAU) earlier -
@@ -2203,6 +2258,25 @@ local function rest_step(s, dt, leave, at_once, big, lens)
     s.v, s.acc, s.heading = 0, 0, math.rad(s.yaw)
 end
 
+--- He has stood FRAMED_AFTER, his view still, and she is outside his picture: she comes into it now - not after the
+--- minutes of a rest he does not see, nor after the rest of a stand. Once for each time he stands (s.comes: false, yet to
+--- look; the legs she has left for it, COME_LEGS; nil, done), so that a picture with no room for her does not keep her
+--- walking: he looks at a wall, and after COME_LEGS tries she takes any stroll, and then her usual stands.
+M.COME_AFTER, M.COME_LEGS = 1.0, 6 -- s she stands before it; tries
+local function come_step(s, p, ds)
+    if s.away_for < M.FRAMED_AFTER then s.comes = false return end
+    if s.comes ~= false or s.mode == "follow" then return end
+    if not M.to_come_in(s, p, ds) then s.comes = nil return end
+    if s.mode == "roam" and M.in_view(s, p, s.roam_x, s.roam_y, ds) then return end -- (she is on her way there)
+    if s.mode == "rest" then
+        if s.rest_token == "rest_camera" and s.rest_phase == "down" then s.comes = nil return end -- (his lens is where she is)
+        if s.rest_phase == "back" then begin_idle(s, false) elseif s.rest_phase == "down" then s.rest_left = 0 end
+    elseif s.mode == "roam" then
+        begin_idle(s, false)
+    end
+    s.comes, s.come_waits, s.search = M.COME_LEGS, nil, nil
+end
+
 --- The cue lines of her rests since the last call ("T rest_floor\n"...), or "". Before M.puff_lines': a teleport's own
 --- cue comes last.
 function M.rest_lines(s)
@@ -2446,6 +2520,8 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
         visiting = false
     end
 
+    come_step(s, p, ds)
+
     -- too far, a floor apart: near him again, in a puff (each rule that puts her says so in the log: put_said)
     local tx, ty = p.x - s.x, p.y - s.y
     local flat = hypot(tx, ty)
@@ -2574,11 +2650,20 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
         if roam_radius > 0 then
             if v > walking then s.idle_left = math.max(s.idle_left, 1.5) end
             s.idle_left = s.idle_left - dt
+            if s.comes and not M.to_come_in(s, p, ds) then s.comes = nil end
+            if s.comes and not s.come_waits then s.idle_left = math.min(s.idle_left, M.COME_AFTER) end -- (come_step)
             if s.idle_left <= 0 and s.search == nil then
                 s.idle_left = math.max(0, M.LOOK_BEFORE_STROLL - (s.since_turned or M.LOOK_BEFORE_STROLL))
             end
             if s.idle_left <= 0 then
-                if pick_rest(s, p, sweep, z_of, keep, roam_radius, ds) ~= false then
+                if s.comes then
+                    local there = pick_roam(s, p, keep, roam_radius, ds, true)
+                    s.comes = not there and s.comes > 1 and s.comes - 1 or nil
+                    there = there or way_round(s, p, keep, roam_radius, ds)
+                        or s.comes == nil and pick_roam(s, p, keep, roam_radius, ds)
+                    s.come_waits = not there
+                    if s.come_waits then s.idle_left = range(s, 1, 2.5) else s.mode = "roam" end
+                elseif pick_rest(s, p, sweep, z_of, keep, roam_radius, ds) ~= false then
                     gx, gy = s.x, s.y -- (a wall to walk to: from the next frame; or she is still looking for one)
                 elseif pick_roam(s, p, keep, roam_radius, ds) then s.mode = "roam" else s.idle_left = range(s, 1, 2.5) end
             end
@@ -3077,6 +3162,7 @@ end
 --- The look from his camera (lx, ly, lz, her frame's) to a point: false when something of the level stands between, the
 --- pawn itself aside; true when nothing does, when the camera is inside something, or when the trace fails (trace_down
 --- says so).
+local look_skips_him, look_said = false, false
 local function look_from(pawn, lx, ly, lz)
     local skip = nil -- him, and what he holds (the actors he owns)
     return function(x, y, z)
@@ -3093,10 +3179,20 @@ local function look_from(pawn, lx, ly, lz)
         local hit = {}
         local ax, ay, az = M.to_world(M.frame, lx, ly, lz)
         local bx, by, bz = M.to_world(M.frame, x, y, z)
-        local ok, did = pcall(function()
-            return kismet:LineTraceSingle(pawn, { X = ax, Y = ay, Z = az }, { X = bx, Y = by, Z = bz }, M.TRACE_CHANNEL, false, skip, 0, hit,
-                true, NO_COLOR, NO_COLOR, 0.0)
-        end)
+        local function look()
+            return kismet:LineTraceSingle(pawn, { X = ax, Y = ay, Z = az }, { X = bx, Y = by, Z = bz }, M.TRACE_CHANNEL, false,
+                look_skips_him and { pawn } or skip, 0, hit, true, NO_COLOR, NO_COLOR, 0.0)
+        end
+        local ok, did = pcall(look)
+        if not ok and not look_skips_him then
+            log("the look from his eyes, past the %d actors he holds, threw (%s): past him alone from now on", #skip - 1, tostring(did))
+            look_skips_him, hit = true, {}
+            ok, did = pcall(look)
+        end
+        if not ok and not look_said then
+            look_said = true
+            log("the look from his eyes threw (%s): she takes every place for one he sees", tostring(did))
+        end
         return not (ok and did == true and hit.bStartPenetrating ~= true)
     end
 end
