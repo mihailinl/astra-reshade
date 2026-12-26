@@ -3823,6 +3823,7 @@ do
             o.way[#o.way + 1] = string.format("%.17g %.17g %.17g %.17g %s", s.x, s.y, s.yaw, s.speed, M.avatar_line(s))
             o.top, o.hurry, o.near = math.max(o.top, s.v or 0), math.max(o.hurry, s.hurry or 1), math.min(o.near, d)
             if v > 0 and t > 8 then o.far = math.max(o.far, d) end
+            if v > 0 and t > 15 then o.steady = math.max(o.steady or 0, d) end
             if s.mode == "roam" and (s.v or 0) > (o.stroll or 0) then o.stroll = s.v end
         end
         o.s = s
@@ -3840,17 +3841,19 @@ do
     check(half.way[1]:find(" 0.500\n", 1, true) ~= nil and twice.way[1]:find(" 2.000\n", 1, true) ~= nil, "her size: it is in the first placement, no easing before she is seen")
     check(twice.near >= 2 * M.KEEP - M.SPACE_GIVE and own.near < 2 * M.KEEP and half.near >= M.KEEP - M.SPACE_GIVE,
         string.format("her size: at 200 %% she keeps twice as far off, at 50 %% as far as ever (%.0f, %.0f, %.0f cm at the nearest)", own.near, half.near, twice.near))
-    check(half.hurry == M.HURRY and half.top > M.RUN_TOP * 0.5 and half.top <= M.RUN_TOP * 0.5 * M.HURRY + 0.01 and half.far < 1000 and half.s.teleports == 0,
+    check(half.hurry == M.HURRY and half.top > M.RUN_TOP * 0.5 and half.top <= M.RUN_TOP * 0.5 * M.HURRY + 0.01 and half.far < 500 and half.s.teleports == 0,
         string.format("her size: a small one hurries after him and stays with him (%.0f cm/s, %.0f cm off at most)", half.top, half.far))
     check(own.hurry == 1 and twice.hurry == 1, "her size: only a small one hurries")
     local quick, nearly = walk(0.5, 600, 30), walk(0.8, 500, 30)
     check(quick.top <= M.RUN_TOP * 0.5 * M.HURRY + 0.01 and nearly.top <= M.RUN_TOP + 0.01 and nearly.hurry <= 1.25 + 1e-9,
         string.format("her size: hurrying she is never faster than at 100 %% (%.0f cm/s at 80 %%)", nearly.top))
-    -- behind a player who walks on and on she is never put beside him: what she hurries from is her run, not her jog
-    for _, pace in ipairs({ 160, 250, 350 }) do
-        local long = walk(0.5, pace, 120)
-        check(long.s.teleports == 0 and long.far < 1000, string.format("her size: at 50 %% she keeps up with a walk of %d cm/s for two minutes (%d teleports, %.0f cm off at most)",
-            pace, long.s.teleports, long.far))
+    -- behind a player who walks on and on she is never put beside him, nor drops back and catches up over and over
+    for _, pace in ipairs({ 200, 250, 300, 350 }) do
+        for _, size in ipairs({ 0.5, 0.7, 0.85, 1 }) do
+            local long = walk(size, pace, 120)
+            check(long.s.teleports == 0 and long.steady <= 350, string.format("her size: at %.0f %% she keeps up with a walk of %d cm/s for two minutes (%d teleports, %.0f cm off at most)",
+                size * 100, pace, long.s.teleports, long.steady))
+        end
     end
     -- a corridor 5 m wide, he in its middle: the wide place beside him is in the wall
     local walls = function(_, y1, _, y2)

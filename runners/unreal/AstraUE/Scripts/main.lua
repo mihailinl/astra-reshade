@@ -1227,6 +1227,7 @@ M.SET_OF_FAR = 0.7              -- she sets off after him at most this part of t
 M.HURRY = 1.5                   -- left behind, a small one runs at most this much faster than her own run, and never
                                 -- faster than at 100 %...
 M.HURRY_EASE = 0.4              -- 1/s: ...coming and going by this much a second...
+M.HURRY_BESIDE = 0.85           -- ...and beside him too, while he goes faster than this part of her own run...
 M.HURRY_GAINS = 10.0            -- cm/s: ...and only when it gets her there: this much faster than he goes
 M.ROOM_EVERY = 0.25             -- s between looks whether there is room for a big one's place beside him
 M.ROOM_EASE = 1.0               -- 1/s: her distances shrink to the ordinary ones, and grow again, by this much a second
@@ -1279,8 +1280,9 @@ local function look_for_room(s, p, x, y, sweep, dt)
     s.no_room = sweep(p.x, p.y, x, y) and true or false
 end
 
---- Her run at a size below 100 % is slow, and he is as fast as ever: far behind him, she hurries till she is with him
---- again - only when that gets her there. After one who runs faster still she keeps her own pace, her legs no quicker
+--- Her run at a size below 100 % is slow, and he is as fast as ever: she hurries far behind him, till she is with him
+--- again, and beside him while he goes on faster than she can run - else she would drop behind, hurry and drop behind
+--- again, over and over. Only when that keeps her with him: after one who runs faster still she keeps her own pace, her legs no quicker
 --- than ever, and is put near him like anyone left too far behind. `run`: her own fastest pace, `rv`: his, `apart` how
 --- far he is; start, far: as M.wider_at's.
 function M.hurry_step(s, run, rv, apart, start, far, dt)
@@ -1290,7 +1292,7 @@ function M.hurry_step(s, run, rv, apart, start, far, dt)
         -- from twice where she sets off, all the way back to it
         if apart > math.min(2 * start, far / 2) then s.hurries = true
         elseif not (apart > start) then s.hurries = false end
-        if s.hurries and rv < run * most - M.HURRY_GAINS then want = most end
+        if (s.hurries or rv > M.HURRY_BESIDE * run) and rv < run * most - M.HURRY_GAINS then want = most end
     else
         s.hurries = false
     end
@@ -2187,8 +2189,12 @@ end
 local function top_speed(s, rv, flat, big)
     local k, set = s.scale or 1, M.pace_at(s.set or 1)
     if k > 1 then return math.min(math.max(700, math.min(rv + 100 * big, 875 * big)), M.RUN_TOP * k) * set * (s.hurry or 1) end
-    local hurry = s.hurry or 1
-    return (hurry == 1 and rv <= M.JOG_TO * set and flat <= M.JOG_NEAR * big * (s.wide or 1) and M.JOG or M.RUN_TOP) * k * set * hurry
+    local hurry, near = s.hurry or 1, flat <= M.JOG_NEAR * big * (s.wide or 1)
+    if hurry > 1 then
+        local top = M.RUN_TOP * k * set * hurry -- (beside him no faster than at 100 %)
+        return not s.hurries and near and rv <= M.JOG_TO and math.min(top, M.JOG * k) or top
+    end
+    return (rv <= M.JOG_TO * set and near and M.JOG or M.RUN_TOP) * k * set
 end
 
 --- One frame of her follow brain (follow.hpp's step, in UE centimetres). s: her state (any table: the fields she needs
