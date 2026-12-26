@@ -42,7 +42,7 @@ schema = 1
 [integration]
 id = "astra.unreal"
 name = "Astra for any Unreal Engine game"
-version = "0.3.5"
+version = "0.3.6"
 authors = ["mihailinl"]
 license = "MIT AND BSD-3-Clause AND CC0-1.0" # ours and UE4SS: MIT; ReShade: BSD-3-Clause; ReShade.fxh: CC0-1.0
 repo = "https://github.com/mihailinl/astra-reshade"
@@ -55,13 +55,15 @@ ru = "Astra появляется рядом с тобой в игре на Unrea
 # what changed in this release
 [integration.notes]
 en = """
-- Fixed: a game that runs on DirectX 12 could freeze for good while Astra was with you.
-- She strolls at a calmer pace while you stand still, and stands beside you longer in between.
-- When you stop she comes up to you at a walk, faster from further away."""
+- While you stand still, Astra strolls and rests where you can see her. Turn away, and she walks back into your view.
+- Run a short way off and stop: she comes to you on foot instead of flying as a star.
+- When you stay away long enough, she comes up close and knocks on the screen.
+- The size you set for her in Astra now fits her pace and her distances too, from 50 to 200 %."""
 ru = """
-- Исправлено: игра с DirectX 12 могла зависнуть насовсем, пока Astra рядом.
-- Пока ты стоишь, Astra спокойнее гуляет и дольше стоит рядом.
-- Когда ты останавливаешься, она подходит шагом, а издалека быстрее."""
+- Пока ты стоишь, Astra гуляет и отдыхает там, где ты её видишь. Отвернёшься — она сама придёт в кадр.
+- Если ты отбежал недалеко и остановился, она подходит пешком, а не летит звездой.
+- Когда тебя долго нет, она подходит вплотную и стучит в экран.
+- Размер от 50 до 200 % теперь меняет не только рост: шаг и расстояние до тебя подходят под него."""
 
 # What this integration asks of Astra: the [[config_writes]] row below hands it the avatar bridge's
 # ${bridge_token}, which only the "presentation" capability allows (the Workshop catalogue refuses a
