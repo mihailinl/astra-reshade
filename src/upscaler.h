@@ -33,6 +33,9 @@ namespace upscaler
 	/// Those of the evaluation that is under way, asked from inside it (her pass before the upscaler). Not known anywhere
 	/// else: the newest are of a picture before there.
 	upscaler_rules::Motion motion_now();
+	/// Those of the picture being presented, asked at the start of its Present (she is drawn over it there): known when the
+	/// game set them once for it and no upscaler took them.
+	upscaler_rules::Motion motion_shown();
 	/// Log the next events again, as after install (livetune's `retrace`: the first ones are a menu's).
 	void retrace();
 	/// One line for the overlay.

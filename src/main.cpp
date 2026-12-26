@@ -154,7 +154,8 @@ namespace
 
 	/// The engine link's frame - her placement and the newest camera out, the presented camera to the compositor -
 	/// once per frame: at the game's tonemapper when her pass is drawn there (pretone.cpp), else at Present.
-	void begin_frame_as(bool draws)
+	/// `shown`: asked at Present (she is drawn over the finished picture), not from inside the game's frame.
+	void begin_frame_as(bool draws, bool shown)
 	{
 		std::lock_guard<std::mutex> lock(g_frameLock);
 		if (g_frameBegun)
@@ -163,7 +164,7 @@ namespace
 		g_camerasAtBegin = provider::state().cameras.count();
 		provider::draws() = draws;
 		provider::CameraMoved &moved = provider::camera_moved();
-		const upscaler_rules::Motion m = draws ? upscaler::motion_now() : upscaler_rules::Motion();
+		const upscaler_rules::Motion m = !draws ? upscaler_rules::Motion() : shown ? upscaler::motion_shown() : upscaler::motion_now();
 		moved.known = m.known && g_bbHeight > 0;
 		if (moved.known)
 			std::memcpy(moved.rows, m.prev_clip, sizeof moved.rows), moved.aspect = float(g_bbWidth) / float(g_bbHeight);
@@ -172,7 +173,7 @@ namespace
 
 	void begin_frame()
 	{
-		begin_frame_as(true);
+		begin_frame_as(true, false);
 	}
 
 	/// At the start of Present, before ReShade renders its effects: her placement and the newest camera go to
@@ -250,7 +251,7 @@ namespace
 		}
 		since(mark);
 		// her pass is drawn within the frames, and this Present had none: a generated picture
-		begin_frame_as(g_sinceEarly > 8); // nothing if it ran at this frame's tonemapper
+		begin_frame_as(g_sinceEarly > 8, true); // nothing if it ran at this frame's tonemapper
 		g_linkMs += since(mark);
 		g_callbackMs += enginelink::stats().callback_ms;
 		{

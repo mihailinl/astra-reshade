@@ -980,6 +980,12 @@ namespace upscaler
 		return t_evaluating ? g_keep.motion_now() : upscaler_rules::Motion();
 	}
 
+	upscaler_rules::Motion motion_shown()
+	{
+		std::lock_guard<std::mutex> hold(g_lock);
+		return g_keep.motion_shown();
+	}
+
 	Jitter at_present(Jitter *previous)
 	{
 		std::lock_guard<std::mutex> hold(g_lock);

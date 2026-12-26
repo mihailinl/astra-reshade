@@ -329,7 +329,7 @@ ASTRA_PROVIDER_API int astra_provider_draws(void);
  * one about to be drawn), as the game tells its own upscaler. rows: four rows r of its matrix, prev[i] = dot(r[i], clip), both
  * in the game's clip space, without the jitter; aspect: the picture's width by its height. A provider that keeps the cameras
  * of its last frames finds the picture's among them by it: a game draws on another thread than it ticks, by none or by one
- * frame behind, and its frame numbers do not say which. 1: written; 0: not known (no Streamline upscaler ran for this
+ * frame behind, and its frame numbers do not say which. 1: written; 0: not known (the game told Streamline nothing of this
  * picture, a menu, the call is outside the callback's picture). Version 15. */
 ASTRA_PROVIDER_API int astra_provider_camera_moved(float rows[16], float *aspect);
 
