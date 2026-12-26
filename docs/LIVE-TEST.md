@@ -374,6 +374,22 @@ prefix is `compatdata/1643320`. Differences to expect:
 - its own camera manager subclass: AstraUE reads the final camera cache, so this should not matter; if her
   position is off only while aiming down sights, the FOV changes per frame — note it.
 
+## 0.3.4 on Windows: Satisfactory and ASTRONEER
+
+Windows 11, an NVIDIA card, 2560x1440, the release's own code installed and started by Astra's launcher (2026-12).
+
+| | Satisfactory (UE 5, DirectX 12) | ASTRONEER (UE 4.27, DirectX 11) |
+|---|---|---|
+| the effect builds, she stands, walks and runs beside the player | yes | yes |
+| the depth is the frame's own (`ReShade.log`, every 3000 frames) | 3000 of 3000 | - |
+| a quick swing of the view in tall grass: frames in 8 s in which she is seen through it | 13 with 0.3.3's code, 0 now | - |
+| her star beside a fast fall: off its even path at worst | - | 1.5 pixels (26.5 before #34) |
+| on a planet: she stands upright to the ground, put beside the player on a slope | - | yes |
+| the game's exit from its menu | clean, no crash report | clean, no crash report |
+
+Not seen: a rest right by a wall, her feet at a halt on bare ground, any game under Proton (only the loader, the effect's
+build and the exit, under Wine), Astra 0.2.8 with this version (read in the code only).
+
 ## Likely failure modes
 
 | symptom | cause | what to try |
@@ -381,10 +397,10 @@ prefix is `compatdata/1643320`. Differences to expect:
 | no `UE4SS.log` | proxy not loaded | `dwmapi=n,b` in launch options; `dwmapi.dll` beside the `-Shipping.exe` |
 | UE4SS log stops after scanning / game crashes at start | UE4SS's signature scan does not match this 5.6 build | send the log; a newer RE-UE4SS experimental build, or a custom game config from UE4SS's `zCustomGameConfigs` |
 | `[AstraUE] error (n): ...` | a UE call failed in this game | send the line |
-| no Add-ons tab in ReShade | a ReShade without add-on support | `dxgi.dll` must be ReShade 6.9.1 *Addon* (digest in `tools/pins.sh`) |
+| no Add-ons tab in ReShade | a ReShade without add-on support | `reshade/d3d_ReShade64.dll` in the profile must be ReShade 6.9.1 *Addon* (digest in `tools/pins.sh`) |
 | `pipe: cannot serve` | another game holds the pipe | close it |
 | `Provider: silent` but the pipe is connected | the game is in a menu or loading | get into gameplay |
 | she is offset sideways/vertically, or the wrong size | FOV axis or letterboxing | send the `[AstraUE] frame` line and a screenshot |
 | she swims on fast turns | wrong camera delay | the slider, step 3.3 |
 | `late` grows fast | her picture arrives too late | `wait for her picture` up to 8–10 ms; check the engine's own FPS |
-| the game's Vulkan mode (`-vulkan`) | ReShade's dxgi.dll does not hook Vulkan | run the game in DX12 (the default) |
+| the game's Vulkan mode (`-vulkan`) | our ReShade hooks DirectX only | run the game in DX12 (the default) |

@@ -134,6 +134,9 @@ struct recorded_draws
 	}
 };
 static recorded_draws s_recorded[64];
+// In place of the handle once the depth-stencil is destroyed: a list being recorded may still count into the entry, so nobody
+// else gets it before the counts start anew
+static constexpr uint64_t s_recorded_destroyed = UINT64_MAX;
 
 // The entry of a depth-stencil, a new one when it has none; null when all are taken (it is then not counted this frame)
 static recorded_draws *find_recorded(resource depth_stencil)
@@ -797,7 +800,7 @@ static void on_destroy_resource(device *device, resource resource)
 
 		for (recorded_draws &entry : s_recorded)
 			if (entry.depth_stencil.load(std::memory_order_relaxed) == resource.handle)
-				entry.depth_stencil.store(0, std::memory_order_relaxed);
+				entry.depth_stencil.store(s_recorded_destroyed, std::memory_order_relaxed);
 
 		// A backup resource is always created in D3D12 and Vulkan, so to find out if an effect runtime references this depth-stencil resource, can simply check if a backup resource was created for it
 		if (device_data->find_depth_stencil_backup(resource) != nullptr)
@@ -1166,7 +1169,7 @@ static void on_begin_render_effects(effect_runtime *runtime, command_list *cmd_l
 			for (const recorded_draws &entry : s_recorded)
 			{
 				const resource depth_stencil = { entry.depth_stencil.load(std::memory_order_relaxed) };
-				if (depth_stencil == 0)
+				if (depth_stencil == 0 || depth_stencil.handle == s_recorded_destroyed)
 					continue;
 				const auto it = current_depth_stencil_resources.find(depth_stencil);
 				if (it == current_depth_stencil_resources.end() || !same_kind(it->second.desc, selected_depth_stencil_info->desc))
@@ -1202,6 +1205,8 @@ static void on_begin_render_effects(effect_runtime *runtime, command_list *cmd_l
 			entry.vertices.store(0, std::memory_order_relaxed);
 			entry.drawcalls.store(0, std::memory_order_relaxed);
 			entry.drawcalls_indirect.store(0, std::memory_order_relaxed);
+			uint64_t destroyed = s_recorded_destroyed;
+			entry.depth_stencil.compare_exchange_strong(destroyed, 0, std::memory_order_relaxed);
 		}
 	}
 

@@ -191,6 +191,7 @@ static void test_gather()
 	for (const char *no : {"astra-gather-1.txt", "C:\\Temp\\notes.txt", "C:\\Temp\\astra-gather-1.exe", "\\\\host\\share\\astra-gather-1.txt",
 			 "C:\\Temp\\astra-gather-1.txt\\x", "C:\\Temp\\astra-gather-1:s.txt", ""})
 		CHECK(!file_ok(no));
+	CHECK(name_of("C:\\Users\\Someone\\Temp\\astra-gather-1.txt") == "astra-gather-1.txt" && name_of("Z:/tmp/a") == "a" && name_of("a").size() == 1 && name_of("").empty());
 }
 
 static void test_lines()
