@@ -1,11 +1,12 @@
 // Astra in The Witcher 3 (astra-reshade, runners/redengine/witcher3): every frame this hands the game's camera and the
-// player to AstraW3.addon64, through an array of 201 floats the provider finds in the game's memory by its first four
+// player to AstraW3.addon64, through an array of 292 floats the provider finds in the game's memory by its first four
 // values (a marker no game value has). The provider writes back where she stands ([28..30]); the script answers with
 // the ground's height there ([31], [32]). A new file only, no vanilla script overridden: it needs no Script Merger.
 //
-//  [0..3]   the marker 1234.5, -8765.25, 31337, -2718.0      [4]  the frame's number (first)   [95] the same (last)
+//  [0..3]   the marker 1234.5, -8765.25, 31337, -2717.75     [4]  the frame's number (first)   [95] the same (last)
 //           (the marker's last value names this layout: the 64-float one before her feet ended it with -2718.75, the one of 128
-//           before the kept records with -2718.5, the one of 200 before her size with -2718.25)
+//           before the kept records with -2718.5, the one of 200 before her size with -2718.25, the one of 201
+//           before the lines of her rests with -2718.0)
 //  [5..7]   camera position (world: metres, Z up)           [8..10] its forward   [11..13] its up   [14] GetFov()
 //  [15..17] the player's position   [18..20] his forward    [21..23] his velocity (m/s)
 //  [24]     flags: 1 paused, 2 loading screen, 4 dialogue or cutscene, 8 free camera, 16 on a horse, 32 in a boat,
@@ -39,6 +40,10 @@
 //  [96..199] the last four records, 26 floats each, record n in the place n % 4: its number, [5..27], [61], the number again;
 //           the newest is the next tick's, written at the end of this frame (AstraEarly)
 //  [200]    how much farther off Geralt she stands for the size the player gave her, 1 or more (written by the provider)
+//  [201]    how many straight lines the provider asks about (a place for her to sit or lie down), 8 at most, then 7 floats
+//           each: 0 her floor, 1 what is in her way, 2 a wall to lean on; its begin x, y, z; its end; then [258] the
+//           question's number
+//  the answer: [259..290] per line: 1 if it meets something, where (x, y, z); then [291] the question's number
 
 @addField(CR4Player)
 var astraOut : array<float>;
@@ -99,10 +104,10 @@ var astraPrevLooks : int;
 {
 	var i : int;
 
-	if (astraOut.Size() != 201)
+	if (astraOut.Size() != 292)
 	{
 		astraOut.Clear();
-		for (i = 0; i < 201; i += 1)
+		for (i = 0; i < 292; i += 1)
 		{
 			astraOut.PushBack(0.0);
 		}
@@ -110,7 +115,7 @@ var astraPrevLooks : int;
 	astraOut[0] = 1234.5;
 	astraOut[1] = -8765.25;
 	astraOut[2] = 31337.0;
-	astraOut[3] = -2718.0;
+	astraOut[3] = -2717.75;
 	astraGroundGroups.Clear();
 	astraGroundGroups.PushBack('Terrain');
 	astraGroundGroups.PushBack('Static');
@@ -131,7 +136,7 @@ var astraPrevLooks : int;
 	var seq : float;
 	var n, at : int;
 
-	if (astraOut.Size() != 201 || !theGame.GetWorld().GetCameraDirector())
+	if (astraOut.Size() != 292 || !theGame.GetWorld().GetCameraDirector())
 	{
 		return;
 	}
@@ -253,7 +258,7 @@ var astraPrevLooks : int;
 	var gt : GameTime;
 	var hit, nrm : Vector;
 
-	if (astraOut.Size() != 201)
+	if (astraOut.Size() != 292)
 	{
 		return;
 	}
@@ -337,6 +342,10 @@ var astraPrevLooks : int;
 	if (astraOut[91] != astraOut[92])
 	{
 		AstraGatherSpot(p);
+	}
+	if (astraOut[258] != astraOut[291])
+	{
+		AstraLines();
 	}
 	if (astraOut[36] != 0.0 || astraOut[37] != 0.0)
 	{
@@ -562,6 +571,52 @@ var astraPrevLooks : int;
 	}
 	astraOut[94] = said;
 	astraOut[92] = n;
+}
+
+// What each line meets first: the terrain and the static world for her floor and for a wall, anything solid for what is in
+// her way. A floor under water is none: nobody sits down in it.
+@addMethod(CR4Player) function AstraLines()
+{
+	var w : CWorld;
+	var q, v, hit, nrm : Vector;
+	var i, n, at, to : int;
+	var number : float;
+	var met : bool;
+
+	number = astraOut[258];
+	w = theGame.GetWorld();
+	n = Min((int)astraOut[201], 8);
+	for (i = 0; i < n; i += 1)
+	{
+		at = 202 + 7 * i;
+		to = 259 + 4 * i;
+		q = Vector(astraOut[at + 1], astraOut[at + 2], astraOut[at + 3], 1.0);
+		v = Vector(astraOut[at + 4], astraOut[at + 5], astraOut[at + 6], 1.0);
+		if (astraOut[at] == 1.0)
+		{
+			met = w.StaticTrace(q, v, hit, nrm);
+		}
+		else
+		{
+			met = w.StaticTrace(q, v, hit, nrm, astraGroundGroups);
+		}
+		if (met && astraOut[at] == 0.0 && w.GetWaterLevel(hit, true) > hit.Z + 0.05)
+		{
+			met = false;
+		}
+		if (met)
+		{
+			astraOut[to] = 1.0;
+			astraOut[to + 1] = hit.X;
+			astraOut[to + 2] = hit.Y;
+			astraOut[to + 3] = hit.Z;
+		}
+		else
+		{
+			astraOut[to] = 0.0;
+		}
+	}
+	astraOut[291] = number;
 }
 
 // The ground under one of her feet: the provider wrote the foot at [f..f+2], [f+3] 1 if it knows it. The answer at [a..]:

@@ -2078,6 +2078,8 @@ static void test_hello_rules()
 												   "\"inbox\":\"/home/u/x\"}");
 	CHECK((r.ring == Size{ 2560, 1440 }) && r.takes_want && r.bones_rev == 0 && !r.rests);
 	CHECK(hello_rules::read_reply("{\"t\":\"hello\",\"caps\":[\"want\",\"rest\"]}").rests);
+	CHECK(!hello_rules::read_reply("{\"t\":\"hello\",\"caps\":[\"want\",\"rest\"]}").player_back);
+	CHECK(hello_rules::read_reply("{\"t\":\"hello\",\"caps\":[\"rest\",\"player_back\"]}").player_back);
 	CHECK(!hello_rules::read_reply("{\"t\":\"hello\",\"caps\":[\"want\"],\"inbox\":\"\"rest\"\"}").rests);
 	r = hello_rules::read_reply("{\"t\":\"hello\",\"maxW\":1920,\"maxH\":1080,\"caps\":[\"views\",\"crop\"],\"inbox\":\"/home/u/\\\"want\\\"\"}");
 	CHECK((r.ring == Size{ 1920, 1080 }) && !r.takes_want);
@@ -2892,6 +2894,52 @@ static void test_upscaler_jitter()
 	k.constants(0, 13, 0.1f, 0.1f);
 	k.constants(0, 13, 0.2f, 0.2f);
 	CHECK(k.evaluated(0, 13) && k.present().x == 0.2f);
+	{ // the matrices of the evaluation under way: known until her pass has taken them, then a picture old
+		Keeper now;
+		Motion m;
+		m.known = true, m.prev_clip[0][3] = 0.5f;
+		now.constants(0, 20, 0.1f, 0.1f, m);
+		CHECK(!now.motion_now().known);
+		CHECK(now.evaluated(0, 20) && now.motion_now().known && now.motion_now().prev_clip[0][3] == 0.5f);
+		now.present();
+		CHECK(!now.motion_now().known && now.motion().known);
+		// no upscaler takes them: those of the picture being presented, when set once for it
+		CHECK(!now.motion_shown().known); // none since
+		m.prev_clip[0][3] = 0.25f;
+		now.constants(0, 21, 0.1f, 0.1f, m);
+		CHECK(now.motion_shown().known && now.motion_shown().prev_clip[0][3] == 0.25f && !now.motion_now().known);
+		now.present();
+		CHECK(!now.motion_shown().known); // the picture after it was told nothing of
+		now.constants(0, 22, 0.1f, 0.1f, m);
+		now.constants(0, 23, 0.1f, 0.1f, m);
+		CHECK(!now.motion_shown().known); // two pictures' (or two views'): which is this one's is not known
+		now.present();
+		now.constants(0, 24, 0.1f, 0.1f, m);
+		CHECK(now.evaluated(0, 24) && !now.motion_shown().known && now.motion_now().known); // an upscaler took them: its own way
+		now.present();
+		now.constants(0, 25, 0.1f, 0.1f);
+		CHECK(!now.motion_shown().known); // set, without matrices she can use
+		// a menu: presents that nothing is set for, then the first picture of the game again
+		for (int i = 0; i < 10; ++i)
+			{
+				now.present();
+				CHECK(!now.motion_shown().known);
+			}
+		now.constants(0, 26, 0.1f, 0.1f, m);
+		CHECK(now.motion_shown().known);
+		// a menu her effect does not run in (present() not called), the game setting them all the while: not known at first
+		now.constants(0, 27, 0.1f, 0.1f, m);
+		now.constants(0, 28, 0.1f, 0.1f, m);
+		CHECK(!now.motion_shown().known);
+		now.present();
+		now.constants(0, 29, 0.1f, 0.1f, m);
+		CHECK(now.motion_shown().known);
+		// an upscaler took a picture's, and the next one's are set already before its present: they are not this one's
+		now.present();
+		CHECK(now.evaluated(0, 29));
+		now.constants(0, 30, 0.1f, 0.1f, m);
+		CHECK(!now.motion_shown().known);
+	}
 	// FidelityFX, XeSS: the evaluation carries it
 	k.evaluated_with(kXess, 0.3f, -0.3f);
 	j = k.present();

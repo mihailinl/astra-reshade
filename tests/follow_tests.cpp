@@ -2,9 +2,12 @@
 // stroll about a player who stands, a walk after one who has only just set off, a trot after one who goes on, a run
 // only after one who runs, and a stop short of his personal space.
 #include "../runners/redengine/common/follow.hpp"
+#include "../runners/redengine/common/rest_places.hpp"
 
 #include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <vector>
 
 using namespace astra::follow;
 
@@ -444,6 +447,550 @@ static void sizes(const Player &cp, const Player &w3)
 	}
 }
 
+/// A room to rest in: walls as boxes, the floor at 0 but where a pit is. A game that casts lines at once, or a few a frame.
+struct Room
+{
+	struct Box
+	{
+		double x0, y0, x1, y1, top;
+	};
+	std::vector<Box> boxes;
+	double pit_x = 1e9; // no floor past it
+	struct Step
+	{
+		double x, z; // nearer him than x the ground is at z: the last one that holds
+	};
+	std::vector<Step> steps;
+	int a_frame = 64;
+	size_t cast = 0;
+
+	astra::rest::Hit meet(const astra::rest::Ray &r) const
+	{
+		astra::rest::Hit h;
+		const double dx = r.bx - r.ax, dy = r.by - r.ay, dz = r.bz - r.az;
+		const int n = std::max(1, int(std::sqrt(dx * dx + dy * dy + dz * dz) / 0.002));
+		for (int i = 0; i <= n; ++i)
+		{
+			const double k = double(i) / n, x = r.ax + dx * k, y = r.ay + dy * k, z = r.az + dz * k;
+			double ground = 0;
+			for (const Step &t : steps)
+				ground = x < t.x ? t.z : ground;
+			bool in = z <= ground && x < pit_x;
+			for (const Box &b : boxes)
+				in = in || (x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 && z <= b.top);
+			if (in)
+				return { true, x, y, z };
+		}
+		return h;
+	}
+	void answer(astra::rest::Finder &f, Her &s, const Player &p)
+	{
+		for (int left = a_frame; left > 0 && f.wants(s, p);)
+		{
+			std::vector<astra::rest::Hit> h;
+			for (const auto &r : f.search().asked())
+				if (left-- > 0)
+					h.push_back(meet(r));
+			cast += h.size();
+			f.search().answer(h.data(), h.size());
+		}
+	}
+};
+
+/// He is away: what she says to her set, frame by frame.
+struct Away
+{
+	Player p;
+	Her s;
+	Motion m;
+	Room room;
+	astra::rest::Finder finder;
+	std::vector<std::string> said;
+	double t = 0, dt = 1 / 60.0;
+	double moved_down = 0; // m she went between a rest's token and its end
+	double nearest = 1e9;
+	bool down = false;
+
+	Away(const Player &like, uint32_t seed) : p(like)
+	{
+		p.rests = true;
+		p.has_eye = true;
+		s.rng = seed;
+	}
+	void frame()
+	{
+		t += dt;
+		p.lens_x = p.eye_x, p.lens_y = p.eye_y;
+		room.answer(finder, s, p);
+		const double x = s.x, y = s.y;
+		const bool placed = s.placed;
+		step(s, p, m, dt, 0);
+		astra::rest::raise_rests(s.rest, [&](const char *token) {
+			said.push_back(token);
+			down = said.back() != "rest_end" && said.back() != "rest_play";
+		});
+		if (placed && down && s.vanish_left <= 0)
+			moved_down += std::hypot(s.x - x, s.y - y);
+		nearest = std::min(nearest, std::hypot(p.x - s.x, p.y - s.y));
+	}
+	void run(double seconds)
+	{
+		for (double end = t + seconds; t < end;)
+			frame();
+	}
+	bool until(const char *token, double seconds)
+	{
+		for (double end = t + seconds; t < end;)
+		{
+			frame();
+			if (!said.empty() && said.back() == token)
+				return true;
+		}
+		return false;
+	}
+	void walk(double speed, double seconds)
+	{
+		for (double end = t + seconds; t < end;)
+			p.x += speed * dt, p.eye_x += speed * dt, frame();
+	}
+};
+
+/// He looks `view` degrees round now, his camera `back` metres behind him (0: his own eyes).
+static void looks(Player &p, double view, double back)
+{
+	p.view = p.yaw = view;
+	p.eye_x = p.x - std::cos(view * PI / 180) * back, p.eye_y = p.y - std::sin(view * PI / 180) * back;
+}
+
+/// He stands and looks one way: she is in his picture, wherever she stood and wherever he turns, and stays in it. He is
+/// back while she knocks: she waves to him before she goes.
+static void watched(const Player &cp, const Player &w3)
+{
+	struct View
+	{
+		const char *name;
+		const Player &like;
+		double back;
+	};
+	for (const View &v : { View{ "his eyes", cp, 0 }, View{ "from behind", w3, 2.5 }, View{ "a camera pressed to his back", w3, 0.8 } })
+		for (bool off_map : { false, true })
+			for (double haste : { 1.0, 12.0 })
+			{
+				double out = 0, all = 0, longest = 0;
+				for (uint32_t seed = 1; seed <= 24; ++seed)
+				{
+					Away a(v.like, seed * 7127u);
+					a.p.waves = true, a.s.rest.haste = haste;
+					looks(a.p, 0, v.back);
+					a.run(3);
+					double stuck = 0, away = 0, now = 0;
+					for (int turn = 0; turn < 6; ++turn)
+					{
+						looks(a.p, turn * 137.0 + seed * 15, v.back);
+						for (double t = 0; t < 240; t += a.dt)
+						{
+							// nothing her last stroll could be told a way to
+							stuck = off_map && std::hypot(a.s.goal_x - a.s.x, a.s.goal_y - a.s.y) > 0.3 ? stuck + a.dt : 0;
+							a.p.has_way = off_map, a.p.way_x = a.s.x, a.p.way_y = a.s.y, a.p.way_stuck = stuck > 2;
+							if (a.p.way_stuck)
+								stuck = 0;
+							a.frame();
+							const bool off = off_view(a.p, a.s.x, a.s.y) > v.like.half_wide;
+							now = off ? now + a.dt : 0;
+							if (t > 30)
+								all += a.dt, out += off ? a.dt : 0, longest = std::max(longest, now), away += off;
+						}
+					}
+				}
+				std::printf("he stands, %s%s, x%.0f: out of the picture %.2f%% of the time from 30 s on, %.0f s at most\n", v.name, off_map ? ", no way known" : "", haste, 100 * out / all, longest);
+				CHECK(out < all * (haste > 1 ? 0.07 : 0.02), "%s: out of his picture %.1f%% of the time", v.name, 100 * out / all);
+			}
+	// the ground before his lens is not the one she comes from: how far off she stands goes by the ground there
+	for (const Player &like : { cp, w3 })
+		for (double rise : { -0.12, -0.04, 0.04, 0.12 })
+			for (bool step : { true, false })
+			{
+				int stood = 0;
+				for (uint32_t seed = 1; seed <= 8; ++seed)
+				{
+					Away a(like, seed * 7177u);
+					a.s.rest.only = astra::rest::Kind::Camera;
+					a.p.eye_z = like.has_lens ? 1.92 : 1.6, a.p.tilt = like.has_lens ? -9.8 : -12;
+					// up (or down) to it from 1.6 m before his eyes on, a step or a slope of 1 in 10
+					const double from = a.p.eye_x + 1.6;
+					for (int i = 0; i < (step ? 1 : 12); ++i)
+						a.room.steps.push_back({ step ? from : from - 0.1 * i, step ? rise : rise / 12 * (i + 1) });
+					while (a.t < 200 && a.s.rest.phase != astra::rest::Phase::Down)
+						a.frame();
+					if (a.s.rest.to.kind != astra::rest::Kind::Camera || a.s.rest.phase != astra::rest::Phase::Down)
+						continue;
+					++stood;
+					const double off = std::hypot(a.s.x - a.p.eye_x, a.s.y - a.p.eye_y), ground = a.s.rest.to.z;
+					const double right = astra::rest::lens_away(a.p.eye_z - ground, a.p.tilt, 1, a.p.half_tall);
+					CHECK(std::fabs(off - right) < 0.012, "%s, a %s of %.2f m: %.3f m from his lens, %.3f from the ground there", like.has_lens ? "w3" : "cp", step ? "step" : "slope", rise, off, right);
+				}
+				std::printf("before his lens, %s, a %s of %+.2f m: %d of 8 stood there\n", like.has_lens ? "w3" : "cp", step ? "step" : "slope", rise, stood);
+				CHECK(stood == 8 || (like.has_lens && rise < 0), "%d of 8", stood); // (lower still under that lens her hand does not reach it)
+			}
+	// he faces a wall a metre off and she is behind him: a few tries, then strolls as seldom as ever - and into his picture
+	// once he turns to where there is a way
+	{
+		int begun = 0, turned_to = 0;
+		const int runs = 24;
+		for (uint32_t seed = 1; seed <= runs; ++seed)
+		{
+			Away a(cp, seed * 7127u);
+			a.room.boxes = { { 1.0, -50, 1.2, 50, 3 } };
+			a.s.placed = true, a.s.x = -2.2, a.s.y = 0.3, a.s.yaw = 0;
+			double stuck = 0;
+			Mode was = a.s.mode;
+			const auto live = [&](double seconds, bool count) {
+				for (double end = a.t + seconds; a.t < end;)
+				{
+					const bool blocked = a.s.goal_x > 0.8 && std::hypot(a.s.goal_x - a.s.x, a.s.goal_y - a.s.y) > 0.3;
+					stuck = blocked ? stuck + a.dt : 0;
+					a.p.has_way = blocked, a.p.way_x = a.s.x, a.p.way_y = a.s.y, a.p.way_stuck = stuck > 2;
+					if (a.p.way_stuck)
+						stuck = 0;
+					a.frame();
+					begun += count && a.s.mode == Mode::Roam && was != Mode::Roam;
+					was = a.s.mode;
+				}
+			};
+			looks(a.p, 0, 0);
+			live(60, false);
+			live(240, true);
+			looks(a.p, 120, 0);
+			live(40, false);
+			turned_to += in_picture(a.p, a.s.x, a.s.y);
+		}
+		std::printf("he faces a wall: %.1f strolls a minute after the first; %d of %d in his picture 40 s after he turned\n", begun / (runs * 4.0), turned_to, runs);
+		CHECK(begun < runs * 4 * 5, "she paces behind him: %.1f strolls a minute", begun / (runs * 4.0));
+		CHECK(turned_to >= runs - 3, "%d of %d", turned_to, runs);
+	}
+	// back at the lens: he turns his view, runs off, walks off past where she comes along, or her engine knows no wave
+	for (const Player &like : { cp, w3 })
+		for (int what = 0; what < 4; ++what)
+			for (uint32_t seed = 1; seed <= 10; ++seed)
+			{
+				Away a(like, seed * 3571u);
+				a.p.waves = what != 3;
+				a.s.rest.only = astra::rest::Kind::Camera, a.s.rest.haste = 10;
+				CHECK(a.until("rest_camera", 120), "never at his lens");
+				a.run(2);
+				a.s.rest.haste = 1; // (no second visit in this run)
+				const double x = a.s.x, y = a.s.y;
+				if (what == 1)
+					a.walk(6, 0.6);
+				else if (what == 2)
+					a.p.view += 20, a.run(0.2), a.walk(1.5, 3.2);
+				else
+					a.p.view += 20, a.run(0.2);
+				const char *const want = what == 3 ? "rest_end" : "player_back"; // (that he runs is known a moment after he moved)
+				CHECK(a.said.back() == want, "way %d: said %s", what, a.said.back().c_str());
+				if (what == 1)
+					a.walk(6, 1.3);
+				if (what == 0)
+				{
+					a.run(4.4);
+					CHECK(std::hypot(a.s.x - x, a.s.y - y) < 1e-6 && a.s.speed == 0, "she went off waving: %.2f m", std::hypot(a.s.x - x, a.s.y - y));
+					CHECK(std::fabs(wrap180(std::atan2(a.p.eye_y - a.s.y, a.p.eye_x - a.s.x) * 180 / PI - a.s.yaw)) < 2, "she waves past him");
+					a.run(6);
+				}
+				else if (what == 2)
+					a.run(4); // (she has to get up first)
+				CHECK(std::hypot(a.s.x - x, a.s.y - y) > 0.3 || what == 3, "way %d: she stays: %.2f m", what, std::hypot(a.s.x - x, a.s.y - y));
+				CHECK(a.said.back() == want, "way %d: then %s", what, a.said.back().c_str());
+			}
+}
+
+static double off_angle(double a, double b) { return std::fabs(wrap180(a - b)); }
+
+/// Where a stroll of hers ends, by what he does: he stands and looks one way, he walks or turns, he faces a wall.
+static void strolls_end(const Player &cp, const Player &w3)
+{
+	for (const Player *like : { &cp, &w3 })
+		for (double off : { 0.0, 100.0, 180.0 }) // she stands so far off the middle of his view
+		{
+			const double back = like->has_lens ? 2.5 : 0;
+			int in[4] = {}, picked[4] = {};
+			for (uint32_t seed = 1; seed <= 400; ++seed)
+				for (int how = 0; how < 4; ++how)
+				{
+					Player p = *like;
+					p.has_eye = true;
+					looks(p, 0, back);
+					Her s;
+					s.rng = seed * 7127u, s.placed = true;
+					s.x = p.x + std::cos(off * PI / 180) * 2.6, s.y = p.y + std::sin(off * PI / 180) * 2.6;
+					// he walks or turns his view; has only just stopped; has stood; and has, but nothing in his picture was free
+					s.rest.away_for = how == 0 ? 0 : how == 1 ? 0.1 : 20, s.rest.into = how == 3 ? astra::rest::PICTURE_TRIES : 0;
+					if (pick_roam(s, p))
+						++picked[how], in[how] += in_picture(p, s.roam_x, s.roam_y);
+				}
+			CHECK(picked[0] > 300 && in[0] < picked[0] * 0.95, "%.0f: he walks: %d of %d strolls in his picture", off, in[0], picked[0]);
+			if (off < 1)
+				CHECK(picked[1] > 100 && in[1] == picked[1], "he stops, she in his picture: %d of %d strolls stay in it", in[1], picked[1]);
+			else // (else on her way round him)
+				CHECK(in[1] > in[0] || off > 150, "%.0f: he stops: %d of %d strolls lead into his picture", off, in[1], picked[1]);
+			CHECK(in[1] == in[2] && picked[1] == picked[2], "%.0f: a moment or 20 s: %d and %d", off, in[1], in[2]);
+			CHECK(off < 1 || (picked[3] > 300 && in[3] < picked[3] * 0.95), "%.0f: nothing free in it: %d of %d", off, in[3], picked[3]);
+		}
+}
+
+/// He has turned and stands: she is in his picture from 10 s on, soon and on a short way, wherever the turn left her - on
+/// open ground, facing a wall, with a wall to one side. Shut in with nowhere to stand in it, she does not pace about.
+static void turned(const Player &cp, const Player &w3)
+{
+	struct Scene
+	{
+		const char *name;
+		double ahead, left; // m from him to a wall across his view, and to one along it (his view after the turn)
+	};
+	for (const Player *like : { &cp, &w3 })
+		for (const Scene &c : { Scene{ "open ground", 1e9, 1e9 }, Scene{ "a wall 3 m ahead", 3, 1e9 }, Scene{ "a wall 1 m ahead", 1, 1e9 }, Scene{ "a wall to his left", 1e9, 1.2 }, Scene{ "a corner", 1, 1.2 } })
+			for (double by : { 90.0, -90.0, 180.0 })
+			{
+				const double back = like->has_lens ? 2.5 : 0, dt = 1 / 60.0;
+				double out = 0, all = 0, longest = 0, came = 0, nearest = 1e9, whole = 0;
+				int strolls = 0, never = 0, late = 0;
+				const int runs = 60;
+				const auto free = [&](double x, double y) { return x < c.ahead - 0.4 && y < c.left - 0.4; };
+				for (uint32_t seed = 1; seed <= runs; ++seed)
+				{
+					Away a(*like, seed * 7127u);
+					a.p.waves = true, a.dt = dt;
+					Mode was = a.s.mode;
+					const auto live = [&](double seconds, bool count) {
+						double now = 0, in_at = -1;
+						for (double t = 0; t < seconds; t += dt)
+						{
+							// a goal in a wall: the nearest free place to it (the navmesh), or one round him (a parked car's law)
+							double x = 0, y = 0;
+							nominal_spot(a.s, a.p, x, y);
+							a.p.has_free_spot = false;
+							if (!free(x, y) && like->has_lens)
+								a.p.has_free_spot = true, a.p.free_x = std::min(x, c.ahead - 0.45), a.p.free_y = std::min(y, c.left - 0.45);
+							else if (!free(x, y))
+								a.p.has_free_spot = free_spot_around(a.s, a.p, free, a.p.free_x, a.p.free_y);
+							a.frame();
+							if (!count)
+								continue;
+							strolls += a.s.mode == Mode::Roam && was != Mode::Roam, was = a.s.mode;
+							nearest = std::min(nearest, std::hypot(a.s.x - a.p.x, a.s.y - a.p.y));
+							const bool off = off_view(a.p, a.s.x, a.s.y) > like->half_wide;
+							in_at = in_at < 0 && !off ? t : in_at, whole += off ? dt : 0;
+							if (t < 10)
+								continue;
+							all += dt, out += off ? dt : 0, now = off ? now + dt : 0, longest = std::max(longest, now);
+						}
+						if (count)
+							came += in_at < 0 ? seconds : in_at, never += in_at < 0, late += in_at > 18;
+					};
+					if (c.ahead < 1e8)
+						a.room.boxes.push_back({ c.ahead, -50, c.ahead + 1, 50, 3 });
+					if (c.left < 1e8)
+						a.room.boxes.push_back({ -50, c.left, 50, c.left + 1, 3 });
+					looks(a.p, by, back), live(25 + seed * 0.37, false);
+					looks(a.p, 0, back), live(40, true);
+				}
+				std::printf("he turned %4.0f, %s, %-18s: out of the picture %4.1f%% of 40 s, %4.1f%% of the time from 10 s on, %4.1f s at most; in it after %4.1f s, after 18 s in %d of %d, never in %d; %.1f strolls a minute, %.2f m from him at least\n",
+					by, like->has_lens ? "w3" : "cp", c.name, 100 * whole / (runs * 40.0), 100 * out / all, longest, came / runs, late, runs, never, strolls * 60.0 / 40 / runs, nearest);
+				if (c.ahead > 1.5 && c.left > 1e8)
+				{
+					CHECK(never == 0, "she never came into his picture");
+					CHECK(std::fabs(by) > 90 || longest < 8, "out of it for %.1f s, he looking one way for 10 s and more", longest);
+				}
+				CHECK(nearest > 0.9, "%.2f m from him", nearest);
+			}
+}
+
+/// While he is away from the keyboard: what, where, how often, and what ends it. `cp`: through his own eyes; `w3`: from
+/// behind him.
+static void rests(Player cp, Player w3)
+{
+	using astra::rest::Kind;
+	cp.eye_z = 1.59, cp.view = cp.yaw = 0, cp.tilt = 0, cp.half_tall = 25.5, cp.half_wide = 40.3;
+	w3.has_lens = true, w3.eye_x = -2.5, w3.eye_z = 1.92, w3.view = w3.yaw = 0, w3.tilt = -9.8, w3.half_tall = 33.5, w3.half_wide = 49.6;
+	int bad = 0;
+	// the place before a lens (RestLaw.LensAway's own cases)
+	CHECK(astra::rest::lens_away(1.0, 0, 1) == 0, "a lens under her chest has a place");
+	CHECK(astra::rest::lens_away(1.6, -40, 1) == 0 && astra::rest::lens_away(1.6, 40, 1) == 0, "a tilted one has");
+	CHECK(astra::rest::lens_away(1.4, 0, 1) == 0.4 && std::fabs(astra::rest::lens_away(2.8, 0, 2) - 0.8) < 1e-9, "before his eyes");
+	CHECK(std::fabs(astra::rest::lens_away(1.9, -12, 1) - 0.6 / std::tan(39 * PI / 180)) < 1e-9, "from behind him: %.2f", astra::rest::lens_away(1.9, -12, 1));
+	// a lens whose picture is known has her face in it: V's eyes, the camera behind Geralt, a wide and a narrow one
+	struct Lens
+	{
+		double up, pitch, half;
+	};
+	for (const Lens &l : { Lens{ 1.59, 0.0, 25.5 }, Lens{ 1.92, -9.8, 33.5 }, Lens{ 1.59, -15.0, 25.5 }, Lens{ 1.59, 0.0, 40.0 } })
+	{
+		const double off = astra::rest::lens_away(l.up, l.pitch, 1, l.half), reach = std::hypot(off, l.up - 1.07);
+		const auto under = [&](double tall) { return l.half - l.pitch - std::atan((l.up - tall) / off) * 180 / PI; }; // degrees over the lower edge
+		CHECK(off >= 0.4 && reach < 1.21 && under(1.2) >= 0.99 && (under(1.1) > -0.01 || reach > 1.19), "from %.2f m over her: %.2f m off, %.2f m from her shoulder, face %.1f, eyes %.1f degrees in", l.up,
+			off, reach, under(1.1), under(1.2));
+	}
+	CHECK(astra::rest::lens_away(1.59, 0, 1, 10) == 0 && astra::rest::lens_away(1.92, -5, 1, 33.5) == 0 && astra::rest::lens_away(1.0, 0, 1, 30) == 0, "a scope, a lens far over her that looks level, or one under her chest has a place");
+	CHECK(astra::rest::lens_away(1.4, -10, 1, 40) == 0.4 && astra::rest::lens_away(1.4, 0, 1, 40) == 0.4 && std::fabs(astra::rest::lens_away(3.18, 0, 2, 25.5) - 2 * astra::rest::lens_away(1.59, 0, 1, 25.5)) < 1e-9, "near enough, and as she grows");
+	// a lens looking up: its lower edge over the level is no reason to stand far off, or not to come
+	CHECK(astra::rest::lens_away(1.1, 28, 1, 33.7) == 0.4 && astra::rest::lens_away(1.1, 28, 1, 27) == 0.4 && astra::rest::lens_away(1.1, 34, 1, 20) == 0, "a lens looking up: %.2f, %.2f, %.2f m",
+		astra::rest::lens_away(1.1, 28, 1, 33.7), astra::rest::lens_away(1.1, 28, 1, 27), astra::rest::lens_away(1.1, 34, 1, 20));
+	CHECK(std::fabs(astra::rest::lens_away(1.59, 0, 1, 25.5) - 1.027) < 0.002 && std::fabs(astra::rest::lens_away(1.92, -9.8, 1, 33.5) - 0.847) < 0.002, "V's eyes, the camera behind Geralt: %.3f, %.3f m",
+		astra::rest::lens_away(1.59, 0, 1, 25.5), astra::rest::lens_away(1.92, -9.8, 1, 33.5));
+
+	// how often, over an hour each
+	int sat = 0, own = 0, hours = 0, early = 0;
+	for (const Player &like : { cp, w3 })
+		for (uint32_t seed = 1; seed <= 12; ++seed)
+		{
+			Away a(like, seed * 7919u);
+			a.room.a_frame = like.has_lens ? 8 : 64;
+			double last_rest = -1e9;
+			size_t seen = 0;
+			for (int i = 0; i < 3600 * 60; ++i)
+			{
+				a.frame();
+				for (; seen < a.said.size(); ++seen)
+				{
+					const std::string &w = a.said[seen];
+					early += a.t < astra::rest::AFTER;
+					if (w == "rest_camera" || w == "rest_play")
+						++own;
+					else if (w != "rest_end")
+					{
+						++sat;
+						CHECK(a.t - last_rest >= astra::rest::EVERY - 0.1, "a rest %.0f s after the one before", a.t - last_rest);
+						last_rest = a.t;
+					}
+				}
+			}
+			++hours;
+			CHECK(a.moved_down < 1e-6, "she slid %.3f m while down", a.moved_down);
+		}
+	std::printf("away: %d hours, %.1f rests and %.1f things of her own an hour\n", hours, double(sat) / hours, double(own) / hours);
+	CHECK(early == 0, "%d before he was away", early);
+	CHECK(sat > hours * 4 && own > hours * 2, "too seldom: %d and %d in %d hours", sat, own, hours);
+
+	// each kind, in a room with a wall on every side and a box in it
+	for (const Player &like : { cp, w3 })
+		for (Kind k : { Kind::Floor, Kind::Lie, Kind::Wall, Kind::Lean, Kind::Camera, Kind::Play })
+			for (uint32_t seed = 1; seed <= 20; ++seed)
+			{
+				Away a(like, seed * 104729u);
+				a.room.boxes = { { -6, 5, 6, 5.3, 3 }, { -6, -5.3, 6, -5, 3 }, { 6, -5.3, 6.3, 5.3, 3 }, { -6.3, -5.3, -6, 5.3, 3 }, { 2, 2, 3, 3, 0.6 } };
+				a.room.a_frame = like.has_lens ? 8 : 64;
+				a.s.rest.only = k, a.s.rest.haste = 10;
+				const char *const word = astra::rest::token(k);
+				if (!a.until(word, 120))
+				{
+					++bad;
+					CHECK(false, "%s %u: never (filmed %d): %d looks, phase %d mode %d her (%.2f %.2f) to (%.2f %.2f) for %.1f", word, seed, like.has_lens, a.s.rest.looks,
+						int(a.s.rest.phase), int(a.s.mode), a.s.x, a.s.y, a.s.rest.to.x, a.s.rest.to.y, a.s.rest.away_for);
+					continue;
+				}
+				const auto &to = a.s.rest.to;
+				if (k == Kind::Wall || k == Kind::Lean)
+				{
+					const double left = std::min({ 5 - std::fabs(a.s.y), 6 - std::fabs(a.s.x) });
+					CHECK(std::fabs(left - 0.36) < 0.02, "%s %u: her feet %.2f m from the wall", word, seed, left);
+					const double away_yaw = 5 - std::fabs(a.s.y) < 6 - std::fabs(a.s.x) ? (a.s.y > 0 ? -90 : 90) : (a.s.x > 0 ? 180 : 0);
+					CHECK(off_angle(a.s.yaw, away_yaw) < 2, "%s %u: she faces %.0f, the wall is behind %.0f", word, seed, a.s.yaw, away_yaw);
+				}
+				if (k == Kind::Camera)
+				{
+					const double off = std::hypot(a.s.x - a.p.eye_x, a.s.y - a.p.eye_y);
+					CHECK(std::fabs(off - astra::rest::lens_away(a.p.eye_z, a.p.tilt, 1, a.p.half_tall)) < 0.02 && off >= 0.39, "before his lens %.2f m off", off);
+					CHECK(off_angle(a.s.yaw, 180) < 1, "she looks past it: %.0f", a.s.yaw);
+					CHECK(!like.has_lens || (a.s.x < a.p.x - 0.25 && a.nearest > 0.6), "through him: %.2f m", a.nearest);
+				}
+				if (k != Kind::Play)
+				{
+					CHECK(std::hypot(a.s.x - to.x, a.s.y - to.y) < 0.01 && a.s.speed == 0, "not at her place");
+					CHECK(!(a.s.x > 1.7 && a.s.x < 3.3 && a.s.y > 1.7 && a.s.y < 3.3), "%s in the box", word);
+				}
+				a.run(1);
+				const size_t before = a.said.size();
+				const uint32_t what = seed % 4;
+				if (what == 0) // he walks off
+					a.walk(1.5, 11);
+				else if (what == 1) // he runs off
+					a.walk(6, 4);
+				else if (what == 2) // a fight
+					a.p.rest_now = false, a.run(6);
+				else // he turns his head
+					a.p.view += 20, a.p.eye_x += 0, a.run(3);
+				const bool ends = k == Kind::Play ? what == 2 : (what != 3 || k == Kind::Camera);
+				CHECK(!ends || (a.said.size() > before && a.said[before] == "rest_end" && !a.s.rest.resting()), "%s %u: way %u did not end it (%s, phase %d, %.1f m)", word, seed, what,
+					a.said.back().c_str(), int(a.s.rest.phase), std::hypot(a.p.x - a.s.x, a.p.y - a.s.y));
+				CHECK(ends || k == Kind::Play || a.s.rest.phase == astra::rest::Phase::Down, "%s %u: a look of his ended it", word, seed);
+				if (what < 2)
+					a.run(12);
+				if (what < 2)
+					CHECK(std::hypot(a.p.x - a.s.x, a.p.y - a.s.y) < 12, "%s %u: she stayed behind, %.1f m", word, seed, std::hypot(a.p.x - a.s.x, a.p.y - a.s.y));
+				CHECK(a.moved_down < 1e-6, "%s %u: she slid %.3f m", word, seed, a.moved_down);
+			}
+	// (boards all of one height, 0.35 m apart, would be a floor to the rays: these are not level)
+	// nowhere: a floor with a pit all round, clutter everywhere, a lens in a corner - she strolls as ever, and says nothing
+	for (uint32_t seed = 1; seed <= 10; ++seed)
+	{
+		Away a(cp, seed * 31u);
+		for (int i = -16; i <= 16; ++i)
+			a.room.boxes.push_back({ i * 0.35, -6, i * 0.35 + 0.1, 6, 0.4 + 0.11 * ((i + 16) * 3 % 5) }); // (no two lids near at one height: a comb of two passed for a floor in one run of nine)
+		a.s.rest.only = seed % 2 ? Kind::Floor : Kind::Lie, a.s.rest.haste = 10;
+		a.run(120);
+		CHECK(a.said.empty(), "she sat down among the boxes");
+		CHECK(a.s.rest.looks > 2, "she did not look");
+	}
+	// her engine does not take them: never asked, and she walks as ever
+	{
+		Away a(cp, 5);
+		a.p.rests = false;
+		World w(cp, 60, 5);
+		a.run(600);
+		CHECK(a.said.empty() && a.s.rest.looks == 0, "asked an engine that has none");
+	}
+	// the game's map of ways knows no way from where she stands (a place at a fence): she walks to her rest all the same
+	for (const Player &like : { cp, w3 })
+		for (Kind k : { Kind::Floor, Kind::Camera })
+			for (uint32_t seed = 1; seed <= 10; ++seed)
+			{
+				Away a(like, seed * 613u);
+				a.s.rest.only = k, a.s.rest.haste = 10;
+				double stuck = 0;
+				for (int i = 0; i < 120 * 60 && !a.s.rest.resting(); ++i)
+				{
+					stuck = std::hypot(a.s.goal_x - a.s.x, a.s.goal_y - a.s.y) > 0.3 ? stuck + 1.0 / 60 : 0;
+					a.p.has_way = true, a.p.way_x = a.s.x, a.p.way_y = a.s.y, a.p.way_stuck = stuck > 2;
+					if (a.p.way_stuck)
+						stuck = 0;
+					a.run(1.0 / 60);
+				}
+				CHECK(a.s.rest.resting(), "%s %u: she did not get there (filmed %d)", astra::rest::token(k), seed, like.has_lens);
+			}
+	// a pit two metres off: nobody sits over it
+	for (uint32_t seed = 1; seed <= 20; ++seed)
+	{
+		Away a(cp, seed * 977u);
+		a.room.pit_x = 2.0;
+		a.s.rest.only = seed % 2 ? Kind::Floor : Kind::Lie, a.s.rest.haste = 10;
+		if (a.until(astra::rest::token(a.s.rest.only), 120))
+			CHECK(a.s.x < 2.0 - 0.35, "she sat at the pit's edge: %.2f", a.s.x);
+	}
+	// she is put elsewhere while down: her rest ends first
+	{
+		Away a(cp, 3);
+		a.s.rest.only = Kind::Floor, a.s.rest.haste = 10;
+		CHECK(a.until("rest_floor", 120), "never");
+		a.p.x += 60, a.p.eye_x += 60;
+		a.run(2);
+		CHECK(a.said.back() == "rest_end" && std::hypot(a.p.x - a.s.x, a.p.y - a.s.y) < 6, "carried off sitting");
+	}
+	(void)bad;
+	watched(cp, w3);
+	strolls_end(cp, w3);
+	turned(cp, w3);
+}
+
 int main()
 {
 	// the walk up to him: slow near him, a brisk walk to 6 m, faster past it, a jog at most (the same numbers as Unity's)
@@ -740,6 +1287,7 @@ int main()
 		}
 	gathers();
 	sizes(cp, w3);
+	rests(cp, w3);
 	std::printf(g_fail ? "follow tests: %d bad\n" : "follow tests: ok, %d bad\n", g_fail);
 	return g_fail ? 1 : 0;
 }

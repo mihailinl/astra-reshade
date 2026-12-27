@@ -14,6 +14,8 @@
 // position, her facing, her velocity and speed - her animation set decides walk or run.
 #pragma once
 
+#include "rest.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -126,6 +128,15 @@ struct Player
 	double jog = 0, far_off = 10;
 	// her size as the player set it (Sized::fit): what her own paces go by, and how much farther off she stands
 	double pace_by = 1, wider = 1;
+	double her_scale = 1; // ...and how big she is, 1: her usual size
+	// her rests while he is away (rest.hpp). `rests`: her engine takes them. `rest_now`: nothing goes on that she would sit
+	// through - a fight, a talk. His view, whosever eyes it is from: its bearing, how far up it looks, where from
+	bool rests = false, rest_now = true;
+	bool has_eye = false;
+	double view = 0, tilt = 0, eye_x = 0, eye_y = 0, eye_z = 0;
+	double half_tall = 0; // degrees from the middle of his picture to its lower edge; 0: not known
+	double half_wide = 0; // ...and to its side
+	bool waves = false;   // her engine takes `player_back`: she waves to him when he is back while she knocks
 	double over = 1.25; // he outruns her top speed: she may go this much past it, to stay with him (1: never past it)
 	// the game's word that her goal (nominal_spot) is blocked - a fence, a wall, a parked car - and where the nearest
 	// free one is: she heads there instead
@@ -200,6 +211,7 @@ struct Her
 	double beside_x = 0, beside_y = 0, beside_him_x = 0, beside_him_y = 0, beside_for = 0;
 	bool held = false; // she stands where she was put to gather (Gather): no walk of hers until her engine is done
 	bool let_go = false; // ...and it is, this frame: he walks on already, so she comes along at once
+	rest::State rest;    // what she does while he is away
 };
 
 /// His trail: where he walked, a point every TRAIL_STEP metres, the newest TRAIL_MAX of them. He got through there, so
@@ -542,6 +554,7 @@ inline bool free_spot_around(const Her &s, const Player &p, Free is_free, double
 /// She stops where she is and stands about (a car she got out of, a game's own pause of her).
 inline void halt(Her &s)
 {
+	s.rest.drop();
 	s.vx = s.vy = s.speed = 0;
 	s.mode = Mode::Idle;
 	s.turning = false;
@@ -551,6 +564,7 @@ inline void halt(Her &s)
 
 inline void begin_idle(Her &s, bool look_around)
 {
+	s.rest.drop();
 	s.mode = Mode::Idle;
 	s.turning = false;
 	s.idle_left = range(s, STAND_SHORTEST, STAND_LONGEST);
@@ -588,17 +602,66 @@ inline bool stroll_in_picture(const Her &s, const Player &p, double x, double y)
 		std::min(std::hypot(s.x - p.lens_x, s.y - p.lens_y), LENS_CLEAR) - 0.05;
 }
 
+/// How far to a side of his view she is in his picture, whole (degrees).
+inline double picture_side(const Player &p)
+{
+	const double part = std::atan(rest::PICTURE * std::tan(std::min(p.half_wide, 85.0) * PI / 180.0)) * 180.0 / PI;
+	return p.half_wide > 0 ? std::clamp(part, rest::PICTURE_LEAST, rest::PICTURE_MOST) : LENS_IN;
+}
+
+/// How far to a side of his view (x, y) is (degrees), through whosever eyes it is.
+inline double off_view(const Player &p, double x, double y)
+{
+	return p.has_eye ? std::fabs(wrap180(std::atan2(y - p.eye_y, x - p.eye_x) * 180.0 / PI - p.view)) : 0;
+}
+inline bool in_picture(const Player &p, double x, double y) { return off_view(p, x, y) <= picture_side(p); }
+
+/// She is not where he looks: half way from where her strolls end to the picture's edge (at one line, his breath moved it
+/// past her and back).
+inline bool off_picture(const Her &s, const Player &p)
+{
+	const double side = picture_side(p);
+	return off_view(p, s.x, s.y) > std::max((side + p.half_wide) / 2, side + 2);
+}
+/// ...and he has stood so long, looking one way: she comes into it.
+inline bool out_of_picture(const Her &s, const Player &p) { return s.rest.watched() && off_picture(s, p); }
+
+/// She stands between the lens and him: every way into the picture leads through his personal space.
+inline bool at_his_lens(const Her &s, const Player &p)
+{
+	return p.has_lens && std::hypot(s.x - p.lens_x, s.y - p.lens_y) < LENS_CLEAR && std::hypot(p.x - p.lens_x, p.y - p.lens_y) >= LENS_CLEAR;
+}
+
+/// (x, y) is a step toward his picture where none leads straight into it: nearer it, or, from before his lens, aside.
+inline bool round_him(const Her &s, const Player &p, double x, double y)
+{
+	if (at_his_lens(s, p))
+		return std::hypot(x - p.lens_x, y - p.lens_y) >= LENS_CLEAR && std::hypot(x - p.x, y - p.y) <= p.keep + 2;
+	return off_view(p, x, y) <= off_view(p, s.x, s.y) - 20;
+}
+
 /// A spot to stroll to: around him, out of his personal space, within roam_radius, more often where he looks (60%:
-/// within 75° of it), at least 1.5 m from where she stands, in the picture (stroll_in_picture). Whether it is free and how to get there is the game's word
-/// (has_free_spot, find_way) on the next frames, as for any goal of hers.
+/// within 75° of it), at least 1.5 m from where she stands, in the picture (stroll_in_picture). While he stands and looks
+/// one way it is in his picture, from the first moment on: one begun before rest::WATCHES led her behind his back, and she
+/// was out of it for 22 s. From there, with him in between, she comes round him first.
+/// Whether it is free and how to get there is the game's word (has_free_spot, find_way) on the next frames, as for any
+/// goal of hers.
 inline bool pick_roam(Her &s, const Player &p)
 {
 	const double nearer = std::max(p.keep * 1.2, 1.0);
 	if (p.roam_radius <= nearer)
 		return false;
-	for (int i = 0; i < (p.has_lens ? 40 : 12); ++i)
+	const bool calm = s.rest.away_for > 0 && p.has_eye, out = calm && off_picture(s, p);
+	s.rest.into = out_of_picture(s, p) ? s.rest.into + 1 : 0;
+	const bool framed = calm && s.rest.into <= rest::PICTURE_TRIES;
+	const bool stuck = (framed && out) || at_his_lens(s, p); // (or none in it she can walk straight to)
+	const double side = picture_side(p);
+	const int tries = stuck ? 200 : framed ? 80 : p.has_lens ? 40 : 12;
+	for (int i = 0; i < tries; ++i)
 	{
-		const double a = (p.yaw + (rand01(s) < 0.6 ? range(s, -75, 75) : range(s, -180, 180))) * PI / 180.0;
+		const bool round = stuck && i >= tries / 2;
+		const double a = framed && !p.has_lens && !round ? (p.view + range(s, -side, side)) * PI / 180.0 :
+			(p.yaw + (rand01(s) < 0.6 ? range(s, -75, 75) : range(s, -180, 180))) * PI / 180.0;
 		const double r = range(s, nearer, p.roam_radius);
 		const double x = p.x + std::cos(a) * r, y = p.y + std::sin(a) * r;
 		if (std::hypot(x - s.x, y - s.y) < 1.5)
@@ -609,7 +672,12 @@ inline bool pick_roam(Her &s, const Player &p)
 		const double u = std::clamp(((p.x - s.x) * sx + (p.y - s.y) * sy) / std::max(sl, 1e-6), 0.0, 1.0);
 		if (std::hypot(s.x + sx * u - p.x, s.y + sy * u - p.y) < std::min(std::hypot(s.x - p.x, s.y - p.y), p.keep + STROLL_CLEAR) - 0.05)
 			continue;
-		if (!stroll_in_picture(s, p, x, y))
+		if (round)
+		{
+			if (!round_him(s, p, x, y))
+				continue;
+		}
+		else if (!stroll_in_picture(s, p, x, y) || (framed && !in_picture(p, x, y)))
 			continue;
 		s.roam_x = x, s.roam_y = y;
 		s.roam_speed = range(s, STROLL_SLOWEST, STROLL_FASTEST) * p.pace_by;
@@ -617,6 +685,137 @@ inline bool pick_roam(Her &s, const Player &p)
 		return true;
 	}
 	return false;
+}
+
+/// She strolls off, or, with nowhere to go, stands on a little.
+inline void stroll(Her &s, const Player &p)
+{
+	if (pick_roam(s, p))
+		s.mode = Mode::Roam;
+	else
+		s.idle_left = range(s, 1, 2.5);
+}
+
+/// The game found her a place to rest at: she walks there.
+inline void rest_take(Her &s, const Player &p, const rest::Place &to)
+{
+	rest::State &r = s.rest;
+	if (r.phase != rest::Phase::Look)
+		return;
+	if (to.kind == rest::Kind::Camera)
+		r.own = rest::OWN_EVERY / r.haste, r.visit_since = -1;
+	r.to = to, r.phase = rest::Phase::Walk;
+	s.mode = Mode::Roam;
+	s.roam_x = to.round ? to.by_x : to.x, s.roam_y = to.round ? to.by_y : to.y;
+	s.roam_speed = range(s, STROLL_SLOWEST, STROLL_FASTEST) * p.pace_by;
+	const double way = std::hypot(s.roam_x - s.x, s.roam_y - s.y) + std::hypot(to.x - s.roam_x, to.y - s.roam_y);
+	s.roam_left = (to.round ? 1.5 : 1.0) * way / s.roam_speed + 4;
+}
+
+/// There is none: she strolls.
+inline void rest_none(Her &s, const Player &p)
+{
+	if (s.rest.phase != rest::Phase::Look)
+		return;
+	s.rest.phase = rest::Phase::None;
+	stroll(s, p);
+}
+
+/// A stroll is due: what she takes up instead, if anything (AstraUE's pick_rest). True: no stroll now.
+inline bool rest_due(Her &s, const Player &p, double dt)
+{
+	rest::State &r = s.rest;
+	if (r.phase == rest::Phase::Look)
+	{
+		if ((r.away() || r.looks_for == rest::Kind::Stand) && p.rest_now && (r.left -= dt) > 0)
+			return true; // the game has not answered yet
+		r.phase = rest::Phase::None;
+		return false;
+	}
+	if (!p.rests || !p.rest_now)
+		return false;
+	auto look = [&](rest::Kind what) {
+		r.phase = rest::Phase::Look, r.looks_for = what, r.left = rest::LOOK_FOR, ++r.looks;
+		return true;
+	};
+	const bool out = (out_of_picture(s, p) && r.into < rest::PICTURE_TRIES) || at_his_lens(s, p); // into his picture first
+	if (r.off_map && (out || !r.away()))
+		return r.off_map = false, look(rest::Kind::Stand);
+	if (out || !r.away())
+		return false;
+	auto play = [&] {
+		r.own = rest::OWN_EVERY / r.haste, r.visit_since = -1;
+		r.say(rest::token(rest::Kind::Play));
+		s.idle_left = r.playing = rest::PLAY_FOR;
+		return true;
+	};
+	if (r.only != rest::Kind::None)
+		return r.only == rest::Kind::Play ? play() : look(r.only == rest::Kind::Camera ? r.only : rest::Kind::Floor);
+	const double roll = rand01(s);
+	if (roll < rest::REST_CHANCE)
+		return r.again <= 0 && look(rest::Kind::Floor);
+	if (roll >= rest::REST_CHANCE + rest::OWN_CHANCE || r.away_for < rest::OWN_AFTER / r.haste || r.own > 0)
+		return false;
+	if (rand01(s) < rest::CAMERA_CHANCE && r.visit_since < 0)
+		r.visit_since = r.away_for;
+	if (r.visit_since >= 0 && r.away_for - r.visit_since <= rest::VISIT_WAITS / r.haste)
+		return look(rest::Kind::Camera);
+	return play();
+}
+
+/// One frame at her place: she steps into it and turns, is down, gets up. `leave`: he went off, or looks elsewhere;
+/// `at_once`: he runs. Back while she knocks at his lens, he is waved to first (her engine's `player_back`).
+inline void rest_frame(Her &s, const Player &p, double dt, bool leave, bool at_once)
+{
+	rest::State &r = s.rest;
+	const bool at_lens = r.to.kind == rest::Kind::Camera;
+	const bool back = at_lens && !r.away(); // (there she is in his way as soon as he is)
+	const bool too_far = std::hypot(p.x - s.x, p.y - s.y) > p.follow_start; // (she comes along, waving or not)
+	const bool waves = back && p.waves && p.rest_now && !leave && !too_far;
+	leave = leave || !p.rest_now || back;
+	double mx = 0, my = 0;
+	r.left -= dt;
+	if (r.phase == rest::Phase::Back)
+	{
+		const double dx = r.to.x - s.x, dy = r.to.y - s.y, d = std::hypot(dx, dy);
+		const double go = std::min(d, rest::STEP_BACK * p.pace_by * dt);
+		if (d > 1e-6)
+			mx = dx / d * go, my = dy / d * go;
+		s.yaw = turn(s.yaw, r.to.yaw, rest::TURN_BACK * dt);
+		const bool there = d - go < 0.005 && std::fabs(wrap180(r.to.yaw - s.yaw)) < 0.5;
+		r.still = there ? r.still + dt : 0;
+		if (leave || r.left <= 0)
+			begin_idle(s, false);
+		else if (r.still > rest::STILL)
+		{
+			r.phase = rest::Phase::Down;
+			r.say(rest::token(r.to.kind));
+			r.left = at_lens ? rest::VISIT_FOR : range(s, rest::SHORTEST, rest::LONGEST) / std::min(r.haste, 4.0);
+			if (!at_lens)
+				r.again = rest::EVERY / r.haste;
+		}
+	}
+	else if (r.phase == rest::Phase::Down)
+	{
+		if (leave || r.left <= 0)
+		{
+			r.say(waves ? "player_back" : "rest_end");
+			r.phase = rest::Phase::Up, r.waving = waves, r.left = at_once ? 0 : waves ? rest::WAVES_FOR : rest::gets_up(r.to.kind);
+		}
+	}
+	else if (at_once || r.left <= 0 || (r.waving && (!p.rest_now || too_far)))
+	{
+		begin_idle(s, true);
+		if (at_lens)
+			s.idle_left = 0.3; // a stroll, out of his face
+	}
+	else if (r.waving && std::hypot(p.eye_x - s.x, p.eye_y - s.y) > 0.35)
+		s.yaw = turn(s.yaw, std::atan2(p.eye_y - s.y, p.eye_x - s.x) * 180.0 / PI, rest::TURN_BACK * dt); // to his eyes
+	s.x += mx, s.y += my;
+	s.vx = mx / dt, s.vy = my / dt, s.speed = std::hypot(s.vx, s.vy);
+	s.acc = 0, s.heading = s.yaw * PI / 180.0;
+	s.goal_x = s.x, s.goal_y = s.y;
+	s.bracing = s.turning = false;
 }
 
 /// She is at (x, y) on height z now, facing him, standing.
@@ -648,6 +847,7 @@ inline void put(Her &s, const Player &p, double x, double y, double z)
 /// `appear`, at the appear spot beside him as he is then.
 inline void begin_teleport(Her &s, bool appear, double x, double y, double z)
 {
+	s.rest.drop();
 	s.puffs_out++;
 	s.vanish_left = VANISH;
 	s.done_left = 0; // an arrival still settling: its teleport_done would cut this vanishing puff short
@@ -1039,30 +1239,57 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 		begin_teleport(s, true, 0, 0, 0);
 		return;
 	}
+	s.rest.watch(dt, v <= WALKING && p.rest_now, p.view, p.tilt, p.x, p.y);
+	const bool going_away = s.walking > WALKING_FOR && (s.pvx * tx + s.pvy * ty) > 0;
+	double leash = std::max(p.follow_start, p.roam_radius + 1);
+	if (s.rest.phase == rest::Phase::Walk || s.rest.resting())
+		leash = std::max(leash, (rest::FAR_OFF + 1) * p.wider); // (a rest may be farther off than her strolls)
+	const bool runs_off = going_away && std::hypot(s.rvx, s.rvy) > p.run_off;
+	if (s.held)
+		s.rest.drop();
+	if (s.rest.resting())
+	{
+		rest_frame(s, p, dt, runs_off || flat > (going_away ? p.follow_start : leash) || out_of_picture(s, p), runs_off);
+		s.z += (gz - s.z) * std::min(1.0, dt * 8);
+		return;
+	}
+	if (s.rest.phase == rest::Phase::Walk && (!p.rest_now || (s.rest.visiting() && !s.rest.away())))
+		begin_idle(s, false); // something goes on; or he is back, and she was on her way into his face
+	if (s.rest.playing > 0)
+	{
+		s.rest.playing = s.mode == Mode::Idle ? s.rest.playing - dt : 0;
+		if (!p.rest_now && s.rest.playing > 0)
+			s.rest.playing = 0, s.idle_left = 1.5, s.rest.say("rest_end");
+	}
+	// on her way to a rest the game has said that her way is clear; and before his lens she is in his personal space of her
+	// own will: he is not there
+	const bool her_blocked = p.her_blocked && s.rest.phase != rest::Phase::Walk;
+	const bool visiting = s.rest.visiting();
+	// (and the search felt that very way line by line: the game's map of ways may not know the place - ground at a fence
+	// that it leaves out is no way in or out by it, and there she stayed after her first rest)
+	const bool felt_way = s.rest.phase == rest::Phase::Walk;
+
 	// no way to her goal for STUCK_TIME (or none out of the car or wall she stands in): put at it - the free spot the
 	// game found - or a stroll just ends. Not while her arrival settles (PUFF_DONE): what the game says of a blocked
 	// spot then may still be of the place she left - read so, it put her elsewhere again 2-4 times in half a second,
 	// each in a puff of its own, and each new puff out cut the one before short (Cyberpunk, 2026-12-06)
-	if (p.way_stuck && s.done_left <= 0)
+	if (p.way_stuck && !felt_way && s.done_left <= 0)
 	{
-		if (s.mode == Mode::Roam && !p.her_blocked)
-			begin_idle(s, false);
-		else if (s.mode != Mode::Idle || p.her_blocked)
+		if (s.mode == Mode::Roam && !her_blocked)
+			begin_idle(s, false), s.rest.off_map = true;
+		else if (s.mode != Mode::Idle || her_blocked)
 		{
 			s.put_running = ran;
 			if (p.has_free_spot)
 				begin_teleport(s, false, p.free_x, p.free_y, p.z);
 			else
-				begin_teleport(s, p.her_blocked, nx, ny, p.z);
+				begin_teleport(s, her_blocked, nx, ny, p.z);
 			return;
 		}
 	}
 
 	// she comes along when he WALKS AWAY past follow_start; while he stands she may be as far as her strolls take her
 	// (plus a step) before she comes back
-	const bool going_away = s.walking > WALKING_FOR && (s.pvx * tx + s.pvy * ty) > 0;
-	const double leash = std::max(p.follow_start, p.roam_radius + 1);
-	const bool runs_off = going_away && std::hypot(s.rvx, s.rvy) > p.run_off;
 	if (s.held)
 	{
 		// gathering: she stands and turns to him, whatever he does
@@ -1070,9 +1297,10 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			begin_idle(s, false);
 		s.idle_left = std::max(s.idle_left, 1.0);
 	}
-	else if (s.mode != Mode::Follow && !p.her_blocked &&
+	else if (s.mode != Mode::Follow && !her_blocked &&
 		(runs_off || (s.let_go && s.walking > WALKING_FOR) || flat > (going_away ? p.follow_start : leash)))
 	{
+		s.rest.drop();
 		s.mode = Mode::Follow;
 		pick_trip(s, p);
 	}
@@ -1081,7 +1309,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	double wx = 0, wy = 0; // the velocity she wants
 	double gx = s.x, gy = s.y; // where she heads (s.goal_x/y for the caller's way search)
 	const double ux = flat > 1e-3 ? tx / flat : 0, uy = flat > 1e-3 ? ty / flat : 0; // toward him
-	if (p.her_blocked)
+	if (her_blocked)
 	{
 		// standing in a car or a wall: out to the nearest free spot the game found (else where she would appear)
 		if (p.has_out)
@@ -1186,9 +1414,18 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	else if (s.mode == Mode::Roam)
 	{
 		s.roam_left -= dt;
-		gx = p.has_free_spot ? p.free_x : s.roam_x, gy = p.has_free_spot ? p.free_y : s.roam_y;
+		const bool to_rest = s.rest.phase == rest::Phase::Walk; // (a wall's foot is no free spot, and hers now)
+		if (to_rest && s.rest.to.round && std::hypot(s.roam_x - s.x, s.roam_y - s.y) < 0.8)
+			s.rest.to.round = false, s.roam_x = s.rest.to.x, s.roam_y = s.rest.to.y; // past him: on to it, not stopping
+		gx = p.has_free_spot && !to_rest ? p.free_x : s.roam_x, gy = p.has_free_spot && !to_rest ? p.free_y : s.roam_y;
 		const double dx = gx - s.x, dy = gy - s.y, d = std::hypot(dx, dy);
-		if (d < 0.3 || s.roam_left <= 0)
+		if (to_rest && d < 0.3 && s.rest.to.kind != rest::Kind::Stand)
+		{
+			s.mode = Mode::Idle;
+			s.rest.phase = rest::Phase::Back, s.rest.left = rest::STEP_BACK_FOR, s.rest.still = 0;
+			gx = s.x, gy = s.y;
+		}
+		else if (d < 0.3 || s.roam_left <= 0)
 		{
 			begin_idle(s, true);
 			gx = s.x, gy = s.y;
@@ -1208,20 +1445,17 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			if (v > WALKING)
 				s.idle_left = std::max(s.idle_left, 1.5);
 			s.idle_left -= dt;
+			if (s.rest.into <= rest::PICTURE_TRIES && s.rest.playing <= 0 && out_of_picture(s, p))
+				s.idle_left = std::min(s.idle_left, 1.0);
 			if (s.idle_left <= 0 && s.since_turned < LOOK_BEFORE_STROLL)
 				s.idle_left = LOOK_BEFORE_STROLL - s.since_turned; // just turned to him: she looks at him a moment first
-			if (s.idle_left <= 0)
-			{
-				if (pick_roam(s, p))
-					s.mode = Mode::Roam;
-				else
-					s.idle_left = range(s, 1, 2.5);
-			}
+			if (s.idle_left <= 0 && !rest_due(s, p, dt))
+				stroll(s, p);
 		}
 	}
 	s.goal_x = gx, s.goal_y = gy;
 	// inside his personal space she never heads toward him, whatever she is doing: round him, not through him
-	if (!p.her_blocked && flat < p.keep && flat > 1e-3)
+	if (!her_blocked && !visiting && flat < p.keep && flat > 1e-3)
 	{
 		const double closer = wx * ux + wy * uy;
 		if (closer > 0)
@@ -1231,7 +1465,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	// the straight way is blocked (a fence, a car): she heads for the game's way point instead, as fast as she wanted
 	// to go, never past it (no way found: the point is where she stands, and she waits)
 	double reach = 1e9;
-	if (p.has_way && (wx != 0 || wy != 0))
+	if (p.has_way && !felt_way && (wx != 0 || wy != 0))
 	{
 		const double dx = p.way_x - s.x, dy = p.way_y - s.y, d = std::hypot(dx, dy);
 		const double w = std::hypot(wx, wy);
@@ -1247,7 +1481,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 
 	// coming along, she nears him no faster than she can stop short of him should he stand
 	double closing = 0, room = 0;
-	if (s.mode == Mode::Follow && !p.her_blocked)
+	if (s.mode == Mode::Follow && !her_blocked)
 	{
 		const double w = std::hypot(wx, wy);
 		line_ahead(tx, ty, wx, wy, p.keep, closing, room);
@@ -1261,12 +1495,12 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	// her gait carries her toward the velocity she wants; standing about with her stride still on, or up at his personal
 	// space while he stands, she halts as a person does
 	line_ahead(tx, ty, std::cos(s.heading) * s.speed, std::sin(s.heading) * s.speed, p.keep, closing, room);
-	if (s.bracing && (s.speed <= 0 || (closing <= 0.05 && closing < 0.5 * s.speed) || s.mode == Mode::Roam || p.her_blocked))
+	if (s.bracing && (s.speed <= 0 || (closing <= 0.05 && closing < 0.5 * s.speed) || s.mode == Mode::Roam || her_blocked))
 		s.bracing = false;
-	if (!s.bracing && s.mode != Mode::Roam && !p.her_blocked && v < WALKING && closing > 0 && s.speed > 0 &&
+	if (!s.bracing && s.mode != Mode::Roam && !her_blocked && v < WALKING && closing > 0 && s.speed > 0 &&
 		halt_distance(s.speed, s.acc) * (closing / s.speed) + closing * dt >= room)
 		s.bracing = true;
-	const bool braking = !p.her_blocked && ((s.mode == Mode::Idle && s.speed > 0) || s.bracing);
+	const bool braking = !her_blocked && ((s.mode == Mode::Idle && s.speed > 0) || s.bracing);
 	if (braking)
 		halt_short(s.speed, s.acc, closing, room, dt);
 	else
@@ -1277,7 +1511,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 		mx *= reach / md, my *= reach / md;
 	// inside his personal space no step of hers takes her nearer him (her gait may still be turning away; a halt may
 	// carry her SPACE_GIVE in): what is left is her speed
-	if (!p.her_blocked && flat < p.keep - SPACE_GIVE && flat > 1e-3)
+	if (!her_blocked && !visiting && flat < p.keep - SPACE_GIVE && flat > 1e-3)
 	{
 		const double closer = mx * ux + my * uy;
 		if (closer > 0)
@@ -1378,6 +1612,7 @@ struct Sized
 		p.keep *= wide, p.follow_start *= wide, p.back *= wide, p.side *= wide;
 		p.calm_far *= wide, p.far_off *= wide;
 		p.wider = wide;
+		p.her_scale = own * now;
 		p.pace_by = own * pace_at(now);
 		p.max_speed *= p.pace_by, p.jog *= p.pace_by, p.calm *= p.pace_by;
 		if (hurry > 1)
