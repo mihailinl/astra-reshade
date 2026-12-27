@@ -1,4 +1,6 @@
 #include "livetune.h"
+#include "hello_rules.h"
+#include "link.h"
 #include "log.h"
 #include "upscaler.h"
 #include <windows.h>
@@ -21,6 +23,7 @@ namespace
 	uint64_t g_tuneStamp = 0, g_fxStamp = 0;
 	std::map<std::string, std::string> g_values; // name -> value text, as the file has them
 	std::string g_retrace;
+	std::string g_room;
 
 	/// The file's last write time; 0: no such file.
 	uint64_t stamp(const std::wstring &path)
@@ -130,6 +133,16 @@ namespace
 				}
 				v.erase(it);
 			}
+			const auto room = v.find("EdgeRoom");
+			if (const std::string said = room != v.end() ? room->second : ""; said != g_room)
+			{
+				g_room = said;
+				const double r = said.empty() ? hello_rules::kEdgeRoom : std::strtod(said.c_str(), nullptr);
+				enginelink::set_edge_room(r);
+				logf("tune: she is drawn %.2f times as wide as the screen", r);
+			}
+			if (room != v.end())
+				v.erase(room);
 			for (const auto &kv : v)
 				if (g_values[kv.first] != kv.second)
 					apply(runtime, kv.first, kv.second);
