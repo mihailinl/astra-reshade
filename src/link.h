@@ -35,6 +35,9 @@ namespace enginelink
 	/// frame's bone section is read only while its REV is this (0: none - no reply yet, or an engine without bones).
 	int bones_rev();
 
+	/// How much wider than the screen she is drawn (hello_rules::kEdgeRoom unless said; 1: no room), for a check in a game.
+	void set_edge_room(double room);
+
 	/// Milliseconds old the provider camera matched to the presented frame must be (CameraRing::get_by_age), when
 	/// camera_delay_auto() is off (the overlay's slider, saved in ReShade.ini as CameraDelayMs); ignored while
 	/// auto is on. Not a count of ring slots - 0.2.4's count-for-rate mix-up is camera_pace.h's story.

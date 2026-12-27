@@ -38,6 +38,33 @@ namespace hello_rules
 		return { std::clamp(int(bw * scale + 0.5), kMinSide, kMaxW), std::clamp(int(bh * scale + 0.5), kMinSide, kMaxH) };
 	}
 
+	/// How much wider than the screen she is drawn. Her picture is a frame or two older than the camera shown (9 to 23 ms)
+	/// and is moved to it: at a turn, or a step back, the screen looks past its edge, and there she ended in a straight line.
+	constexpr double kEdgeRoom = 1.15;
+
+	/// Her picture with room past the screen's edges: its size, and its field (the tangent of half its height's) over the
+	/// screen's.
+	struct Roomy
+	{
+		Size size;
+		double field = 1.0;
+	};
+
+	/// Each side is an even number of pixels longer: under a still camera her picture's pixels are the screen's, one for
+	/// one. Past the largest ring the whole of it is scaled down, the room kept.
+	inline Roomy roomy_for(int bw, int bh, double room)
+	{
+		Roomy r;
+		r.size = picture_for(bw, bh);
+		room = std::clamp(room, 1.0, 1.5);
+		if (!r.size.known() || room <= 1.0 || std::min(bw, bh) < kMinSide)
+			return r;
+		const int w = bw + 2 * int(bw * (room - 1.0) / 2 + 0.5), h = bh + 2 * int(bh * (room - 1.0) / 2 + 0.5);
+		r.size = picture_for(w, h);
+		r.field = double(h) / bh;
+		return r;
+	}
+
 	/// The bones every hello asks the pose of (`bones`, flag 256 in the ring), by their place in this list: her feet, for
 	/// a provider that finds the ground under each (astra_provider_feet); her head, for a provider whose player touches it
 	/// (astra_provider_head). An engine before `bones` ignores the field.
