@@ -464,6 +464,13 @@ struct Room
 	int a_frame = 64;
 	size_t cast = 0;
 
+	double ground_at(double x) const
+	{
+		double ground = 0;
+		for (const Step &t : steps)
+			ground = x < t.x ? t.z : ground;
+		return ground;
+	}
 	astra::rest::Hit meet(const astra::rest::Ray &r) const
 	{
 		astra::rest::Hit h;
@@ -472,10 +479,7 @@ struct Room
 		for (int i = 0; i <= n; ++i)
 		{
 			const double k = double(i) / n, x = r.ax + dx * k, y = r.ay + dy * k, z = r.az + dz * k;
-			double ground = 0;
-			for (const Step &t : steps)
-				ground = x < t.x ? t.z : ground;
-			bool in = z <= ground && x < pit_x;
+			bool in = z <= ground_at(x) && x < pit_x;
 			for (const Box &b : boxes)
 				in = in || (x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 && z <= b.top);
 			if (in)
@@ -510,6 +514,7 @@ struct Away
 	double moved_down = 0; // m she went between a rest's token and its end
 	double nearest = 1e9;
 	bool down = false;
+	bool follows_ground = false; // she stands on the room's own ground, not at 0
 
 	Away(const Player &like, uint32_t seed) : p(like)
 	{
@@ -524,7 +529,7 @@ struct Away
 		room.answer(finder, s, p);
 		const double x = s.x, y = s.y;
 		const bool placed = s.placed;
-		step(s, p, m, dt, 0);
+		step(s, p, m, dt, follows_ground ? room.ground_at(s.x) : 0);
 		astra::rest::raise_rests(s.rest, [&](const char *token) {
 			said.push_back(token);
 			down = said.back() != "rest_end" && said.back() != "rest_play";
@@ -632,6 +637,29 @@ static void watched(const Player &cp, const Player &w3)
 				std::printf("before his lens, %s, a %s of %+.2f m: %d of 8 stood there\n", like.has_lens ? "w3" : "cp", step ? "step" : "slope", rise, stood);
 				CHECK(stood == 8 || (like.has_lens && rise < 0), "%d of 8", stood); // (lower still under that lens her hand does not reach it)
 			}
+	// she strolls on lower ground before him than the one before his lens (The Witcher 3's camera has 3 cm to spare on
+	// level ground): it is the ground at the lens that says whether she is seen there. A crate at the lens is no ground
+	for (const Player &like : { cp, w3 })
+		for (double low : { -0.03, -0.1, -0.4, 0.0 })
+		{
+			int stood = 0;
+			for (uint32_t seed = 1; seed <= 8; ++seed)
+			{
+				Away a(like, seed * 7177u);
+				a.s.rest.only = astra::rest::Kind::Camera, a.follows_ground = true;
+				a.p.eye_z = like.has_lens ? 1.92 : 1.6, a.p.tilt = like.has_lens ? -9.8 : -12;
+				const double place = a.p.eye_x + astra::rest::lens_away(a.p.eye_z, a.p.tilt, 1, a.p.half_tall);
+				if (low == 0)
+					a.room.boxes = { { a.p.eye_x + 0.1, -0.8, place + 0.6, 0.8, 0.45 } };
+				else
+					a.room.steps = { { 1e9, low }, { place + 0.5, 0 } };
+				while (a.t < 200 && a.s.rest.phase != astra::rest::Phase::Down)
+					a.frame();
+				stood += a.s.rest.phase == astra::rest::Phase::Down && a.s.rest.to.kind == astra::rest::Kind::Camera;
+			}
+			std::printf("before his lens, %s, %s: %d of 8 stood there\n", like.has_lens ? "w3" : "cp", low == 0 ? "a crate there" : "she comes from lower ground", stood);
+			CHECK(stood == (low == 0 ? 0 : 8), "%.2f m: %d of 8", low, stood);
+		}
 	// he faces a wall a metre off and she is behind him: a few tries, then strolls as seldom as ever - and into his picture
 	// once he turns to where there is a way
 	{
