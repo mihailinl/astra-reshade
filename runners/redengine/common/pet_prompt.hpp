@@ -28,6 +28,12 @@ struct Facts
 	bool petting = false;                   // a pet is running
 };
 
+/// Her head is where a standing person's hand gets to: much smaller he would pet the air over her, much bigger her chest.
+inline bool within_reach(double size)
+{
+	return size > 0.79 && size < 1.31;
+}
+
 class Prompt
 {
 public:
@@ -95,10 +101,11 @@ inline constexpr float kEdge = 1.28f;             // no further out: the game's 
 inline constexpr float kHerHalf = 0.2f;           // half her width at the prompt's height, metres
 
 /// Her span: `side` metres to the right of his look's line, `ahead` metres along it, `fov_v` the camera's height in degrees.
-inline Span span_of_her(float side, float ahead, float fov_v)
+/// `size`: hers now.
+inline Span span_of_her(float side, float ahead, float fov_v, float size = 1.0f)
 {
 	const float k = 1.0f / (std::fmax(ahead, 0.2f) * std::tan(fov_v * 0.5f * 3.14159265f / 180.0f));
-	return { (side - kHerHalf) * k, (side + kHerHalf) * k };
+	return { (side - kHerHalf * size) * k, (side + kHerHalf * size) * k };
 }
 
 /// How far the prompt is moved across from its own place. `now`: where it is; it stays there while she does not cover it.

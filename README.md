@@ -202,8 +202,17 @@ astra_provider_cut();                  // the NEXT avatar puts her there, it is 
                                        // and S <file> once, for the file the point is written into
 ```
 
+Version 14 (`astra_provider_clock` and `astra_provider_draws` are in `include/astra_provider.h`):
+
+```c
+k = astra_provider_size();             // her size in this game, set by the player in Astra: 0.5 .. 2, 1 until her engine says it
+astra_provider_sizes_her(1);           // "my avatars' scale has it already". Without it the add-on multiplies: every integration
+                                       // has the slider, and one that fits her pace and distances too says this. On the pipe:
+                                       // Z <file>, then Z 1
+```
+
 A game whose integration needs more of the compositor (the game's UI laid back over her, another mod's world in front
-of her) ships its own `AstraGame.fxh` beside `AstraPassthrough.fx`, in place of the foundation's empty one: the hooks
+of her, a tone curve steep at its top) ships its own `AstraGame.fxh` beside `AstraPassthrough.fx`, in place of the foundation's empty one: the hooks
 are listed at the top of the effect.
 
 ## Install

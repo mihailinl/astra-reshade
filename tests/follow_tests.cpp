@@ -249,6 +249,201 @@ static void gathers()
 	}
 }
 
+/// He goes as he goes with a player's setting of her size in front of the brain, as the providers put it there.
+struct Sizing
+{
+	Player like; // the game's own numbers
+	World w;
+	Sized z;
+	double set = 1;
+	bool seen = true;
+
+	Sizing(const Player &p, double hz, uint32_t seed, double k) : like(p), w(p, hz, seed), set(k) { run(0, 0.1); }
+	void run(double speed, double seconds)
+	{
+		for (double left = seconds; left > 1e-9; left -= w.dt)
+		{
+			Player p = like; // built anew every frame from the ini
+			p.x = w.p.x, p.y = w.p.y, p.z = w.p.z, p.yaw = w.p.yaw;
+			z.fit(p, w.s, 1, set, seen, w.dt);
+			w.p = p;
+			w.run(speed, w.dt);
+		}
+	}
+	double apart() const { return std::hypot(w.p.x - w.s.x, w.p.y - w.s.y); }
+};
+
+/// Her size as the player set it: at 1 not a bit of her walk changes; smaller her paces shrink with her, bigger she
+/// stands farther off; a change while they play comes in smoothly and moves her nowhere.
+static void sizes(const Player &cp, const Player &w3)
+{
+	for (const Player &game : { cp, w3 })
+	{
+		// at 1 the brain is given the same numbers, to the bit, and she walks the same way
+		for (double hz : { 40.0, 60.0, 144.0 })
+			for (uint32_t seed = 1; seed <= 12; ++seed)
+			{
+				World a(game, hz, seed * 7919), b(game, hz, seed * 7919);
+				Sized z;
+				uint32_t rng = seed * 48271;
+				bool same = true;
+				double speed = 0, yaw = 0;
+				for (int i = 0; i < int(hz * 90) && same; ++i)
+				{
+					if (i % int(hz * 3) == 0)
+					{
+						const double paces[] = { 0, 1.5, 3.5, 6.7, 0, 5.0, 0.6 };
+						rng = rng * 1103515245u + 12345u, speed = paces[(rng >> 16) % 7], yaw = double((rng >> 8) % 360);
+					}
+					a.p.yaw = b.p.yaw = yaw;
+					Player p = game;
+					p.x = b.p.x, p.y = b.p.y, p.z = b.p.z, p.yaw = b.p.yaw;
+					z.fit(p, b.s, 1, 1, i % 7 != 0, b.dt);
+					b.p = p;
+					a.run(speed, a.dt), b.run(speed, b.dt);
+					same = a.s.x == b.s.x && a.s.y == b.s.y && a.s.yaw == b.s.yaw && a.s.speed == b.s.speed && a.s.rng == b.s.rng &&
+						a.s.mode == b.s.mode && a.p.keep == b.p.keep && a.p.back == b.p.back && a.p.roam_radius == b.p.roam_radius &&
+						a.p.jog == b.p.jog && a.p.max_speed == b.p.max_speed && a.p.calm == b.p.calm;
+				}
+				CHECK(same, "at 100%% her walk is another");
+			}
+		// in proportion: he walks, he stands
+		for (double k : { 0.5, 0.75, 1.0, 1.5, 2.0 })
+		{
+			const double wide = std::max(k, 1.0), pace = k < 1 ? k : std::sqrt(k);
+			double strolls = 0;
+			for (uint32_t seed = 1; seed <= 8; ++seed)
+			{
+				Sizing a(game, 60, seed * 7919, k);
+				a.run(0, 2), a.w.clear();
+				a.run(1.5, 25);
+				CHECK(a.w.s.teleports == 0 || k < 1, "%.0f%%: put beside a walking man", k * 100);
+				CHECK(a.w.fastest <= game.max_speed * pace * (k < 1 ? HURRY : 1) + 1e-6, "%.0f%%: %.2f m/s", k * 100, a.w.fastest);
+				if (k >= 0.75)
+					CHECK(a.apart() < (game.follow_start + 1.5) * wide, "%.0f%%: %.1f m behind a walking man", k * 100, a.apart());
+				a.run(0, 12);
+				CHECK(a.apart() > game.keep * wide - SPACE_GIVE - 0.05, "%.0f%%: she stopped %.2f m from him", k * 100, a.apart());
+				a.w.clear();
+				a.run(0, 120);
+				strolls = std::max(strolls, a.w.fastest);
+				CHECK(a.w.nearest > game.keep * wide - SPACE_GIVE - 0.05 && a.w.farthest < (game.roam_radius + game.keep * (wide - 1)) + 1.6,
+					"%.0f%%: strolled %.2f to %.2f m from him", k * 100, a.w.nearest, a.w.farthest);
+			}
+			CHECK(strolls > 0.5 * pace && strolls <= STROLL_FASTEST * pace + 1.0 * (pace > 1 ? pace - 1 : 0) + 0.65, "%.0f%%: a stroll at %.2f m/s", k * 100, strolls);
+		}
+		// a change while they play: never a jump of hers, her size there within a second and never past it
+		for (double from : { 0.5, 1.0, 2.0 })
+			for (double to : { 0.5, 1.0, 2.0 })
+				for (double speed : { 0.0, 1.5 })
+				{
+					Sizing a(game, 60, 5, from);
+					a.run(speed, 6);
+					const int puts = a.w.s.teleports;
+					a.set = to;
+					double was = a.z.now;
+					for (int i = 0; i < 600; ++i)
+					{
+						const double x = a.w.s.x, y = a.w.s.y;
+						a.run(speed, a.w.dt);
+						const double went = std::hypot(a.w.s.x - x, a.w.s.y - y) / a.w.dt;
+						if (a.w.s.teleports == puts)
+							CHECK(went <= a.w.p.max_speed * 1.5 + 1, "%.1f -> %.1f: she went %.1f m/s in one frame", from, to, went);
+						CHECK(std::fabs(a.z.now - was) <= SIZE_EASE * a.w.dt + 1e-9, "%.1f -> %.1f: her size jumped", from, to);
+						CHECK(a.z.now >= std::min(from, to) - 1e-9 && a.z.now <= std::max(from, to) + 1e-9, "past it: %.3f", a.z.now);
+						was = a.z.now;
+					}
+					CHECK(a.z.now == to && (a.w.s.teleports == puts || to < 1 || from < 1), "%.1f -> %.1f: her size %.3f", from, to, a.z.now);
+				}
+		// nobody sees her: at once. The first time too
+		Sizing b(game, 60, 5, 2);
+		CHECK(b.z.now == 2, "her first size is %.2f", b.z.now);
+		b.seen = false, b.set = 0.5;
+		b.run(0, b.w.dt);
+		CHECK(b.z.now == 0.5, "unseen, her size is %.2f", b.z.now);
+		for (double no : { 0.0, -1.0, double(NAN), double(INFINITY) })
+		{
+			b.set = no, b.run(0, b.w.dt);
+			CHECK(b.z.now == 1, "a size of %.1f is %.2f", no, b.z.now);
+		}
+	}
+	// a small one far behind: she hurries when that brings her back, and only then
+	{
+		Sizing a(cp, 60, 3, 0.7);
+		a.run(0, 1);
+		a.w.p.x += 12;
+		a.run(0.0, 0.2);
+		a.w.clear();
+		a.run(2.6, 14); // her own run at 70% is 2.8
+		CHECK(a.w.s.teleports == 0 && a.apart() < cp.follow_start + 1, "70%%: %.1f m behind after 14 s", a.apart());
+		CHECK(a.w.fastest > cp.jog * 0.7 && a.w.fastest <= cp.max_speed + 1e-6, "70%%: she hurries at %.2f m/s", a.w.fastest);
+		a.run(0, 6);
+		CHECK(a.z.hurry == 1, "with him again she still hurries");
+		Sizing b(cp, 60, 3, 0.5);
+		b.run(0, 1);
+		b.run(6, 2.5); // he runs off for good
+		CHECK(b.z.hurry == 1, "she hurries after one she cannot catch");
+		// the smallest one after a player at his ordinary pace: she lags, hurries, is with him again, and is never put there
+		for (const Player &game : { cp, w3 })
+			for (uint32_t seed = 1; seed <= 20; ++seed)
+			{
+				Sizing c(game, 60, seed * 7919, 0.5);
+				c.run(0, 1), c.w.clear();
+				c.run(3.5, 120);
+				CHECK(c.w.s.teleports == 0 && c.w.farthest < 12, "50%%: put beside a walking man %d times, %.1f m behind", c.w.s.teleports, c.w.farthest);
+				CHECK(c.w.fastest <= game.max_speed * 0.5 * HURRY + 1e-6 && c.w.worst_change < BRAKE + 0.5, "50%%: %.2f m/s, %.1f m/s2", c.w.fastest,
+					c.w.worst_change);
+				// ...and evenly: beside him at every ordinary pace of his, not falling behind and hurrying by turns
+				for (double k : { 0.5, 0.7, 0.85 })
+					for (double his : { 2.0, 2.5, 3.0, 3.5 })
+					{
+						Sizing e(game, 60, seed * 7919, k);
+						e.run(0, 1), e.run(his, 20);
+						double far = 0;
+						for (int i = 0; i < 60 * 30; ++i)
+							e.run(his, e.w.dt), far = std::max(far, e.apart());
+						CHECK(far < 3.5, "%.0f%%, he goes at %.1f m/s: she fell %.1f m behind", k * 100, his, far);
+					}
+				Sizing d(game, 60, seed * 7919, 0.5);
+				d.run(0, 1);
+				for (int i = 0; i < 60 * 12; ++i) // faster than she can hurry: her legs no quicker than ever
+				{
+					d.run(4.2, d.w.dt);
+					CHECK(d.z.hurry < (i < 60 * 3 ? 1.35 : 1.01), // while he sets off she cannot know yet
+						"50%%: hurry x%.2f after a man at 4.2 m/s", d.z.hurry);
+				}
+			}
+	}
+	// a wall between her far place and him: the near one, on his side of it
+	{
+		Player p = cp;
+		Her s;
+		Sized z;
+		z.fit(p, s, 1, 2, true, 0.016);
+		s.placed = true, s.mode = Mode::Follow, s.trip_dist = 3.7, s.x = 5, s.y = 0;
+		double nx, ny, x = 0, y = 0;
+		nominal_spot(s, p, nx, ny);
+		CHECK(std::hypot(nx, ny) > 3.6 && free_spot_around(s, p, [](double a, double b) { return std::hypot(a, b) < 2.5; }, x, y), "no place");
+		CHECK(std::fabs(x * ny - y * nx) < 1e-9 && std::fabs(std::hypot(x, y) - std::hypot(nx, ny) / 2) < 1e-9, "her near place is (%.2f %.2f)", x, y);
+	}
+	// The Witcher 3, his camera behind him: a big one that comes up from behind does not stop behind the camera
+	{
+		Player filmed = w3;
+		filmed.has_lens = true;
+		int hidden = 0, runs = 0;
+		for (uint32_t seed = 1; seed <= 40; ++seed)
+			for (double seconds : { 3.0, 8.0, 20.0 })
+			{
+				Sizing a(filmed, 60, seed * 7919, 2);
+				a.run(1.7, seconds);
+				a.run(0, 9);
+				const double ahead = a.w.s.x - a.w.p.lens_x;
+				++runs, hidden += ahead < 0;
+			}
+		std::printf("200%%: behind the camera 9 s after he stopped in %d of %d\n", hidden, runs);
+		CHECK(hidden * 20 <= runs, "behind the camera in %d of %d", hidden, runs);
+	}
+}
+
 int main()
 {
 	// the walk up to him: slow near him, a brisk walk to 6 m, faster past it, a jog at most (the same numbers as Unity's)
@@ -544,6 +739,7 @@ int main()
 			CHECK((fx < 1) == (what == 0), "pace %.1f, case %d: the trail begins at %.1f of %.1f m", pace, what, fx, x);
 		}
 	gathers();
+	sizes(cp, w3);
 	std::printf(g_fail ? "follow tests: %d bad\n" : "follow tests: ok, %d bad\n", g_fail);
 	return g_fail ? 1 : 0;
 }

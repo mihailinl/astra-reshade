@@ -55,7 +55,19 @@ struct Addon
 	// (provider API 13) the next avatar PUTS her there, she did not walk; where her star flies as she comes back to a body
 	void (*cut)(void) = nullptr;
 	unsigned (*gather)(double pos[3], int *age_ms) = nullptr;
+	// (provider API 14) her size in this game as the player set it in Astra, and "the scale of my avatars has it already"
+	float (*size)(void) = nullptr;
+	void (*sizes_her)(int) = nullptr;
 	ULONGLONG next_try = 0;
+
+	/// The player's size for her; 1 with an add-on that has no such word (it, or her engine, multiplies then).
+	double size_set() const { return size && sizes_her ? size() : 1.0; }
+	/// Her picture is on the screen now (an add-on before provider API 10 does not say: no).
+	bool seen() const
+	{
+		double at[3];
+		return head && head(at) == 1;
+	}
 
 	/// True once the add-on is loaded and its two required functions are found.
 	bool bind()
@@ -92,6 +104,8 @@ struct Addon
 		get(look, "astra_provider_look");
 		get(cut, "astra_provider_cut");
 		get(gather, "astra_provider_gather");
+		get(size, "astra_provider_size");
+		get(sizes_her, "astra_provider_sizes_her");
 		get(log, "astra_provider_log");
 		get(on_present, "astra_provider_on_present");
 		get(link_context, "astra_provider_link_context");
