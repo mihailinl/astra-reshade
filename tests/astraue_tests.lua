@@ -3596,12 +3596,38 @@ do
         check(went, "behind him, nothing in his picture in sight: she strolls all the same")
         M.REST = rest
         -- the log's count: beside his picture's edge she is out of it, before him in it
+        p.sees = nil
         local s = { placed = true, away_for = 20, x = 300, y = 0, z = 0 }
         M.seen_step(s, p, 1)
         s.x = -300 M.seen_step(s, p, 1) M.seen_step(s, p, 1)
         s.x, s.y = 100, 300 M.seen_step(s, p, 1)
         s.away_for = 1 M.seen_step(s, p, 1)
         check(s.watched == 4 and s.off_view == 3 and s.off_most == 3, "seen: 3 of 4 s off his picture, 3 at once")
+        -- in the picture, but behind something: out of it as well; the look is asked twice a second, not every frame
+        local asked, wall = 0, true
+        s = { placed = true, away_for = 20, x = 300, y = 0, z = 0 }
+        p.sees = function() asked = asked + 1 return not wall end
+        for _ = 1, 120 do M.seen_step(s, p, 1 / 60) end
+        local hid = s.off_view
+        wall = false
+        for _ = 1, 120 do M.seen_step(s, p, 1 / 60) end
+        check(math.abs(hid - 2) < 0.02 and s.off_view < 2.6 and asked >= 7 and asked <= 10,
+            string.format("seen: behind something she is off his picture (%.2f then %.2f s, %d looks)", hid, s.off_view, asked))
+        p.sees = function() return true end
+        s = { placed = true, away_for = 20, x = 300, y = 0, z = 0 }
+        M.seen_step(s, p, 1)
+        check(s.watched == 1 and s.off_view == nil, "seen: nothing between them, she is in his picture")
+        -- the looks along a line: the first that is stopped ends them, a failed one stops nothing
+        local function looks(answers)
+            local n = 0
+            local clear, by = M.clear_sight(function() n = n + 1 return answers[n] end)
+            return clear, by, n
+        end
+        local c1, b1, n1 = looks({ true })
+        local c2, b2, n2 = looks({ false, false, true })
+        local c3, b3, n3 = looks({ false, nil, false, false })
+        check(c1 == false and b1 == 1 and n1 == 1 and c2 == false and b2 == 3 and n2 == 3 and c3 == true and b3 == nil
+            and n3 == #M.SIGHT_LOOKS, "the looks along one line end at the first that is stopped")
     end
     -- he turns and stands: counted from the turn itself, a stroll begun in the first seconds goes where he looks now, not
     -- behind his back (180 degrees round, he himself is in most of the ways there); a wall right before him: anywhere

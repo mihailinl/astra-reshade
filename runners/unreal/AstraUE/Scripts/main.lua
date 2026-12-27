@@ -1401,6 +1401,18 @@ function M.in_sight(s, p, sees, x, y, z, up, ds, stroll)
     return sees(x, y, z + up * M.body(s)) ~= false
 end
 
+--- The looks along one line, till one of them is stopped: what a game blocks on differs (Astroneer's shelter let the
+--- plain look on the Visibility channel through). First as cheap as before, then the shapes as they are drawn, then the
+--- channel the games stop their own cameras on. `look(channel, complex)`: true, stopped; nil, the call failed. Returns
+--- whether the line is clear, and the number of the look that stopped it.
+M.SIGHT_LOOKS = { { M.TRACE_CHANNEL, false }, { M.TRACE_CHANNEL, true }, { 1, false }, { 1, true } } -- (ETraceTypeQuery 1: Camera)
+function M.clear_sight(look)
+    for i, l in ipairs(M.SIGHT_LOOKS) do
+        if look(l[1], l[2]) then return false, i end
+    end
+    return true
+end
+
 --- Whether she is outside his picture as it is drawn: neither her chest nor her waist (her chest, sitting) is in it. nil:
 --- the picture is not known.
 function M.off_picture(s, p)
@@ -1429,9 +1441,21 @@ function M.to_come_in(s, p, ds)
 end
 
 --- For the log: of the time he stood, his view still (FRAMED_AFTER on), how long she was outside his picture
---- (s.off_view of s.watched, seconds), and the longest at once (s.off_most).
+--- (s.off_view of s.watched, seconds), and the longest at once (s.off_most). Behind something is outside too: looked at
+--- every COVERED_EVERY seconds.
+M.COVERED_EVERY = 0.5
 function M.seen_step(s, p, dt)
     local off = s.placed and (s.away_for or 0) >= M.FRAMED_AFTER and M.off_picture(s, p)
+    if off == false and p.sees ~= nil then
+        s.cover_look = (s.cover_look or 0) - dt
+        if s.cover_look <= 0 then
+            s.cover_look = M.COVERED_EVERY
+            s.covered = p.sees(s.x, s.y, s.z + (s.mode == "rest" and M.CHEST_SITTING or M.CHEST_STANDING) * (s.scale or 1)) == false
+        end
+        off = s.covered
+    else
+        s.cover_look, s.covered = nil, nil
+    end
     if type(off) ~= "boolean" or (s.away_for or 0) < M.FRAMED_AFTER then s.off_now = 0 return end
     s.watched = (s.watched or 0) + dt
     s.off_now = off and (s.off_now or 0) + dt or 0
@@ -3185,7 +3209,7 @@ end
 --- The look from his camera (lx, ly, lz, her frame's) to a point: false when something of the level stands between, the
 --- pawn itself aside; true when nothing does, when the camera is inside something, or when the trace fails (trace_down
 --- says so).
-local look_skips_him, look_said = false, false
+local look_skips_him, look_said, look_by = false, false, {} -- (look_by: which further looks have stopped one: said once)
 local function look_from(pawn, lx, ly, lz)
     local skip = nil -- him, and what he holds (the actors he owns)
     return function(x, y, z)
@@ -3202,21 +3226,30 @@ local function look_from(pawn, lx, ly, lz)
         local hit = {}
         local ax, ay, az = M.to_world(M.frame, lx, ly, lz)
         local bx, by, bz = M.to_world(M.frame, x, y, z)
-        local function look()
-            return kismet:LineTraceSingle(pawn, { X = ax, Y = ay, Z = az }, { X = bx, Y = by, Z = bz }, M.TRACE_CHANNEL, false,
+        local function look(channel, complex)
+            return kismet:LineTraceSingle(pawn, { X = ax, Y = ay, Z = az }, { X = bx, Y = by, Z = bz }, channel, complex,
                 look_skips_him and { pawn } or skip, 0, hit, true, NO_COLOR, NO_COLOR, 0.0)
         end
-        local ok, did = pcall(look)
-        if not ok and not look_skips_him then
-            log("the look from his eyes, past the %d actors he holds, threw (%s): past him alone from now on", #skip - 1, tostring(did))
-            look_skips_him, hit = true, {}
-            ok, did = pcall(look)
+        local clear, stopped = M.clear_sight(function(channel, complex)
+            hit = {}
+            local ok, did = pcall(look, channel, complex)
+            if not ok and not look_skips_him then
+                log("the look from his eyes, past the %d actors he holds, threw (%s): past him alone from now on", #skip - 1, tostring(did))
+                look_skips_him, hit = true, {}
+                ok, did = pcall(look, channel, complex)
+            end
+            if not ok and not look_said then
+                look_said = true
+                log("the look from his eyes threw (%s): she takes every place for one he sees", tostring(did))
+            end
+            if not ok then return nil end
+            return did == true and hit.bStartPenetrating ~= true
+        end)
+        if stopped ~= nil and stopped > 1 and not look_by[stopped] then
+            look_by[stopped] = true
+            log("something hides her that the plain look goes through: stopped by look %d of %d", stopped, #M.SIGHT_LOOKS)
         end
-        if not ok and not look_said then
-            look_said = true
-            log("the look from his eyes threw (%s): she takes every place for one he sees", tostring(did))
-        end
-        return not (ok and did == true and hit.bStartPenetrating ~= true)
+        return clear
     end
 end
 
@@ -3680,7 +3713,7 @@ local function tick()
         stats.frames, stats.cost = 0, 0
         if (her.watched or 0) - (stats.watched or 0) >= 20 then
             stats.watched = her.watched
-            log("seen: off his picture %.0f%% of the %.0f s he stood, his view still, %.0f s at once at most (his view tilts %.0f degrees, the picture's half %.0f x %.0f)",
+            log("seen: off his picture or behind something %.0f%% of the %.0f s he stood, his view still, %.0f s at once at most (his view tilts %.0f degrees, the picture's half %.0f x %.0f)",
                 100 * (her.off_view or 0) / her.watched, her.watched, her.off_most or 0, p.lens.pitch,
                 math.deg(math.atan(p.lens.tan_h or 0)), math.deg(math.atan(p.lens.tan_v or 0)))
         end
