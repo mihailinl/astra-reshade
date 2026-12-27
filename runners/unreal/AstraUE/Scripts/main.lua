@@ -1450,7 +1450,7 @@ function M.seen_step(s, p, dt)
         s.cover_look = (s.cover_look or 0) - dt
         if s.cover_look <= 0 then
             s.cover_look = M.COVERED_EVERY
-            s.covered = p.sees(s.x, s.y, s.z + (s.mode == "rest" and M.CHEST_SITTING or M.CHEST_STANDING) * (s.scale or 1)) == false
+            s.covered = p.sees(s.x, s.y, s.z + (s.mode == "rest" and M.CHEST_SITTING or M.CHEST_STANDING) * M.body(s)) == false
         end
         off = s.covered
     else
