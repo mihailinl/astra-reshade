@@ -13,9 +13,13 @@ local function check(ok, what)
 end
 local function near(a, b, eps) return math.abs(a - b) <= (eps or 1e-4) end
 
--- The file the add-on writes her star's place into: no test makes it on this disk but the one that reads it back.
-local disk_open, gather_open = io.open, nil
+-- The files the add-on writes her star's place and her size into: no test makes them on this disk but those that read them back.
+local disk_open, gather_open, size_open = io.open, nil, nil
 io.open = function(name, mode)
+    if name:find("astra-size-", 1, true) then
+        if size_open then return size_open(name, mode) end
+        return nil
+    end
     if name:find("astra-gather-", 1, true) then
         if gather_open then return gather_open(name, mode) end
         return nil
@@ -362,47 +366,28 @@ do
 end
 
 do
-    -- far behind when he stops: she is put near him in a puff once he has stood FAR_STOPPED, not after a long walk up
-    -- (her as a streak of light for ~5 s, Astroneer); a little behind, she walks up as before
-    local function stop_with_her_behind(gap)
-        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
+    -- he ran off and stands: within the teleport's 30 m (times a big player's size) she comes to him on foot, no puff and
+    -- no star, the same in every game; past it she is put near him
+    local function he_stands(gap, size)
+        local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = M.REF_HALF_HEIGHT * size }
         M.follow(her, p, 1 / 60)
         for _ = 1, math.ceil(M.PUFF_DONE * 60) + 1 do M.follow(her, p, 1 / 60) end
         her.x, her.y, her.mode = p.x - gap, 0, "follow"
-        local out0 = her.puffs_out
-        local t = 0
-        while t < 1.5 do
+        local out0, near_at, fastest = her.puffs_out, nil, 0
+        for i = 1, 20 * 60 do
             M.follow(her, p, 1 / 60)
-            t = t + 1 / 60
-            if her.puffs_out > out0 then break end
+            fastest = math.max(fastest, her.v)
+            if near_at == nil and dist(her, p) < M.FOLLOW_START * size then near_at = i / 60 end
         end
-        local said = her.put_said
-        for _ = 1, 30 do M.follow(her, p, 1 / 60) end
-        return her.puffs_out - out0, t, dist(her, p), said
+        return her.puffs_out - out0, near_at or math.huge, fastest
     end
-    local puffs, t, d, said = stop_with_her_behind(2000)
-    check(said ~= nil and said:find("(a: he stood", 1, true) ~= nil and said:find("m from her place", 1, true) ~= nil,
-        "the puff says which rule, how far, his pace and hers: " .. tostring(said))
-    check(puffs == 1 and t < 0.1 and d < 500,
-        string.format("20 m behind while he stands: put near him in a puff at once (%.2f s, %.0f cm away)", t, d))
-    puffs = stop_with_her_behind(600)
-    check(puffs == 0, "6 m behind when he stops: she walks up, no puff")
-    -- he walks with her beside him, she is left 20 m behind, and he stops: the puff waits for his stop to hold
-    local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 300, vy = 0, falling = false }
-    M.follow(her, p, 1 / 60)
-    for _ = 1, 120 do
-        p.x = p.x + 5
-        M.follow(her, p, 1 / 60)
+    for _, c in ipairs({ { 600, 1 }, { 1500, 1 }, { 2900, 1 }, { 2600, 2.26 }, { 6500, 2.26 } }) do
+        local puffs, at, fastest = he_stands(c[1], c[2])
+        check(puffs == 0 and at < 14 and fastest <= M.WALK_UP_FAR_TOP * c[2] + 1,
+            string.format("%.0f m behind when he stands (his size %.2f): she comes on foot, no puff (%d), beside him after %.1f s, %.1f m/s at most",
+                c[1] / 100, c[2], puffs, at, fastest / 100))
     end
-    her.x, her.mode = p.x - 2000, "follow"
-    p.vx = 0
-    local out0, at = her.puffs_out, nil
-    for i = 1, 180 do
-        M.follow(her, p, 1 / 60)
-        if at == nil and her.puffs_out > out0 then at = i / 60 end
-    end
-    check(at ~= nil and at >= M.FAR_STOPPED and at < M.FAR_STOPPED + 1.5,
-        string.format("20 m behind when he stops walking: one puff once his stop holds (%s s)", at and string.format("%.2f", at) or "-"))
+    check(he_stands(3100, 1) == 1 and he_stands(7000, 2.26) == 1, "past the teleport's distance she is put near him")
 end
 
 do
@@ -707,7 +692,7 @@ do
     local puffs, furthest, last = turn_back(840, 2.26, 20)
     check(puffs == 0 and furthest < M.TELEPORT * 0.8,
         string.format("a big player turns round at 8.4 m/s: she comes after him, no puff (furthest %.1f m)", furthest / 100))
-    check(last < M.FAR_BEHIND * 2.26, string.format("... and is back beside him within 20 s (%.1f m)", last / 100))
+    check(last < 600 * 2.26, string.format("... and is back beside him within 20 s (%.1f m)", last / 100))
     -- every puff says which rule put her: far from him, it is the 30 m one
     local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }
     M.follow(her, p, 1 / 60)
@@ -731,7 +716,7 @@ do
         string.format("beside a 2.26 player: 50 m is no puff (%d), 70 m is one: %s", n50, tostring(s70)))
     check(n35 == 1, "beside a smaller player it is still 30 m, never less")
     puffs, furthest, last = turn_back(300, 1, 10)
-    check(puffs == 0 and last < M.FAR_BEHIND, string.format("a standard walker turns round: she comes after him, no puff (furthest %.1f m, then %.1f m)", furthest / 100, last / 100))
+    check(puffs == 0 and last < 600, string.format("a standard walker turns round: she comes after him, no puff (furthest %.1f m, then %.1f m)", furthest / 100, last / 100))
 end
 
 do
@@ -3446,6 +3431,326 @@ do
     end
     check(met >= 5 and right, string.format("away: at the wall her back is to it, its distance right (%d times)", met))
     check(stood, "away: she stands still before she sits (her set takes no rest from a walk)")
+    -- filmed from behind, she rests where he sees her: on the floor, and at a wall; with none in the picture, not at all
+    do
+        local function filmed(p) p.lens = { x = p.x - 400, y = p.y, z = p.z + 160, yaw = 0, pitch = -5 } end
+        local seen, out, hidden = 0, 0, 0
+        for seed = 1, 8 do
+            for _, boxes in ipairs({ false, { { 300, -2000, 330, 2000 } } }) do
+                local _, p, _, downs = away(boxes or nil, 1200, seed * 104729, { each = filmed })
+                for _, d in ipairs(downs) do
+                    if d.token ~= "rest_camera" then
+                        seen = seen + 1
+                        if not M.stroll_in_picture(d, p, d.x, d.y, 1) then
+                            out = out + 1
+                            io.stdout:write(string.format("  %s out of the picture at %.0f %.0f\n", d.token, d.x, d.y))
+                        end
+                    end
+                end
+            end
+            -- the only wall is behind the camera
+            local h = { scale = 1, x = -500, y = 100, z = 0, ground = 0, rng = seed * 7919 }
+            local p = { x = 0, y = 0, z = 0 }
+            filmed(p)
+            if M.find_wall(h, p, box_sweep({ { -730, -2000, -700, 2000 } }), function() return 0 end, M.KEEP, M.REST_FAR, 1) ~= nil then hidden = hidden + 1 end
+        end
+        check(seen >= 10 and out == 0, string.format("away: filmed, each rest is in the picture (%d rests, %d out of it)", seen, out))
+        check(hidden == 0, string.format("away: a wall behind his camera is no place to rest at (%d of 8)", hidden))
+        -- she stands behind his camera: her way to the place does not brush past it
+        local went, past = 0, 0
+        for seed = 1, 400 do
+            local h = { scale = 1, x = -640, y = 60, z = 0, ground = 0, rng = seed * 7919 }
+            local p = { x = 0, y = 0, z = 0 }
+            filmed(p)
+            local to = M.find_floor(h, p, nil, function() return 0 end, M.KEEP, 500, false, 1)
+            if to ~= nil then
+                went = went + 1
+                local near = math.huge
+                for i = 0, 200 do
+                    near = math.min(near, math.sqrt((h.x + (to.x - h.x) * i / 200 + 400) ^ 2 + (h.y + (to.y - h.y) * i / 200) ^ 2))
+                end
+                if near < M.PICTURE_CLEAR - 6 then past = past + 1 end
+            end
+        end
+        check(went >= 20 and past == 0, string.format("away: her way to a rest keeps off his camera (%d ways, %d past it)", went, past))
+    end
+    -- he is in a shelter, his camera 19 m off it: what stands behind it is in the picture and yet out of sight
+    do
+        local function shelter(all)
+            return function(p)
+                p.lens = { x = -1900, y = 0, z = 400, yaw = 0, pitch = -10 }
+                p.sees = function(x, y, z)
+                    if all then return false end
+                    if x <= -250 then return true end
+                    local t = (-250 + 1900) / (x + 1900) -- where the line meets the shelter's near side
+                    return math.abs(y * t) > 250 or 400 + (z - 400) * t > 500
+                end
+            end
+        end
+        local rests, hidden, ends, behind, none, walked = 0, 0, 0, 0, 0, 0
+        for seed = 1, 6 do
+            local mode
+            local _, p, _, downs = away(nil, 1200, seed * 104729, { each = function(p, _, her)
+                shelter(false)(p)
+                if mode ~= "roam" and her.mode == "roam" and her.rest_to == nil then
+                    ends = ends + 1
+                    if not p.sees(her.roam_x, her.roam_y, M.CHEST_STANDING) then behind = behind + 1 end
+                end
+                mode = her.mode
+            end })
+            for _, d in ipairs(downs) do
+                if d.token ~= "rest_camera" then
+                    rests = rests + 1
+                    if not p.sees(d.x, d.y, M.CHEST_SITTING) then hidden = hidden + 1 end
+                end
+            end
+            local last
+            local _, _, _, blind = away(nil, 600, seed * 7919, { each = function(p, _, her)
+                shelter(true)(p)
+                if her.mode == "roam" and last ~= "roam" then walked = walked + 1 end
+                last = her.mode
+            end })
+            for _, d in ipairs(blind) do if d.token ~= "rest_camera" then none = none + 1 end end
+        end
+        check(rests >= 8 and hidden == 0, string.format("away: no rest behind the shelter he is in (%d rests, %d hidden)", rests, hidden))
+        check(ends >= 40 and behind <= ends * 0.05, string.format("away: nor is a stroll sent there (%d strolls, %d hidden)", ends, behind))
+        check(none == 0 and walked >= 40, string.format("away: with every place hidden she rests nowhere and strolls on (%d rests, %d strolls)", none, walked))
+        -- through his own eyes, he standing there: what a wall covers is no place either
+        local asked, rested, out = 0, 0, 0
+        for seed = 1, 4 do
+            local _, p, _, downs = away(nil, 1200, seed * 104729, { each = function(p)
+                p.lens = { x = p.x, y = p.y, z = 160, yaw = 0, pitch = 0, tan_h = 1 }
+                p.sees = function(_, y) asked = asked + 1 return y > 0 end
+            end })
+            for _, d in ipairs(downs) do
+                if d.token ~= "rest_camera" then
+                    rested = rested + 1
+                    if d.y <= 0 or not M.in_frame(p, d.x, d.y) then out = out + 1 end
+                end
+            end
+        end
+        check(rested >= 8 and out == 0 and asked > 0, string.format("away: through his own eyes she rests where he sees her (%d rests, %d not; %d looks)", rested, out, asked))
+    end
+    -- he stands, his view still, through his own eyes: her strolls end in his picture; with his view turning on, anywhere
+    do
+        local half = M.frame_half(1.0264) -- 16:9, 60 degrees high
+        check(near(half, 36.6, 0.1) and M.frame_half(0.1) == M.FRAME_LEAST and M.frame_half(5) == M.FRAME_MOST and M.frame_half(nil) == 36,
+            string.format("his picture's half: 0.8 of it (%.1f), 15 to 45 degrees, 36 when nobody measured it", half))
+        local function strolls(o)
+            local her, p = fresh_her(), { x = 0, y = 0, z = 0, yaw = o.yaw or 0, vx = 0, vy = 0, falling = false }
+            her.rng = o.seed * 7919
+            local n, out, last, now = 0, 0, nil, 0
+            for i = 1, 300 * 60 do
+                now = i / 60
+                if o.turning then p.yaw = now * 10 end
+                p.lens = { x = 0, y = 0, z = 162, yaw = p.yaw, pitch = -5, tan_h = 1.0264, tan_v = 0.577 }
+                p.sees = o.sees
+                local still = her.away_for or 0
+                M.follow(her, p, 1 / 60, now)
+                if last ~= "roam" and her.mode == "roam" then
+                    n = n + 1
+                    if (o.turning or still >= M.FRAMED_AFTER) and not M.in_frame(p, her.roam_x, her.roam_y) then out = out + 1 end
+                end
+                last = her.mode
+            end
+            return n, out, her, p
+        end
+        local rest = M.REST
+        M.REST = false
+        local n, out, free, wide, hid, stays = 0, 0, 0, 0, 0, 0
+        for seed = 1, 10 do
+            for _, yaw in ipairs({ 0, 130 }) do
+                local a, b = strolls({ seed = seed, yaw = yaw })
+                n, out = n + a, out + b
+            end
+            local c, d = strolls({ seed = seed, turning = true })
+            free, wide = free + c, wide + d
+            -- a wall right before him: no place in his picture is in sight. In it and seen, she stays
+            local her = fresh_her()
+            local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false,
+                lens = { x = 0, y = 0, z = 162, yaw = 0, pitch = 0, tan_h = 1, tan_v = 0.6 } }
+            her.rng = seed * 7919
+            for i = 1, 10 do M.follow(her, p, 1 / 60, i / 60) end
+            her.x, her.y, her.away_for = 250, 60, M.FRAMED_AFTER
+            local at_first = { her.x, her.y }
+            p.sees = function(x, y) return math.abs(x - 250) < 60 and math.abs(y - 60) < 60 end
+            for i = 1, 120 * 60 do
+                M.follow(her, p, 1 / 60, i / 60)
+                if her.mode == "roam" and her.away_for > M.FRAMED_AFTER then hid = hid + 1 break end
+            end
+            if math.abs(her.x - at_first[1]) < 60 and math.abs(her.y - at_first[2]) < 60 then stays = stays + 1 end
+        end
+        check(n >= 100 and out == 0, string.format("standing, through his own eyes: %d strolls, %d of them out of his picture", n, out))
+        check(free >= 50 and wide > free * 0.3, string.format("his view turning: they go anywhere (%d of %d out of it)", wide, free))
+        check(hid == 0 and stays == 10, string.format("every place covered, she in sight: she stays (%d strolled off, %d stayed)", hid, stays))
+        -- behind him, a wall before his eyes: she does not stand there for good, she strolls as before
+        local _, _, her = strolls({ seed = 3 })
+        local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false,
+            lens = { x = 0, y = 0, z = 162, yaw = 0, pitch = 0, tan_h = 1, tan_v = 0.6 }, sees = function() return false end }
+        her.x, her.y, her.mode, her.idle_left, her.away_for = -300, 0, "idle", 0, 60
+        local went = false
+        for i = 1, 60 * 60 do
+            M.follow(her, p, 1 / 60, 300 + i / 60)
+            went = went or her.mode == "roam"
+        end
+        check(went, "behind him, nothing in his picture in sight: she strolls all the same")
+        M.REST = rest
+        -- the log's count: beside his picture's edge she is out of it, before him in it
+        p.sees = nil
+        local s = { placed = true, away_for = 20, x = 300, y = 0, z = 0 }
+        M.seen_step(s, p, 1)
+        s.x = -300 M.seen_step(s, p, 1) M.seen_step(s, p, 1)
+        s.x, s.y = 100, 300 M.seen_step(s, p, 1)
+        s.away_for = 1 M.seen_step(s, p, 1)
+        check(s.watched == 4 and s.off_view == 3 and s.off_most == 3, "seen: 3 of 4 s off his picture, 3 at once")
+        -- in the picture, but behind something: out of it as well; the look is asked twice a second, not every frame
+        local asked, wall = 0, true
+        s = { placed = true, away_for = 20, x = 300, y = 0, z = 0 }
+        p.sees = function() asked = asked + 1 return not wall end
+        for _ = 1, 120 do M.seen_step(s, p, 1 / 60) end
+        local hid = s.off_view
+        wall = false
+        for _ = 1, 120 do M.seen_step(s, p, 1 / 60) end
+        check(math.abs(hid - 2) < 0.02 and s.off_view < 2.6 and asked >= 7 and asked <= 10,
+            string.format("seen: behind something she is off his picture (%.2f then %.2f s, %d looks)", hid, s.off_view, asked))
+        p.sees = function() return true end
+        s = { placed = true, away_for = 20, x = 300, y = 0, z = 0 }
+        M.seen_step(s, p, 1)
+        check(s.watched == 1 and s.off_view == nil, "seen: nothing between them, she is in his picture")
+        -- the looks along a line: the first that is stopped ends them, a failed one stops nothing
+        local function looks(answers)
+            local n = 0
+            local clear, by = M.clear_sight(function() n = n + 1 return answers[n] end)
+            return clear, by, n
+        end
+        local c1, b1, n1 = looks({ true })
+        local c2, b2, n2 = looks({ false, false, true })
+        local c3, b3, n3 = looks({ false, nil, false, false })
+        check(c1 == false and b1 == 1 and n1 == 1 and c2 == false and b2 == 3 and n2 == 3 and c3 == true and b3 == nil
+            and n3 == #M.SIGHT_LOOKS, "the looks along one line end at the first that is stopped")
+    end
+    -- a stopped look began inside something only when it was stopped at its very start: Astroneer sets the flag every time
+    check(M.starts_inside({ bStartPenetrating = true, Time = 0 }) and M.starts_inside({ bStartPenetrating = true })
+        and not M.starts_inside({ bStartPenetrating = true, Time = 0.6 }) and not M.starts_inside({ bStartPenetrating = false, Time = 0 }),
+        "a look stopped halfway did not begin inside what stopped it, whatever the flag says")
+    -- a camera high behind him, tilted down (Astroneer): she never strolls to a place under its picture's lower edge
+    do
+        local rest = M.REST
+        M.REST = false
+        local under, idle, strolls = 0, 0, 0
+        for seed = 1, 6 do
+            local her, dt, last = fresh_her(), 1 / 30, nil
+            her.rng = seed * 7919
+            local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = 150,
+                lens = { x = -1102, y = 0, z = 719, yaw = 0, pitch = -13, tan_h = 1, tan_v = 0.5625 } }
+            for i = 1, 600 * 30 do
+                M.follow(her, p, dt, i * dt)
+                if last ~= "roam" and her.mode == "roam" and (her.away_for or 0) > M.FRAMED_AFTER then strolls = strolls + 1 end
+                if her.mode == "idle" and (her.away_for or 0) > 60 then
+                    idle = idle + dt
+                    if M.off_picture(her, p) then under = under + dt end
+                end
+                last = her.mode
+            end
+        end
+        M.REST = rest
+        check(strolls >= 60 and under == 0, string.format("a camera over him: of %.0f s she stands, %.0f under its picture (%d strolls)", idle, under, strolls))
+        -- his look on the sky, no ground in the picture at all: she strolls as before, she does not freeze
+        local her, p, n, last = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = 88,
+            lens = { x = 0, y = 0, z = 162, yaw = 0, pitch = 70, tan_h = 1, tan_v = 0.5625 } }, 0, nil
+        her.rng = 7919
+        for i = 1, 600 * 30 do
+            M.follow(her, p, 1 / 30, i / 30)
+            if last ~= "roam" and her.mode == "roam" then n = n + 1 end
+            last = her.mode
+        end
+        check(n >= 10, string.format("he looks at the sky: she strolls all the same (%d in 10 minutes)", n))
+    end
+    -- he turns and stands: counted from the turn itself, a stroll begun in the first seconds goes where he looks now, not
+    -- behind his back (180 degrees round, he himself is in most of the ways there); a wall right before him: anywhere
+    do
+        local rest = M.REST
+        M.REST = false
+        local function turns(by, wall)
+            local n, out = 0, 0
+            for seed = 1, 10 do
+                local her, dt, deg, since, last = fresh_her(), 1 / 30, 0, 0, nil
+                her.rng = seed * 7919
+                local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = 88 }
+                if wall then
+                    p.sees = function(x, y) return x * math.cos(math.rad(deg)) + y * math.sin(math.rad(deg)) < 90 end
+                end
+                for i = 1, 600 * 30 do
+                    since = since + dt
+                    if i % 1200 == 0 then deg, since = (deg + by * (i % 2400 == 0 and -1 or 1)) % 360, 0 end
+                    p.yaw = deg
+                    p.lens = { x = 0, y = 0, z = 162, yaw = deg, pitch = -5, tan_h = 1.0264, tan_v = 0.577 }
+                    M.follow(her, p, dt, i * dt)
+                    if last ~= "roam" and her.mode == "roam" and since < M.FRAMED_AFTER then
+                        n = n + 1
+                        if not M.in_frame(p, her.roam_x, her.roam_y) then out = out + 1 end
+                    end
+                    last = her.mode
+                end
+            end
+            return n, out
+        end
+        local n, out = turns(90)
+        check(n >= 40 and out <= 0.05 * n, string.format("he turned 90 degrees: of %d strolls begun within 10 s, %d go out of his picture", n, out))
+        n, out = turns(180)
+        check(n >= 40 and out < 0.85 * n, string.format("he turned right round: of %d strolls begun within 10 s, %d go out of his picture", n, out))
+        n, out = turns(90, true)
+        check(n >= 40 and out > 0, string.format("he turned to a wall: she strolls all the same (%d, %d of them out of his picture)", n, out))
+        M.REST = rest
+        local p = { x = 0, y = 0, z = 0, lens = { x = 0, y = 0, z = 162, yaw = 0, pitch = 0 } }
+        check(not M.looks_on({ away_for = 0 }, p, 1) and M.looks_on({ away_for = 0.1 }, p, 1) and not M.framed({ away_for = 9.9 }, p, 1)
+            and M.framed({ away_for = 10 }, p, 1), "walking or looking about, any place will do; she rests in his picture from 10 s on")
+    end
+    -- he is back while she is at his lens: she waves, stands for it, then leaves; he walks off, or her engine knows no wave
+    do
+        local real = M.engine_waves
+        local function visit(knows, back)
+            M.engine_waves = function() return knows end
+            for seed = 1, 30 do
+                local her, p, now, at = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false }, 0, nil
+                her.rng = seed * 104729
+                local said, left, walked = {}, nil, 0
+                for _ = 1, 600 * 60 do
+                    now = now + 1 / 60
+                    p.lens = { x = p.x, y = p.y, z = 160, yaw = p.yaw, pitch = 0, tan_h = 1, tan_v = 0.6 }
+                    if at ~= nil and now > at then
+                        if back == "turns" then p.yaw = 20 elseif back == "runs" then p.vx = -500 p.x = p.x - 500 / 60 end
+                    end
+                    M.follow(her, p, 1 / 60, now)
+                    for token in M.rest_lines(her):gmatch("T (%S+)") do
+                        if token == "rest_camera" and at == nil then at = now + 3 end
+                        if at ~= nil then said[#said + 1] = token end
+                    end
+                    if at ~= nil and now > at and left == nil and her.mode ~= "rest" then left = now - at end
+                    if at ~= nil and now > at + 7 then return table.concat(said, " "), left or 99, her, p end
+                end
+            end
+            return "no visit", 99
+        end
+        local said, left, her, p = visit(true, "turns")
+        check(said:find("rest_camera player_back", 1, true) == 1 and not said:find("rest_end", 1, true) and left > 4.5 and left < 5.2,
+            string.format("he is back before her: she waves and stands for it (%s, left after %.1f s)", said, left))
+        said, left = visit(false, "turns")
+        check(said:find("rest_camera rest_end", 1, true) == 1 and not said:find("player_back", 1, true) and left < 1.2,
+            string.format("an engine without the wave: she leaves as before (%s, %.1f s)", said, left))
+        said, left = visit(true, "runs")
+        check(left < 1.5, string.format("he runs off: she comes along at once (%s, %.1f s)", said, left))
+        said, left = visit(true, "stays")
+        check(said:find("rest_camera", 1, true) == 1 and not said:find("player_back", 1, true), "he is not back: no wave (" .. said .. ")")
+        M.engine_waves = real
+        local open = io.open
+        local asked
+        io.open = function(name) asked = name return nil, "Invalid argument", 22 end
+        check(M.engine_waves() and asked == [[\\.\pipe\astra-provider-player-back]], "the sign that her engine waves")
+        io.open = function() return nil, "No such file or directory", 2 end
+        check(not M.engine_waves(), "no sign: an engine without the wave")
+        io.open = open
+    end
     -- on the lid of a box: no room to sit, and she does not choose it; on the floor she does
     local lid = function(x, y) return math.max(math.abs(x - 200), math.abs(y)) < 15 and 18 or 0 end
     local on_lid, hill = 0, 0
@@ -3475,7 +3780,59 @@ do
         { 260, -5, 1.7, 68, "both bigger" } }) do
         check(math.abs((M.lens_away(c[1], c[2], c[3]) or 0) - c[4]) < 1, "away: how far from a lens she stands: " .. c[5])
     end
-    local off_lens = M.lens_away(162, -5, 1)
+    -- where his picture is known her face is in it, no farther than she knocks (the same places as the Unity games')
+    for _, c in ipairs({ { 164, 0, 1.25, 30, 50 }, { 145, 0, 1, 30, 60.6 }, { 160, 0, 1, 26, 102.5 }, { 320, 0, 2, 26, 205 }, { 190, -17, 1, 24, 86.7 },
+        { 190, 0, 1, 24, 0 }, { 162, -50, 1, 30, 0 }, { 162, 40, 1, 30, 0 }, { 110, 26, 1, 33.7, 40 }, { 110, 28, 1, 27, 40 }, { 110, 34, 1, 20, 0 },
+        { 60, 0, 1, 30, 0 }, { 300, -20, 1, 30, 0 }, { 162, 0, 1, nil, 63 } }) do
+        local at = M.lens_away(c[1], c[2], c[3], c[4], M.LENS_OFF) or 0
+        check(math.abs(at - c[5]) < 2, string.format("away: a lens %d up, tilted %d, its half %s: she stands %.0f from it, not %.0f", c[1], c[2], tostring(c[4]), c[5], at))
+    end
+    do
+        local her, p = { scale = 1, x = 300, y = 200, z = 0, ground = 0 }, { x = 0, y = 0, z = 0, lens = { x = 0, y = 0, z = 135, yaw = 0, pitch = 0, tan_v = 0.6 } }
+        local free = M.find_lens(her, p, function() return false, 1 end)
+        local tight = M.find_lens(her, p, function(_, _, x2) return x2 > 0 and x2 < 62, 0.5 end)
+        check(free ~= nil and near(free.x, 47, 1) and tight ~= nil and near(tight.x, 65, 1),
+            string.format("away: before his lens as near as her face is in the picture, and a step farther where she does not fit (%s, %s)",
+                free and free.x or "-", tight and tight.x or "-"))
+        -- the ground there is a step lower than where she sets off: as far as her face takes from THAT ground
+        local down = M.find_lens(her, p, function() return false, 1 end, function(x) return x < 200 and -20 or 0 end)
+        local as = M.lens_away(155, 0, 1, math.deg(math.atan(0.6)) * M.LENS_PART, M.LENS_OFF)
+        check(down ~= nil and as ~= nil and near(down.x, as, 1) and down.x > free.x + 10,
+            string.format("away: a step lower before his lens she stands as far as her face takes there (%s, not %s)", down and down.x or "-", as or "-"))
+        -- a step between the two places: whatever it finds, the ground it stands on agrees with how far it is
+        local edge = function(x) return x < 60 and -20 or 0 end
+        local to = M.find_lens(her, p, function() return false, 1 end, edge)
+        check(to == nil or math.abs((M.lens_away(135 - edge(to.x), 0, 1, math.deg(math.atan(0.6)) * M.LENS_PART, 40) or 0) - to.x) < 36
+            and (to.x >= 60 or to.x >= as - 6), string.format("away: at a step's edge she takes no place where her face is under the picture (%s)", to and to.x or "-"))
+    end
+    -- he turns and stands on: she comes into his picture, whatever she was at, and past him if he is in her way
+    for _, view in ipairs({ "his own eyes", "a camera behind him" }) do
+        local stood, off, ended = 0, 0, 0
+        for seed = 1, 6 do
+            local her, dt = { rng = seed * 7919 }, 1 / 30
+            local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = 88 }
+            local function look(deg)
+                local back = view == "his own eyes" and 0 or 400
+                p.yaw = deg
+                p.lens = { x = -back * math.cos(math.rad(deg)), y = -back * math.sin(math.rad(deg)), z = back > 0 and 230 or 162, yaw = deg,
+                    pitch = back > 0 and -12 or -5, tan_v = math.tan(math.rad(30)), tan_h = 16 / 9 * math.tan(math.rad(30)) }
+            end
+            look(0)
+            for i = 1, 600 * 30 do
+                if i % 2700 == 0 then look((seed * 37 + i / 2700 * 131) % 360) end
+                M.follow(her, p, dt, i * dt, function() return 0 end, function() return false, 1 end)
+                local down = her.rest_phase == "down" and M.off_picture(her, p) and (her.away_for or 0) > M.FRAMED_AFTER + 0.1
+                if down then ended = ended + 1 end
+                if (her.away_for or 0) > 15 then
+                    stood = stood + dt
+                    if M.off_picture(her, p) then off = off + dt end
+                end
+            end
+        end
+        check(stood > 1500 and off < 0.05 * stood, string.format("picture: through %s: he turned and stands, and she is out of it %.1f%% of the time from 15 s on", view, 100 * off / stood))
+        check(ended == 0, string.format("picture: through %s: no rest goes on where he does not see it (%d frames)", view, ended))
+    end
+    local off_lens = M.lens_away(162, -5, 1, nil, M.LENS_OFF)
     local function eyes(p_) p_.lens = { x = p_.x, y = p_.y, z = p_.z + 162, yaw = p_.view or p_.yaw, pitch = -5 } end
     local visits, plays_, before, stays, nearest = 0, 0, true, true, 1e9
     for seed = 1, 6 do
@@ -3794,6 +4151,140 @@ do
         check(stale == 0, "star's file: every look reads what was just written (" .. stale .. " stale of 300)")
         M.drop_gather_file()
         gather_open = nil
+        os.remove(file)
+    end
+end
+
+do
+    -- the size the player set for her (Astra's slider, p.size): the laws
+    check(M.pace_at(1) == 1 and M.pace_at(0.5) == 0.5 and M.pace_at(4) == 2 and M.pace_at(0) == 1 and M.pace_at(0 / 0) == 1 and M.pace_at(math.huge) == 1,
+        "her size: smaller, her paces go down with it; bigger, up by its root; no size is 1")
+    check(M.wider_at(1, 350, 3000) == 1 and M.wider_at(0.5, 350, 3000) == 1 and M.wider_at(2, 350, 3000) == 2 and near(M.wider_at(2, 1500, 3000), 1.4),
+        "her size: only a bigger one stands farther off, and sets off no farther than 0.7 of where she is put")
+    check(M.size_of(string.format("%-31s\n", "3 0.5000 3")) == 0.5 and M.size_of(string.format("%-31s\n", "3 0.5000 4")) == nil and M.size_of("") == nil
+        and M.size_of(nil) == nil and M.size_of(string.format("%-31s\n", "3 0 3")) == nil, "her size: a whole record is read, a half written one is not")
+
+    -- he walks, runs and stands; `size`: nil (never told), or what the player set. Returns what she did, frame by frame
+    local function walk(size, pace, seconds, sweep, half)
+        local s, px, t, o = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }, 0, 0, { way = {}, top = 0, near = 1e9, far = 0, hurry = 1 }
+        for _ = 1, (seconds + 40) * 60 do
+            t = t + 1 / 60
+            local v = t > 3 and t < 3 + seconds and pace or 0
+            px = px + v / 60
+            M.follow(s, { x = px, y = 0, z = 0, yaw = 0, half_height = half or 88, standing = half or 88, size = size }, 1 / 60, t, nil, sweep)
+            local d = math.sqrt((s.x - px) ^ 2 + s.y ^ 2)
+            o.way[#o.way + 1] = string.format("%.17g %.17g %.17g %.17g %s", s.x, s.y, s.yaw, s.speed, M.avatar_line(s))
+            o.top, o.hurry, o.near = math.max(o.top, s.v or 0), math.max(o.hurry, s.hurry or 1), math.min(o.near, d)
+            if v > 0 and t > 8 then o.far = math.max(o.far, d) end
+            if v > 0 and t > 15 then o.steady = math.max(o.steady or 0, d) end
+            if s.mode == "roam" and (s.v or 0) > (o.stroll or 0) then o.stroll = s.v end
+        end
+        o.s = s
+        return o
+    end
+    for _, half in ipairs({ 88, 200 }) do
+        for _, pace in ipairs({ 160, 600 }) do
+            local a, b = walk(nil, pace, 20, nil, half), walk(1, pace, 20, nil, half)
+            check(table.concat(a.way) == table.concat(b.way), string.format("her size: at 100 %% every step is what it is without it (%d, %d cm/s)", half, pace))
+        end
+    end
+    local own, half, twice = walk(1, 350, 30), walk(0.5, 350, 30), walk(2, 350, 30)
+    check(own.stroll >= M.STROLL_SLOWEST * 0.9 and half.stroll <= M.STROLL_FASTEST * 0.5 + 0.01 and twice.stroll <= M.STROLL_FASTEST * math.sqrt(2) + 0.01
+        and twice.stroll > M.STROLL_FASTEST, string.format("her size: her strolls go by it (%.0f, %.0f and %.0f cm/s at 100, 50 and 200 %%)", own.stroll, half.stroll, twice.stroll))
+    check(half.way[1]:find(" 0.500\n", 1, true) ~= nil and twice.way[1]:find(" 2.000\n", 1, true) ~= nil, "her size: it is in the first placement, no easing before she is seen")
+    check(twice.near >= 2 * M.KEEP - M.SPACE_GIVE and own.near < 2 * M.KEEP and half.near >= M.KEEP - M.SPACE_GIVE,
+        string.format("her size: at 200 %% she keeps twice as far off, at 50 %% as far as ever (%.0f, %.0f, %.0f cm at the nearest)", own.near, half.near, twice.near))
+    check(half.hurry == M.HURRY and half.top > M.RUN_TOP * 0.5 and half.top <= M.RUN_TOP * 0.5 * M.HURRY + 0.01 and half.far < 500 and half.s.teleports == 0,
+        string.format("her size: a small one hurries after him and stays with him (%.0f cm/s, %.0f cm off at most)", half.top, half.far))
+    check(own.hurry == 1 and twice.hurry == 1, "her size: only a small one hurries")
+    local quick, nearly = walk(0.5, 600, 30), walk(0.8, 500, 30)
+    check(quick.top <= M.RUN_TOP * 0.5 * M.HURRY + 0.01 and nearly.top <= M.RUN_TOP + 0.01 and nearly.hurry <= 1.25 + 1e-9,
+        string.format("her size: hurrying she is never faster than at 100 %% (%.0f cm/s at 80 %%)", nearly.top))
+    -- behind a player who walks on and on she is never put beside him, nor drops back and catches up over and over
+    for _, pace in ipairs({ 200, 250, 300, 350 }) do
+        for _, size in ipairs({ 0.5, 0.7, 0.85, 1 }) do
+            local long = walk(size, pace, 120)
+            check(long.s.teleports == 0 and long.steady <= 350, string.format("her size: at %.0f %% she keeps up with a walk of %d cm/s for two minutes (%d teleports, %.0f cm off at most)",
+                size * 100, pace, long.s.teleports, long.steady))
+        end
+    end
+    -- a corridor 5 m wide, he in its middle: the wide place beside him is in the wall
+    local walls = function(_, y1, _, y2)
+        if math.abs(y2) <= 250 or math.abs(y2) <= math.abs(y1) then return false, 1 end
+        return true, math.max(0, (250 - math.abs(y1)) / (math.abs(y2) - math.abs(y1)) - 0.02)
+    end
+    local hall, ordinary = walk(2, 160, 40, walls), walk(1, 160, 40, walls)
+    check(hall.s.teleports <= ordinary.s.teleports and hall.s.wide < 2, string.format(
+        "her size: no room for a big one's place beside him - she comes as near as at 100 %% (%d teleports, %d at 100 %%)", hall.s.teleports, ordinary.s.teleports))
+    -- the slider is moved while she stands there: no jump of her size, no step of hers
+    local s, t, most = { placed = false, x = 0, y = 0, z = 0, yaw = 0 }, 0, 0
+    for i = 1, 200 do
+        t = t + 1 / 60
+        local was = M.body(s)
+        M.follow(s, { x = 0, y = 0, z = 0, yaw = 0, half_height = 88, standing = 88, size = i > 100 and 2 or 1 }, 1 / 60, t)
+        if i > 1 then most = math.max(most, M.body(s) - was) end
+    end
+    check(near(M.body(s), 2) and most <= M.SET_EASE / 60 + 1e-9, string.format("her size: a change comes in smoothly (%.4f a frame at most)", most))
+    -- before his lens she stands farther off when bigger, and one too big or too small for its picture does not come up to it
+    check(near(M.lens_away(160, 0, 1.2), M.LENS_OFF * 1.2) and M.lens_away(160, 0, 2) == nil and M.lens_away(160, 0, 0.5) == nil, "her size: her visit to his lens goes by it")
+end
+
+do
+    -- the whole frame: the file named once, she told as sized by us right before the first placement that is, each one before
+    -- it at the game's own size. `answers(i)`: what the add-on has written by frame i
+    local function sized(answers, n, before)
+        local record, made = "", 0
+        size_open = function(_, mode)
+            if mode == "wb" then made = made + 1; return { close = function() end } end
+            return { setvbuf = function(_, how) check(how == "no", "size file: read unbuffered") end, close = function() end, seek = function() return 0 end,
+                read = function(_, bytes) check(bytes == M.SIZE_RECORD, "size file: one whole record"); return record ~= "" and record or nil end }
+        end
+        local _, _, _, written = run_frames({}, n, function(w)
+            w.on_frame = function(i)
+                record = answers(i)
+                if before then before(w, i) end
+            end
+        end)
+        size_open = nil
+        local all, scales, told_at, a = table.concat(written), {}, nil, 0
+        for l in all:gmatch("[^\n]+") do
+            if l == "Z 1" then told_at = told_at or a + 1 end
+            if l:sub(1, 2) == "A " then a = a + 1; scales[a] = tonumber(l:match("(%S+)$")) end
+        end
+        return all, scales, told_at, made
+    end
+    local function say(k, n) return string.format("%-31s\n", string.format("%d %.4f %d", n or 1, k, n or 1)) end
+    local all, scales, told_at, made = sized(function(i) return i < 10 and "" or i < 12 and string.format("%-31s\n", "1 2.0000 0") or say(2) end, 60)
+    local named = all:find("\nZ [^\n]+astra%-size%-TestGame%.txt\n")
+    check(made == 1 and named ~= nil and named < all:find("\nC ") and select(2, all:gsub("\nZ [^\n]+%.txt\n", "")) == 1, "size file: made and named once, before the first camera")
+    check(select(2, all:gsub("Z 1\n", "")) == 1 and select(2, all:gsub("Z 1\nA ", "")) == 1, "size file: she is said to be sized here once, right before a placement")
+    local first = scales[1]
+    check(told_at ~= nil and told_at > 1 and near(scales[told_at - 1], first) and near(scales[told_at], first * 2, 0.002) and near(scales[#scales], first * 2, 0.002),
+        string.format("size file: every placement before it is the add-on's to size, that one and all after it are ours (%s, then %s)", tostring(first), tostring(told_at and scales[told_at])))
+    -- an add-on that knows no such file writes nothing into it: it, or her engine, sizes her as ever
+    all, scales, told_at = sized(function() return "" end, 60)
+    local same = true
+    for _, k in ipairs(scales) do same = same and k == first end
+    check(told_at == nil and same and #scales > 50, "size file: an older add-on - she is never said to be sized here, and is not")
+    -- she comes back to the screen (a menu): a change made meanwhile is there at once
+    all, scales = sized(function(i) return i < 40 and say(1) or say(0.5, 2) end, 80, function(w, i) w.paused = i >= 30 and i < 50 end)
+    local steps, last = 0, scales[1]
+    for _, k in ipairs(scales) do if k ~= last then steps = steps + 1 end last = k end
+    check(near(last, first * 0.5, 0.002) and steps == 1, "size file: changed while she was not to be seen, it is there at once (" .. steps .. " steps to it)")
+end
+
+do
+    if os.getenv("TEMP") then
+        size_open = disk_open
+        local file = M.make_size_file("AstraUE test")
+        check(file ~= nil and file:find("astra-size-AstraUEtest.txt", 1, true) ~= nil and M.size_look() == nil, "size file: made on this disk, empty")
+        local out = assert(disk_open(file, "r+b"))
+        out:setvbuf("no")
+        out:write(string.format("%-31s\n", "1 1.2500 1"))
+        check(M.size_look() == 1.25, "size file: a look reads what was just written")
+        out:close()
+        M.drop_size_file()
+        size_open = nil
         os.remove(file)
     end
 end
