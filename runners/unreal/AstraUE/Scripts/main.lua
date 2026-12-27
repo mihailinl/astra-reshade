@@ -1327,13 +1327,19 @@ function M.clear_sight(look)
     return true
 end
 
+--- Whether a look that was stopped began inside something (then it says nothing of what stands farther on): stopped at the
+--- very start of its way, as the flag says too. Not the flag alone: Astroneer sets it on every stop.
+function M.starts_inside(hit)
+    return hit.bStartPenetrating == true and (type(hit.Time) ~= "number" or hit.Time <= 0.0001)
+end
+
 --- Whether she is outside his picture as it is drawn: neither her chest nor her waist (her chest, sitting) is in it. nil:
---- the picture is not known.
-function M.off_picture(s, p)
+--- the picture is not known. (x, y): were she there.
+function M.off_picture(s, p, x, y)
     if p.lens == nil or p.lens.tan_h == nil or p.lens.tan_v == nil then return nil end
     local cy, sy = math.cos(math.rad(p.lens.yaw)), math.sin(math.rad(p.lens.yaw))
     local cp, sp = math.cos(math.rad(p.lens.pitch)), math.sin(math.rad(p.lens.pitch))
-    local dx, dy = s.x - p.lens.x, s.y - p.lens.y
+    local dx, dy = (x or s.x) - p.lens.x, (y or s.y) - p.lens.y
     local along, side = dx * cy + dy * sy, dy * cy - dx * sy
     local function shows(tall)
         local dz = s.z + tall * (s.scale or 1) - p.lens.z
@@ -1381,8 +1387,9 @@ end
 --- personal space (round him, not through him: Unity's capsule slid round his collider, here nothing stands for him).
 --- In the picture, when he is filmed from behind (M.stroll_in_picture) or stands looking through his own eyes
 --- (M.looks_on): most spots are not, so more are drawn. Through his own eyes any other will do once FRAMED_LOOKS in it were
---- no good, if she stands outside it already: he may look at a wall. And in sight (M.in_sight, of ROAM_LOOKS of them):
---- with none in sight she takes the first rather than stand hidden, and stays where he sees her now. A wall on the way is
+--- no good, if she stands outside it already: he may look at a wall. And in sight (M.in_sight, of ROAM_LOOKS of them),
+--- not under the picture's lower edge (M.off_picture: at a camera behind and over him she stood before it, unseen):
+--- with none such she takes the first rather than stand hidden, and stays where he sees her now. A wall on the way is
 --- the sweep's (and the stuck rule's: the stroll just ends). `only`: in the picture or nowhere (come_step).
 M.ROAM_LOOKS, M.FRAMED_LOOKS = 12, 6
 local function pick_roam(s, p, keep, roam_radius, ds, only)
@@ -1405,7 +1412,7 @@ local function pick_roam(s, p, keep, roam_radius, ds, only)
             if inside then looks = looks + 1 end
             if clear and M.stroll_in_picture(s, p, x, y, ds) then
                 if not inside then looks = looks + 1 end
-                if (framed and not inside) or M.in_sight(s, p, p.sees, x, y, s.ground or s.z, M.CHEST_STANDING, ds, true) then
+                if (framed and not inside) or not M.off_picture(s, p, x, y) and M.in_sight(s, p, p.sees, x, y, s.ground or s.z, M.CHEST_STANDING, ds, true) then
                     s.roam_x, s.roam_y = x, y
                     looks = -1
                     break
@@ -1416,7 +1423,7 @@ local function pick_roam(s, p, keep, roam_radius, ds, only)
         end
     end
     if looks >= 0 then
-        if hx == nil or (M.in_view(s, p, s.x, s.y, ds, true) and M.in_sight(s, p, p.sees, s.x, s.y, s.ground or s.z, M.CHEST_STANDING, ds, true)) then return false end
+        if hx == nil or (not M.off_picture(s, p) and M.in_view(s, p, s.x, s.y, ds, true) and M.in_sight(s, p, p.sees, s.x, s.y, s.ground or s.z, M.CHEST_STANDING, ds, true)) then return false end
         s.roam_x, s.roam_y = hx, hy
     end
     s.roam_speed = stroll_pace(s)
@@ -3090,7 +3097,7 @@ local function look_from(pawn, lx, ly, lz)
                 log("the look from his eyes threw (%s): she takes every place for one he sees", tostring(did))
             end
             if not ok then return nil end
-            return did == true and hit.bStartPenetrating ~= true
+            return did == true and not M.starts_inside(hit)
         end)
         if stopped ~= nil and stopped > 1 and not look_by[stopped] then
             look_by[stopped] = true

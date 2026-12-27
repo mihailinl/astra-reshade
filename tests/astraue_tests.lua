@@ -3625,6 +3625,43 @@ do
         check(c1 == false and b1 == 1 and n1 == 1 and c2 == false and b2 == 3 and n2 == 3 and c3 == true and b3 == nil
             and n3 == #M.SIGHT_LOOKS, "the looks along one line end at the first that is stopped")
     end
+    -- a stopped look began inside something only when it was stopped at its very start: Astroneer sets the flag every time
+    check(M.starts_inside({ bStartPenetrating = true, Time = 0 }) and M.starts_inside({ bStartPenetrating = true })
+        and not M.starts_inside({ bStartPenetrating = true, Time = 0.6 }) and not M.starts_inside({ bStartPenetrating = false, Time = 0 }),
+        "a look stopped halfway did not begin inside what stopped it, whatever the flag says")
+    -- a camera high behind him, tilted down (Astroneer): she never strolls to a place under its picture's lower edge
+    do
+        local rest = M.REST
+        M.REST = false
+        local under, idle, strolls = 0, 0, 0
+        for seed = 1, 6 do
+            local her, dt, last = fresh_her(), 1 / 30, nil
+            her.rng = seed * 7919
+            local p = { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = 150,
+                lens = { x = -1102, y = 0, z = 719, yaw = 0, pitch = -13, tan_h = 1, tan_v = 0.5625 } }
+            for i = 1, 600 * 30 do
+                M.follow(her, p, dt, i * dt)
+                if last ~= "roam" and her.mode == "roam" and (her.away_for or 0) > M.FRAMED_AFTER then strolls = strolls + 1 end
+                if her.mode == "idle" and (her.away_for or 0) > 60 then
+                    idle = idle + dt
+                    if M.off_picture(her, p) then under = under + dt end
+                end
+                last = her.mode
+            end
+        end
+        M.REST = rest
+        check(strolls >= 60 and under == 0, string.format("a camera over him: of %.0f s she stands, %.0f under its picture (%d strolls)", idle, under, strolls))
+        -- his look on the sky, no ground in the picture at all: she strolls as before, she does not freeze
+        local her, p, n, last = fresh_her(), { x = 0, y = 0, z = 0, yaw = 0, vx = 0, vy = 0, falling = false, half_height = 88,
+            lens = { x = 0, y = 0, z = 162, yaw = 0, pitch = 70, tan_h = 1, tan_v = 0.5625 } }, 0, nil
+        her.rng = 7919
+        for i = 1, 600 * 30 do
+            M.follow(her, p, 1 / 30, i / 30)
+            if last ~= "roam" and her.mode == "roam" then n = n + 1 end
+            last = her.mode
+        end
+        check(n >= 10, string.format("he looks at the sky: she strolls all the same (%d in 10 minutes)", n))
+    end
     -- he turns and stands: counted from the turn itself, a stroll begun in the first seconds goes where he looks now, not
     -- behind his back (180 degrees round, he himself is in most of the ways there); a wall right before him: anywhere
     do
