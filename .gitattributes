@@ -1,0 +1,3 @@
+# What a release packs is packed as it lies on the disk (tools/gi-pack.py, tools/astrapack.py): the same bytes, so the
+# same digests, from a Windows checkout and a Linux one.
+* text=auto eol=lf

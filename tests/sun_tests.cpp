@@ -55,6 +55,40 @@ int main()
 		const Light c = light_at(Path{}, m, 20.33, 1.0, 1.0, true);
 		expect(!c.moon && c.visible > 0.3 && c.visible < 0.7, "the evening fades her shadow");
 	}
+	{
+		// Cyberpunk's own path (latitude 35, summer, the high sun turned south) meets its sun's disc as seen over the day
+		const Path city{ 35, 23.44, 0, 12, 10.4 };
+		const double disc[][3] = { { 8.533, 92.5, 43.9 }, { 9.0, 98.54, 49.31 }, { 10.0, 116.52, 59.33 }, { 11.0, 144.03, 66.47 }, { 12.0, -179.71, 68.75 }, { 13.0, -143.82, 66.12 }, { 14.0, -116.64, 59.09 }, { 15.0, -98.36, 49.18 }, { 17.033, -77.7, 24.7 } };
+		for (auto &q : disc)
+		{
+			double t[3], az, el;
+			toward(city, q[0], t);
+			az_el(t, az, el);
+			expect(std::fabs(std::remainder(az - q[1], 360.0)) * std::cos(q[2] * PI / 180.0) < 0.5 && std::fabs(el - q[2]) < 0.5, "Night City's sun is where it was seen");
+		}
+	}
+	{
+		// a shade's edge crosses her: the answer goes from none to all in steps of a ray, and a jump starts anew
+		const double low[3] = { 0.94, 0.0, 0.34 }, noon[3] = { 0.0, 0.0, 1.0 };
+		Reach r;
+		expect(r.part() < 0 && !r.full(), "no ray asked: unknown");
+		auto turn = [&](const double toward[3], double shade_below) {
+			for (int i = 0; i < Reach::kRays; ++i)
+			{
+				double from[3];
+				r.next_from(toward, from);
+				expect(from[2] > 0.0 && from[2] < 1.6 && std::fabs(from[0] * toward[0] + from[1] * toward[1]) < 1e-9, "a ray starts on her body, across the light");
+				r.say(from[2] > shade_below);
+			}
+			return r.part();
+		};
+		expect(turn(low, 9.0) == 0.0 && r.full(), "all in the shade");
+		const double half = turn(low, 0.8);
+		expect(half > 0.3 && half < 0.7, "her upper half in the sun is a part");
+		expect(turn(noon, 0.0) == 1.0, "all in the sun, a light straight overhead too");
+		r.forget();
+		expect(r.part() < 0 && !r.full(), "somewhere else: unknown again");
+	}
 	expect(parse_marks("12:180").empty(), "a mark needs three numbers");
 	expect(parse_marks("12:180:40").empty(), "one mark is not a path");
 	expect(parse_marks("garbage").empty(), "garbage is refused");

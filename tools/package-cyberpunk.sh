@@ -54,6 +54,7 @@ cp "$CP/pet/astra_pet.archive" "$OUT/game/archive/pc/mod/astra_pet.archive"
 reshade_stage "$OUT/reshade"
 cp -r "$CP/astra" "$OUT/astra"
 reshade_licenses "$OUT/LICENSES"
+cp "$CP"/animpack/clips/*.LICENSE.txt "$OUT/LICENSES/" # what the clips in packs/glitch.astrapack are made from
 
 gi_overrides "$CP/astra-gi.toml" "$HERE/build/astra-gi-cyberpunk.toml"
 # her pack for the companion's inbox, claimed for the release's own integration id (a test release's GI_ID too)

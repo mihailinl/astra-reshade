@@ -29,6 +29,11 @@ namespace layer
 	/// every run, against whatever size ReShade's own depth add-on actually picked. `input` (hdr only): the scene colour is
 	/// the game's upscaler's input (pretone's Path=upscaler) - frame_meta::kInput.
 	void set_hdr_pass(bool hdr, unsigned long long frame, uint32_t vp_w = 0, uint32_t vp_h = 0, bool input = false);
+	/// At each present, before its effects: the picture already holds her (a frame the game generated out of ones her pass
+	/// was drawn into: pretone_rules::in_picture) - she is not drawn over it a second time.
+	void set_in_picture(bool held);
+	/// Her passes into the upscaler's input that the game's tone curve was measured at, so far.
+	unsigned long long tone_pairs();
 	/// On the present thread, in ReShade's Present, with no pass on a recording thread: the textures such a pass found
 	/// missing are made and bound (a binding on its thread would wait for a lock Present holds, and Present for the pass).
 	void present_work(reshade::api::effect_runtime *runtime);

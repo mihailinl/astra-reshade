@@ -125,6 +125,8 @@ namespace pretone
 		// (Where::upscaler: at_upscaler, from upscaler.cpp's slEvaluateFeature hook; the tonemapper is not looked for)
 		std::atomic<uint8_t> g_where{uint8_t(pretone_rules::Where::present)};
 		std::atomic<bool> g_upscalerSeen{false};
+		std::atomic<bool> g_missed{false};     // the upscaler was evaluated and her pass was not run (since the last present)
+		pretone_rules::InPicture g_inPicture; // touched only by the present thread
 
 		bool at_tonemapper()
 		{
@@ -166,7 +168,7 @@ namespace pretone
 		pretone_rules::Stability g_stability; // touched only by the thread holding g_recording
 
 		// what happened, for the log and the overlay
-		std::atomic<uint64_t> g_before{0}, g_atPresent{0}, g_lost{0}, g_found{0}, g_contended{0}, g_periodBefore{0}, g_periodPresent{0}, g_periodLost{0},
+		std::atomic<uint64_t> g_before{0}, g_atPresent{0}, g_lost{0}, g_found{0}, g_contended{0}, g_periodBefore{0}, g_periodPresent{0}, g_periodLost{0}, g_periodGenerated{0},
 			g_deferred{0};
 		std::atomic<uint32_t> g_api{0}; // the device_api of the tonemapper pass last driven (0: none yet)
 		std::atomic<uint64_t> g_loggedNotMain{0}; // the last (scene colour, depth buffer) sizes logged as not the main view
@@ -179,6 +181,7 @@ namespace pretone
 		std::atomic<uint64_t> g_noBloomScene{0};     // width << 32 | height of what this frame's draw taken without a bloom reads (0: none)
 		std::atomic<uint64_t> g_periodNoBloom{0}, g_periodBloomUnseen{0}; // frames whose tonemapper read none / one in no state seen
 		char g_status[260] = "drawn at presentation (over the game's UI): no frame yet";
+		unsigned long long g_pairsLogged = 0; // layer::tone_pairs() at the last 30-s line
 		unsigned long long g_bloomLogged = 0; // layer::bloom_writes() at the last 30-s line (the present thread's)
 
 		// ASTRA_PRETONE_TRACE=<frame>: that frame's command stream as the finder sees it, into the log (a game whose
@@ -1054,27 +1057,32 @@ namespace pretone
 			ctx->OMSetDepthStencilState(s.depth_state, s.stencil_ref);
 		}
 
-		/// Holds g_recording for one pass (released when it goes out of scope). A pass that meets a Present in ReShade gives
-		/// up at once - unless that Present is binding textures of hers (layer::present_work), which waits for the GPU: that
-		/// one it waits out, kBindingEndsUs at most, g_recording not held meanwhile. The limit is a hard one: the GPU may be
-		/// waiting for what this very thread is yet to record. Without a binding there is no wait at all.
+		constexpr double kPresentWaitMs = 2.0; // for ReShade's Present work, at a pass before the upscaler
+
+		/// Holds g_recording for one pass (released when it goes out of scope); tried for `wait_ms` at most, never held
+		/// while waiting. A Present that is binding textures of hers (layer::present_work) waits for the GPU: that one the
+		/// pass waits out, kBindingEndsUs at most. The limit is a hard one: the GPU may be waiting for what this very thread
+		/// is yet to record.
 		struct Recording
 		{
 			static constexpr uint64_t kBindingEndsUs = 20000;
 			bool held = false;
 			uint64_t began = 0;
-			Recording()
+			explicit Recording(double wait_ms)
 			{
-				if (take() || !layer::binding())
+				if (take())
 					return;
+				bool binding = layer::binding();
 				const uint64_t met = now_us();
-				while (now_us() - met < kBindingEndsUs)
+				while (now_us() - met < (binding ? kBindingEndsUs : uint64_t(wait_ms * 1000.0)))
 				{
 					SwitchToThread();
 					if (take())
 						return;
+					binding = binding || layer::binding();
 				}
-				++g_waitedOut;
+				if (binding)
+					++g_waitedOut;
 			}
 			bool take()
 			{
@@ -1113,6 +1121,16 @@ namespace pretone
 			uint64_t frame = g_presents.load();
 			if (g_drawnAt.load() == frame || !on())
 				return; // tried this frame already (a second view, a scene capture); pretone off
+			// from here on a return leaves the upscaler's frame without her: presentation draws her (InPicture)
+			struct Missed
+			{
+				bool out = true;
+				~Missed()
+				{
+					if (out)
+						g_missed.store(true);
+				}
+			} missed;
 			device *dev = cmd->get_device();
 			effect_runtime *runtime = g_runtime.load();
 			if (runtime == nullptr || runtime->get_device() != dev)
@@ -1148,7 +1166,10 @@ namespace pretone
 					return;
 				}
 			}
-			const Recording rec;
+			// the upscaler's frame is shown twice and more under frame generation, by a thread of its own: Present is in
+			// ReShade at one pass in a hundred, and that frame would go without her. A moment's wait, g_recording not held:
+			// Present waits for nothing of ours meanwhile
+			const Recording rec(upscaler ? kPresentWaitMs : 0.0);
 			if (!rec.held)
 			{
 				++g_contended; // Present is in ReShade now, or another thread draws her pass: at Present this frame
@@ -1156,8 +1177,13 @@ namespace pretone
 					++g_contendedBinding;
 				return;
 			}
-			frame = g_presents.load(); // that Present may have ended in the wait
-			if (g_drawnAt.load() == frame || !pretone_rules::should_try(g_fallback, GetTickCount64(), runtime->get_effects_state()))
+			frame = g_presents.load(); // a present may have ended in the wait
+			if (g_drawnAt.load() == frame)
+			{
+				missed.out = false;
+				return;
+			}
+			if (!pretone_rules::should_try(g_fallback, GetTickCount64(), runtime->get_effects_state()))
 				return;
 			// g_stability (like g_fallback above) is touched only here, past the Recording guard: one thread at a time.
 			{
@@ -1288,6 +1314,7 @@ namespace pretone
 				d3d11_restore(ctx11, snap11);
 			}
 			g_drawnAt = frame;
+			missed.out = false; // run: whether it drew is g_ranAt's to say
 			if (ran)
 			{
 				g_ranAt = frame;
@@ -1594,14 +1621,15 @@ namespace pretone
 
 	void at_upscaler(command_list *cmd, const Tagged &colour, const Tagged &depth, const Tagged &mv)
 	{
-		if (!on() || at_tonemapper() || cmd == nullptr || colour.native == 0)
+		if (!on() || at_tonemapper())
 			return;
-		ListState *s = state(cmd);
-		if (s == nullptr)
+		ListState *s = cmd != nullptr && colour.native != 0 ? state(cmd) : nullptr;
+		const passfind::Tex scene = s != nullptr ? describe(cmd->get_device(), resource{colour.native}) : passfind::Tex{};
+		if (scene.id == 0) // no list or colour it knows, or not a plain 2D texture
+		{
+			g_missed.store(true);
 			return;
-		const passfind::Tex scene = describe(cmd->get_device(), resource{colour.native});
-		if (scene.id == 0)
-			return; // not a plain 2D texture
+		}
 		draw_before(cmd, *s, scene, colour.state, colour.w != 0 ? colour.w : scene.w, colour.h != 0 ? colour.h : scene.h, &depth, &mv);
 	}
 
@@ -1639,7 +1667,11 @@ namespace pretone
 		g_outH = height;
 		const uint64_t frame = g_presents.load();
 		const bool tried = g_drawnAt.load() == frame, ran = g_ranAt.load() == frame;
-		if (!tried && layer::active())
+		const bool held = g_inPicture.present(pretone_rules::Where(g_where.load()), tried, ran, g_missed.exchange(false), GetTickCount64());
+		layer::set_in_picture(held);
+		if (held)
+			++g_periodGenerated;
+		if (!tried && !held && layer::active())
 		{
 			++g_atPresent;
 			++g_periodPresent;
@@ -1682,14 +1714,16 @@ namespace pretone
 				const layer::PresentBinds binds = layer::present_binds();
 				const unsigned long long bloom = layer::bloom_writes(), bloom_period = bloom - g_bloomLogged;
 				g_bloomLogged = bloom;
+				const unsigned long long measured = layer::tone_pairs(), pairs = measured - g_pairsLogged;
+				g_pairsLogged = measured;
 				const uint64_t no_bloom = g_periodNoBloom.exchange(0), unseen = g_periodBloomUnseen.exchange(0);
-				logf("pretone: last 30 s: %llu frames drawn before the %s, %llu at presentation, %llu without effects (compiling); %llu "
-					 "passes met Present in progress; the game's bloom dimmed under her in %llu (none read in %llu, in no state seen in %llu); "
+				logf("pretone: last 30 s: %llu frames drawn before the %s, %llu at presentation, %llu generated by the game with her in them, %llu without effects (compiling); %llu "
+					 "passes met Present in progress; the game's tone curve measured at %llu; its bloom dimmed under her in %llu (none read in %llu, in no state seen in %llu); "
 					 "her longest pass %.1f ms, Present waited for one %.1f ms at most, went on over one %llu times so far; textures bound in "
 					 "Present %u times in %u bindings (her picture's new size %u, her sun map's %u, others %u), %.1f ms at most, %llu passes "
 					 "gave up at that, %llu of them after waiting to the limit",
-					(unsigned long long)b, at_tonemapper() ? "tonemapper" : "upscaler", (unsigned long long)p, (unsigned long long)l,
-					(unsigned long long)c, bloom_period, (unsigned long long)no_bloom, (unsigned long long)unseen,
+					(unsigned long long)b, at_tonemapper() ? "tonemapper" : "upscaler", (unsigned long long)p, (unsigned long long)g_periodGenerated.exchange(0), (unsigned long long)l,
+					(unsigned long long)c, pairs, bloom_period, (unsigned long long)no_bloom, (unsigned long long)unseen,
 					double(g_longestUs.exchange(0)) / 1000.0, double(g_longestWaitUs) / 1000.0, (unsigned long long)g_overruns.load(), binds.times,
 					binds.bindings, binds.picture, binds.sun, binds.other, binds.worst_ms, (unsigned long long)g_contendedBinding.exchange(0),
 					(unsigned long long)g_waitedOut.exchange(0));

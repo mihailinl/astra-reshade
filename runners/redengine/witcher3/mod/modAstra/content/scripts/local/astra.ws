@@ -25,6 +25,9 @@
 //  [54..56] toward the sun or the moon (written by the provider), [57] 1 if it is   the answer: [58] 1 if nothing
 //           stands between her chest and it (a house, a cliff, a tree's trunk), [59] 1 if answered
 //  [60]     the navmesh's height where she stands (for the log)   [61] 1 if found
+//  [62..63] a place she may gather at, where her star flies (written by the provider), then [91] the question's number
+//  the answer: [93] the floor's height there, [94] 0 not free (as [40]) or no floor / 1 free, but a drop beside it / 2 free
+//           with ground on every side, then [92] the question's number
 //  [64..67] her left foot (written by the provider): x, y, z, 1 if known   [68..71] her right foot
 //  the answer, every 3rd frame: [72..78] left: the x, y it is about, the ground's height under it, its up (x, y, z), 1 if
 //           found (the static world's collision by a ray down, as her own ground)   [79..85] right
@@ -50,6 +53,10 @@ var astraHasWay : bool;
 // the frames since the last search for a free spot or a way: those run every 3rd frame
 @addField(CR4Player)
 var astraPlan : int;
+
+// how many ways through water may still be measured this frame (AstraWade: a dozen rays each)
+@addField(CR4Player)
+var astraWades : int;
 
 // what her ground is: the terrain and the static world (rocks, floors, bridges), never a bush or a body
 @addField(CR4Player)
@@ -100,8 +107,11 @@ var astraPrevLooks : int;
 	astraGroundGroups.Clear();
 	astraGroundGroups.PushBack('Terrain');
 	astraGroundGroups.PushBack('Static');
-	RemoveTimer('AstraTick');
-	AddTimer('AstraTick', 0.0, true);
+	// before the frame's physics: the player and the camera are then both the last frame's. In the timers' own group
+	// (TICK_Main) the player has already moved and the camera has not, and whatever follows both was thrown a step back
+	// and forth (measured in all six groups; the others agree as well, but with a camera one frame newer)
+	RemoveTimer('AstraTick', TICK_PrePhysics);
+	AddTimer('AstraTick', 0.0, true, false, TICK_PrePhysics);
 }
 
 @addMethod(CR4Player) timer function AstraTick(dt : float, id : int)
@@ -268,6 +278,11 @@ var astraPrevLooks : int;
 			astraOut[32] = 0.0;
 		}
 	}
+	astraWades = 6;
+	if (astraOut[91] != astraOut[92])
+	{
+		AstraGatherSpot(p);
+	}
 	if (astraOut[36] != 0.0 || astraOut[37] != 0.0)
 	{
 		spot = Vector(astraOut[36], astraOut[37], p.Z, 1.0);
@@ -321,6 +336,7 @@ var astraPrevLooks : int;
 	{
 		her = Vector(astraOut[28], astraOut[29], astraOut[30], 1.0);
 		goal = Vector(astraOut[44], astraOut[45], p.Z, 1.0);
+		astraWades = 6;
 		status = AstraWay(her, goal, way);
 		astraOut[47] = goal.X;
 		astraOut[48] = goal.Y;
@@ -440,6 +456,59 @@ var astraPrevLooks : int;
 	}
 }
 
+// A place she may gather at: free as her spots are, the floor within 1.5 m of Geralt's height, and ground half a metre off
+// on every side no more than 0.6 m lower or higher (a roof's edge, a pier). One question a tick, seven rays at most.
+@addMethod(CR4Player) function AstraGatherSpot(p : Vector)
+{
+	var w : CWorld;
+	var spot, at, q, v, hit, nrm : Vector;
+	var i : int;
+	var n, said : float;
+
+	n = astraOut[91];
+	said = 0.0;
+	w = theGame.GetWorld();
+	spot = Vector(astraOut[62], astraOut[63], p.Z, 1.0);
+	if (AstraSpotFree(p, spot))
+	{
+		q = Vector(spot.X, spot.Y, p.Z + 1.5, 1.0);
+		v = Vector(spot.X, spot.Y, p.Z - 1.5, 1.0);
+		if (w.StaticTrace(q, v, at, nrm, astraGroundGroups))
+		{
+			astraOut[93] = at.Z;
+			said = 2.0;
+			for (i = 0; i < 4 && said > 1.5; i += 1)
+			{
+				q = Vector(at.X, at.Y, at.Z + 0.6, 1.0);
+				if (i == 0)
+				{
+					q.X += 0.5;
+				}
+				else if (i == 1)
+				{
+					q.X -= 0.5;
+				}
+				else if (i == 2)
+				{
+					q.Y += 0.5;
+				}
+				else
+				{
+					q.Y -= 0.5;
+				}
+				v = q;
+				v.Z = at.Z - 0.6;
+				if (!w.StaticTrace(q, v, hit, nrm, astraGroundGroups))
+				{
+					said = 1.0;
+				}
+			}
+		}
+	}
+	astraOut[94] = said;
+	astraOut[92] = n;
+}
+
 // The ground under one of her feet: the provider wrote the foot at [f..f+2], [f+3] 1 if it knows it. The answer at [a..]:
 // the x, y it is about, the static world's height under it (terrain, rocks, floors: a ray down from half a metre over the
 // foot to most of a metre under it, as her own ground), its up, 1 if found.
@@ -501,14 +570,85 @@ var astraPrevLooks : int;
 // navmesh's: they are not checked.
 @addMethod(CR4Player) function AstraClear(a : Vector, b : Vector) : bool
 {
-	return theGame.GetWorld().NavigationLineTest(a, b, 0.3, false, true);
+	return theGame.GetWorld().NavigationLineTest(a, b, 0.3, false, true) || AstraWade(a, b);
+}
+
+// In the water the navmesh has holes, while Geralt wades there and she after him: over them the way from a to b is clear
+// when it is 8 m at most, its bottom lies nowhere deeper than 1.1 m (measured every metre: past that she would go under),
+// and nothing solid stands in it at her knees and her chest, 0.3 m to either side of her. One end at least is out in the
+// water; the other may be its shore, up to 0.5 m over it - never a way down a bank.
+@addMethod(CR4Player) function AstraWade(a : Vector, b : Vector) : bool
+{
+	var w : CWorld;
+	var level, d, low, k, h : float;
+	var i, n : int;
+	var q, v, side, hit, nrm : Vector;
+
+	d = VecDistance2D(a, b);
+	if (astraWades <= 0 || d > 8.0 || d < 0.05)
+	{
+		return false;
+	}
+	w = theGame.GetWorld();
+	level = w.GetWaterLevel(a, true);
+	if (a.Z - level > 0.5 || level - a.Z > 1.1 || AbsF(w.GetWaterLevel(b, true) - level) > 0.3)
+	{
+		return false;
+	}
+	astraWades -= 1;
+	n = CeilF(d);
+	low = level;
+	for (i = 1; i <= n; i += 1)
+	{
+		k = (float)i / (float)n;
+		q = Vector(a.X + (b.X - a.X) * k, a.Y + (b.Y - a.Y) * k, level + 2.0, 1.0);
+		v = q;
+		v.Z = level - 1.1;
+		if (!w.StaticTrace(q, v, hit, nrm, astraGroundGroups) || hit.Z - level > 0.5)
+		{
+			return false;
+		}
+		low = hit.Z;
+	}
+	if (level - a.Z < 0.3 && level - low < 0.3)
+	{
+		return false;
+	}
+	side = Vector((a.Y - b.Y) / d * 0.3, (b.X - a.X) / d * 0.3, 0.0, 0.0);
+	for (i = 0; i < 4; i += 1)
+	{
+		if (i < 2)
+		{
+			q = a + side;
+			v = b + side;
+		}
+		else
+		{
+			q = a - side;
+			v = b - side;
+		}
+		h = 0.5;
+		if (i == 1 || i == 3)
+		{
+			h = 1.1;
+		}
+		q.Z = a.Z + h;
+		v.Z = low + h;
+		q.W = 1.0;
+		v.W = 1.0;
+		if (w.StaticTrace(q, v, hit, nrm))
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 // Her spot is free: no fence, wall or tree within 0.35 m of it, and none between Geralt and it (a spot behind a fence
 // is not hers: she would stand on its other side)
 @addMethod(CR4Player) function AstraSpotFree(p : Vector, spot : Vector) : bool
 {
-	return theGame.GetWorld().NavigationCircleTest(spot, 0.35) && AstraClear(p, spot);
+	return (theGame.GetWorld().NavigationCircleTest(spot, 0.35) && AstraClear(p, spot)) || AstraWade(p, spot);
 }
 
 @addMethod(CR4Player) function AstraTrailAdd(p : Vector)
