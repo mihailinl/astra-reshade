@@ -633,6 +633,9 @@ static void test_view()
 	apply(b, in_b, back);
 	CHECK(near(back[0], world[0], 1e-3) && near(back[1], world[1], 1e-3) && near(back[2], world[2], 1e-3));
 	CHECK(view::warp(a, a).identity);
+	view::Pose wider = a; // the same camera, her picture's field wider than the screen's: no march through every pixel
+	wider.tan_half_v = a.tan_half_v * 1.15f;
+	CHECK(view::warp(a, wider).identity);
 	carry::Carry moved;
 	CHECK(view::warp(a, moved.pose(a)).identity);
 	moved.to[0] = 0.5;
@@ -2205,6 +2208,37 @@ static void test_hello_rules()
 	CHECK(hellos >= 4 && hellos <= 6);
 }
 
+/// Her picture with room past the screen's edges: under a still camera pixel for pixel the screen's.
+static void test_edge_room()
+{
+	using hello_rules::roomy_for;
+	using hello_rules::Size;
+	CHECK((roomy_for(2560, 1440, 1.15).size == Size{ 2944, 1656 }) && near(roomy_for(2560, 1440, 1.15).field, 1.15, 1e-9));
+	CHECK((roomy_for(2560, 1440, 1.0).size == Size{ 2560, 1440 }) && roomy_for(2560, 1440, 1.0).field == 1.0);
+	CHECK((roomy_for(3840, 2160, 1.15).size == Size{ 3840, 2160 }) && near(roomy_for(3840, 2160, 1.15).field, 1.15, 1e-9));
+	CHECK(!roomy_for(0, 1440, 1.15).size.known() && (roomy_for(8, 8, 1.15).size == Size{ 16, 16 }) && roomy_for(8, 8, 1.15).field == 1.0);
+	for (const Size s : { Size{ 1280, 720 }, Size{ 1366, 768 }, Size{ 1920, 1080 }, Size{ 1920, 1200 }, Size{ 2560, 1440 }, Size{ 2561, 1441 }, Size{ 2560, 1080 } })
+		for (const double room : { 1.05, 1.1, 1.15, 1.2 })
+		{
+			const hello_rules::Roomy r = roomy_for(s.w, s.h, room);
+			CHECK(near(r.field, room, 1.5 / s.h) && (r.size.w - s.w) % 2 == 0 && (r.size.h - s.h) % 2 == 0);
+			// the shader's own sum for a still camera (reproject's first branch): the screen's pixel -> her picture's
+			const double tan_host = 0.477, tan_from = tan_host * r.field, aspect = double(r.size.w) / r.size.h;
+			for (const double part : { 0.0, 0.31, 0.5, 0.77, 1.0 })
+			{
+				const double px = std::floor(part * (s.w - 1)) + 0.5, py = std::floor(part * (s.h - 1)) + 0.5;
+				const double nx = (px / s.w * 2 - 1) * tan_host * s.w / s.h / (tan_from * aspect), ny = (py / s.h * 2 - 1) * tan_host / tan_from;
+				CHECK(near((nx * 0.5 + 0.5) * r.size.w, px + (r.size.w - s.w) / 2, 1e-6) && near((ny * 0.5 + 0.5) * r.size.h, py + (r.size.h - s.h) / 2, 1e-6));
+			}
+		}
+	for (int w = 16; w <= 9000; w += 37)
+		for (int h : { 16, 200, 1080, 1440, 2160, 4000, 9000 })
+		{
+			const hello_rules::Roomy r = roomy_for(w, h, hello_rules::kEdgeRoom);
+			CHECK(r.size.w >= 16 && r.size.h >= 16 && r.size.w <= hello_rules::kMaxW && r.size.h <= hello_rules::kMaxH && r.field >= 1.0);
+		}
+}
+
 /// link.cpp's re-hello lets go of the ring BEFORE the hello (a Windows ring a reader holds cannot grow), and the link
 /// says hello in exactly two places: a new connection's first, and that one.
 static void test_link_lets_go_before_hello_again()
@@ -2224,7 +2258,7 @@ static void test_link_lets_go_before_hello_again()
 		++calls;
 	CHECK(calls == 3); // its definition, the first hello, hello_again's
 	CHECK(src.find("hello_again(more, now)") != std::string::npos);
-	CHECK(src.find("kMaxPixels") == std::string::npos && src.find("hello_rules::picture_for(bw, bh)") != std::string::npos);
+	CHECK(src.find("kMaxPixels") == std::string::npos && src.find("hello_rules::roomy_for(bw, bh,") != std::string::npos);
 }
 
 /// A hello claims her (WGPU_GAME_SWITCH takes her off the desktop on it): a runner whose picture needs a provider
@@ -3705,6 +3739,7 @@ int main(int argc, char **argv)
 	test_outbox();
 	test_link_sends_through_the_outbox();
 	test_hello_rules();
+	test_edge_room();
 	test_link_lets_go_before_hello_again();
 	test_link_waits_for_a_provider_camera_before_hello();
 	test_link_waits_for_a_provider_camera_before_opening_the_socket();

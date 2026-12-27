@@ -67,6 +67,8 @@ namespace enginelink
 		size_rules::Hold g_sizeHold; // this connection's first picture of her waits for it
 		hello_rules::Asked g_asked; // this connection's hellos: the ring asked for and the ring made
 		int g_viewW = 1920, g_viewH = 1080;
+		double g_viewField = 1.0; // her picture's field over the screen's (its room past the edges)
+		std::atomic<double> g_room{ hello_rules::kEdgeRoom };
 		unsigned long long g_camId = 0;
 		uint64_t g_sentIndex = ~uint64_t(0); // the provider camera last sent (one picture per game camera)
 		bool g_camSaid = false;              // this connection has sent a camera (her engine takes cues only after one)
@@ -358,6 +360,11 @@ namespace enginelink
 		return g_ws.connected();
 	}
 
+	void set_edge_room(double room)
+	{
+		g_room.store(room, std::memory_order_relaxed);
+	}
+
 	int &camera_delay()
 	{
 		return g_delay;
@@ -467,10 +474,12 @@ namespace enginelink
 		// keeps today's behaviour even if it later falls silent.
 		if (!have_cam)
 			return;
-		// her picture: the game's size (1:1 with its pixels), within the largest ring the engine makes
-		const hello_rules::Size picture = hello_rules::picture_for(bw, bh);
+		// her picture: the game's size (1:1 with its pixels) and room past its edges, within the largest ring the engine makes
+		const hello_rules::Roomy roomy = hello_rules::roomy_for(bw, bh, g_room.load(std::memory_order_relaxed));
+		const hello_rules::Size picture = roomy.size;
 		if (picture.known())
 		{
+			g_viewField = roomy.field;
 			g_viewW = picture.w;
 			g_viewH = picture.h;
 		}
@@ -648,7 +657,8 @@ namespace enginelink
 		// the game's NEWEST camera goes last: the engine draws the moment it reads it (once per game camera: a
 		// present without a new one asks for no new picture)
 		const float bb_aspect = float(bw) / float(bh);
-		const float tan_new = view::tan_half_vertical(newest.fov_deg, newest.fov_horizontal != 0, newest.aspect > 0.0f ? newest.aspect : bb_aspect);
+		const float tan_new = float(g_viewField) *
+			view::tan_half_vertical(newest.fov_deg, newest.fov_horizontal != 0, newest.aspect > 0.0f ? newest.aspect : bb_aspect);
 		view::Pose sent;
 		if (newest.index != g_sentIndex && view::make_pose(newest.pos, newest.fwd, newest.up, tan_new, sent))
 		{
