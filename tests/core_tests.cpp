@@ -1715,6 +1715,42 @@ static void test_pretone_rules()
 		CHECK(always && late);
 	}
 
+	{
+		// the effects reloaded while Present goes on over a pass: bound at the first Present over none, all of them, once
+		pretone_rules::PutOff rebind;
+		int bound = 0;
+		const auto present = [&](bool over, bool reloaded) { // as layer.cpp: the reload in ReShade's Present, then present_work
+			if (reloaded && rebind.ask(over))
+				++bound;
+			if (rebind.due(over))
+			{
+				++bound;
+				rebind.done();
+			}
+		};
+		present(true, true);
+		present(true, true); // still over it, and reloaded again
+		present(true, false);
+		CHECK(bound == 0 && rebind.owed);
+		present(false, false);
+		CHECK(bound == 1);
+		present(false, false);
+		present(true, false);
+		present(false, false);
+		CHECK(bound == 1);
+		present(false, true); // over no pass: at once, and nothing is left for later
+		present(false, false);
+		CHECK(bound == 2 && !rebind.owed);
+		present(true, true);
+		present(false, true);
+		CHECK(bound == 3 && !rebind.owed);
+		// where the engine's frames are, said over a pass: the last one said holds
+		pretone_rules::PutOff reopen;
+		CHECK(!reopen.ask(true, "first") && !reopen.ask(true) && !reopen.due(true) && reopen.due(false) && reopen.what.empty());
+		CHECK(!reopen.ask(true, "second") && reopen.due(false) && reopen.what == "second");
+		CHECK(reopen.ask(false, "third") && !reopen.due(false)); // done at once: the one kept is out of date
+	}
+
 	// a copy of the scene colour that is replaced is destroyed only frames later (the GPU may still read it)
 	{
 		pretone_rules::Retired<int> r;

@@ -216,6 +216,31 @@ namespace pretone_rules
 	/// game's, vkd3d's): every resource of ours a frame used waits this long before it is reused or freed.
 	constexpr uint64_t kGpuFrames = 8;
 
+	/// Work asked for on the present thread that a pass still running rules out: while Present goes on over a pass that has
+	/// not ended (present_begins), nothing may wait for the GPU's queue, nor take away what that pass reads. Kept then, the
+	/// last one asked for, until a Present that is over no pass does it, once.
+	struct PutOff
+	{
+		bool owed = false;
+		std::string what;
+
+		/// True: `w` is to be done now (whatever was kept before it is out of date); false: it is kept.
+		bool ask(bool over, const std::string &w = std::string())
+		{
+			owed = over;
+			what = over ? w : std::string();
+			return !over;
+		}
+		bool due(bool over) const
+		{
+			return owed && !over;
+		}
+		void done()
+		{
+			owed = false;
+		}
+	};
+
 	/// GPU resources the game's frames may still read (a copy made for one scene colour size, its view): destroyed
 	/// kFrames presents after they were last used, never at once (frames in flight are 2-3; kFrames is a margin).
 	template <class T>

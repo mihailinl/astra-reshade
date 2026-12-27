@@ -127,6 +127,8 @@ namespace layer
 		{
 			return g_overThread == GetCurrentThreadId();
 		}
+		pretone_rules::PutOff g_rebind; // every texture bound anew: the effects were reloaded over a pass
+		pretone_rules::PutOff g_reopen; // where the engine's frames are ("": let go of), said over a pass that may be reading them
 
 		Layer g_frameMeta; // frame_meta.h: what the effect reads in step with the frame it draws (ASTRAFRAME)
 		bool g_frameMetaFailed = false;
@@ -281,6 +283,7 @@ namespace layer
 			g_shownDesc = resource_desc();
 			g_inputRan = g_shownPair = g_shownBind = false;
 			g_presentWork = false;
+			g_rebind.done(); // a new runtime's effects are bound when they are loaded
 			g_frameMetaFailed = false;
 			g_metaKnown = false;
 			g_retiredLayers.collect(~uint64_t(0) >> 1, [dev](Layer &l) { destroy(dev, l); }); // the GPU was waited for
@@ -977,6 +980,11 @@ namespace layer
 
 		void on_reloaded_effects(effect_runtime *runtime)
 		{
+			if (!g_rebind.ask(over_pass()))
+			{
+				g_presentWork = true; // binding waits for the queue, and so may that pass: the next Present over none binds
+				return;
+			}
 			bind(runtime, true);
 		}
 
@@ -1010,6 +1018,14 @@ namespace layer
 	void set_present_over_pass(bool over)
 	{
 		g_overThread = over ? GetCurrentThreadId() : 0;
+		if (!g_reopen.due(over))
+			return;
+		g_reopen.done();
+		const std::string where = g_reopen.what;
+		if (where.empty())
+			let_go_of_frames();
+		else
+			set_frames_at(where.c_str());
 	}
 
 	void present_work(effect_runtime *runtime)
@@ -1019,13 +1035,14 @@ namespace layer
 		const Binding now;
 		const double began = now_ms();
 		const unsigned calls = g_bindCalls;
-		make_frame_meta(runtime);
+		const bool meta = make_frame_meta(runtime); // false: nothing to upload into, and she is not drawn
 		Fetched next; // the picture whose size the textures are not made for: they are, here, and it goes into them at once
-		if (g_active && open_mapping())
+		if (meta && g_active && open_mapping())
 			fetch(runtime, next);
 		if (next.ok)
 			commit(runtime, runtime->get_command_queue()->get_immediate_command_list(), next, g_metaHeld);
-		bind(runtime);
+		bind(runtime, g_rebind.due(false));
+		g_rebind.done();
 		g_presentWork = false;
 		++g_binds.times;
 		g_binds.bindings += g_bindCalls - calls;
@@ -1492,6 +1509,8 @@ namespace layer
 
 	void set_frames_at(const char *where)
 	{
+		if (!g_reopen.ask(over_pass(), where))
+			return;
 		// "/dev/shm/name" (Linux: the file, seen by Wine under Z:) or a Win32 mapping name ("Local\\name")
 		wchar_t name[128] = L"", path[260] = L"";
 		if (where[0] == '/')
@@ -1515,6 +1534,8 @@ namespace layer
 
 	void let_go_of_frames()
 	{
+		if (!g_reopen.ask(over_pass()))
+			return;
 		g_named = false; // nothing is mapped until the reply names the ring again
 		close_mapping();
 		std::snprintf(g_status, sizeof(g_status), "ring: let go, a larger one asked for");
