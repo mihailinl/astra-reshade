@@ -355,19 +355,25 @@ private:
 		const double k = him_.her_scale, a = him_.view * follow::PI / 180;
 		if (!him_.has_eye)
 			return No;
-		// how far off is up to the ground THERE, a slope or a step away from hers: asked again from each ground it finds
-		double z = s_.z, x = 0, y = 0, away = lens_away(him_.eye_z - z, him_.tilt, k, him_.half_tall);
-		Reply ok = Yes;
+		// how far off is up to the ground THERE, never hers: a camera behind him hangs so near the most she is seen from
+		// that her own ground two centimetres lower would refuse every place. The first ground is the farthest such a
+		// place may be at, the next ones where each answer puts her.
+		double z = him_.z, x = him_.eye_x + std::cos(a) * LENS_FAR * k, y = him_.eye_y + std::sin(a) * LENS_FAR * k;
+		Reply ok = floor_at(x, y, him_.z, 0.6, z);
+		if (ok == Wait)
+			return Wait;
+		double away = lens_away(him_.eye_z - z, him_.tilt, k, him_.half_tall);
 		for (int i = 0;; ++i)
 		{
 			if (!(away > 0) || i == 4) // (on the edge of a step each answer may send her over it)
 				return No;
 			x = him_.eye_x + std::cos(a) * away, y = him_.eye_y + std::sin(a) * away;
-			ok = floor_at(x, y, s_.z, 0.6, z);
+			ok = floor_at(x, y, him_.z, 0.6, z);
 			if (ok != Yes)
 				return ok;
 			const double from_there = lens_away(him_.eye_z - z, him_.tilt, k, him_.half_tall);
-			if (std::fabs(z - s_.z) > 0.3 * k)
+			// level with his feet, not on what stands there; from hers it may be a slope away
+			if (std::fabs(z - him_.z) > 0.3 * k || std::fabs(z - s_.z) > 0.6 * k)
 				return No;
 			if (from_there > 0 && std::fabs(from_there - away) < 0.01 * k)
 				break;
