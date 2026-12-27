@@ -61,6 +61,8 @@ $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/pet_prompt_tests.cpp" -o "$OUT/pe
 "$OUT/pet_prompt_tests"
 $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/follow_tests.cpp" -o "$OUT/follow_tests"
 "$OUT/follow_tests"
+$CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/early_tests.cpp" -o "$OUT/early_tests"
+"$OUT/early_tests"
 $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/pet_approach_tests.cpp" -o "$OUT/pet_approach_tests"
 "$OUT/pet_approach_tests"
 $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/pet_clip_tests.cpp" -o "$OUT/pet_clip_tests"
