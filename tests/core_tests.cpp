@@ -2557,6 +2557,9 @@ static void test_tone_bend()
 			tone::Fit f;
 			f.bends = bends;
 			double worst = 0, dark = 0, jump = 0, last[4] = {};
+			double enough = 0, asked = 0; // the scene value the game shows plain white from; the most asked for her white
+			while (shows(std::exp2(enough)) < 0.97)
+				enough += 0.05;
 			for (int frame = 0; frame < 2400; ++frame)
 			{
 				// the sun, a shaded wood with nothing bright in it, the sun again, the sky; she is in view, but for the wood
@@ -2578,9 +2581,12 @@ static void test_tone_bend()
 						worst = std::max(worst, now - tone::srgb_encode(hers[c])), dark = std::max(dark, tone::srgb_encode(hers[c]) - now), jump = std::max(jump, std::abs(now - last[c]));
 					last[c] = now;
 				}
+				if (frame > 300)
+					asked = std::max(asked, std::log2(f.inverse(lut.data(), 1.0)) - enough);
 			}
-			printf("tone: a curve steep at its top, place %d, the bend %s: she is too bright by %.3f at worst, too dark by %.3f, %.4f from one frame to the next; bend %.2f\n", place, bends ? "on" : "off", worst, dark, jump, f.bend);
+			printf("tone: a curve steep at its top, place %d, the bend %s: she is too bright by %.3f at worst, too dark by %.3f, %.4f from one frame to the next; her white asks for %.2f stops more light than plain white needs; bend %.2f\n", place, bends ? "on" : "off", worst, dark, jump, asked, f.bend);
 			CHECK(bends ? worst < 0.065 && dark < 0.05 && jump < 0.012 : worst > 0.12);
+			CHECK(bends ? asked < 1.0 : asked > 2.0); // light past plain white is only bloom: she would glow
 		}
 }
 
