@@ -406,6 +406,9 @@ namespace tone
 		bool bends = false;
 		double bend = 0;
 		bool known = false;
+		// the most she asks of the game, log2 (the effect's tone_white): what it already shows as white
+		static constexpr double kIsWhite = 0.93, kWhiteAge = 120;
+		double white = 1e9;
 
 		/// One frame's pairs, luma each.
 		void frame(const float *lut, const double (*pairs)[2], int count)
@@ -418,6 +421,11 @@ namespace tone
 					sum[b] += pairs[i][1], n[b] += 1;
 			}
 			fit(lut); // from the bins of the frame before, as the effect's passes stand
+			double top = kLo + kBins * kStep;
+			for (int b = kBins - 1; b >= 0; --b)
+				if (y[b] > kIsWhite && age[b] < kWhiteAge)
+					top = kLo + (b + 1) * kStep;
+			white = white > 1e8 ? top : top < white ? white + (top - white) * kLearn : std::min(white + 0.02, top);
 			for (int b = 0; b < kBins; ++b)
 			{
 				if (n[b] < 4)
@@ -435,7 +443,7 @@ namespace tone
 		double inverse(const float *lut, double d) const
 		{
 			const double u = curve_inverse_from_lut(lut, float(std::min(d, 0.985)));
-			return d > 1e-6 ? std::exp2(kMid + (unbent(std::log2(std::max(u, 1e-9))) - at) / std::max(contrast, 0.1)) : 0.0;
+			return d > 1e-6 ? std::exp2(std::min(kMid + (unbent(std::log2(std::max(u, 1e-9))) - at) / std::max(contrast, 0.1), white)) : 0.0;
 		}
 
 	private:

@@ -764,12 +764,12 @@ sampler sAstraToneShown { Texture = AstraToneShownTex; MinFilter = POINT; MagFil
 // per bin (x) and row of cells (y): the sum of the shown lumas, how many
 texture AstraToneSumTex { Width = TONE_BINS; Height = TONE_H; Format = RG32F; };
 sampler sAstraToneSum { Texture = AstraToneSumTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
-// per bin: the shown luma (linear; 0: none yet), w: frames since a pair last came into it. The last texel is the fit
-// (tone_fit): log2 of the film curve's input at ToneMid, the contrast, 1 once known plus the bend, how far it has
-// taken over from the model (tone_share)
-texture AstraToneCurveTex { Width = TONE_BINS + 1; Height = 1; Format = RGBA32F; };
+// per bin: the shown luma (linear; 0: none yet), w: frames since a pair last came into it. The texel after the bins is the
+// fit (tone_fit): log2 of the film curve's input at ToneMid, the contrast, 1 once known plus the bend, how far it has
+// taken over from the model (tone_share). The last one's r is the most she asks of the game (tone_white; 0: not known)
+texture AstraToneCurveTex { Width = TONE_BINS + 2; Height = 1; Format = RGBA32F; };
 sampler sAstraToneCurve { Texture = AstraToneCurveTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
-texture AstraToneCurvePrevTex { Width = TONE_BINS + 1; Height = 1; Format = RGBA32F; };
+texture AstraToneCurvePrevTex { Width = TONE_BINS + 2; Height = 1; Format = RGBA32F; };
 sampler sAstraToneCurvePrev { Texture = AstraToneCurvePrevTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
 /// Her pass is into the upscaler's input and the game's curve is measured: the fit stands in for the model below.
 bool tone_measured()
@@ -825,6 +825,8 @@ float tone_share()
 
 /// The shown value (linear) -> the scene value, as measured. The curve is flat at its top: past ToneWhite no brighter.
 static const float ToneWhite = 0.985;
+// a bin shown brighter than this (linear) is white: she asks for no more than it held (tone_white), for so many frames
+static const float ToneIsWhite = 0.93, ToneWhiteAge = 120.0;
 float3 tone_measured_inverse(float3 d)
 {
 	const float2 fit = tex2Dfetch(sAstraToneCurve, int2(TONE_BINS, 0)).rg;
@@ -833,7 +835,8 @@ float3 tone_measured_inverse(float3 d)
 	const float3 v = log2(max(u, 1e-9));
 	const float bend = tone_bend();
 	const float3 l = float3(tone_unbent(v.x, bend), tone_unbent(v.y, bend), tone_unbent(v.z, bend));
-	return exp2(ToneMid + (l - fit.x) / max(fit.y, 0.1)) * step(1e-6, d);
+	const float white = tex2Dfetch(sAstraToneCurve, int2(TONE_BINS + 1, 0)).r;
+	return min(exp2(ToneMid + (l - fit.x) / max(fit.y, 0.1)), white > 0.0 ? white : 1e30) * step(1e-6, d);
 }
 
 /// A shown colour (sRGB, as her picture holds it) -> the game's scene colour (linear, pre-exposed): the curve's model
@@ -1462,13 +1465,30 @@ float4 tone_fit(float4 prev)
 	return prev.b < 0.5 ? float4(at, k, 1.0, 0.0) : float4(lerp(prev.r, at, ToneLearn), lerp(prev.g, k, 0.03), 1.0 + bent, min(prev.a + 1.0 / kShare, 1.0));
 }
 
+/// The most she asks of the game (r, a scene value): the top of the lowest bin it lately showed as white. More is not seen
+/// on her, only in the game's bloom - and that fed itself: her bloom lightened the dark cells around her, the contrast
+/// fitted to them fell, and with it she asked for still more. While no bin is white the limit goes up, a stop in some
+/// 50 frames, until one is.
+float4 tone_white(float4 prev)
+{
+	float at = tone_top();
+	for (int b = AstraToneLoops.z - 1; b >= 0; --b)
+	{
+		const float4 v = tex2Dfetch(sAstraToneCurvePrev, int2(b, 0));
+		if (v.r > ToneIsWhite && v.w < ToneWhiteAge)
+			at = ToneLo + (b + 1.0) * ToneStep;
+	}
+	const float had = prev.r > 0.0 ? log2(prev.r) : at;
+	return float4(exp2(at < had ? lerp(had, at, ToneLearn) : min(had + 0.02, at)), 0.0, 0.0, 0.0);
+}
+
 float4 PS_ToneCurve(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
 	const int b = int(pos.x);
 	const float4 prev = tex2Dfetch(sAstraToneCurvePrev, int2(b, 0));
 	if (!AstraInput || !AstraTonePair)
 		return prev;
-	return b < TONE_BINS ? tone_bin(b, prev) : tone_fit(prev);
+	return b < TONE_BINS ? tone_bin(b, prev) : b == TONE_BINS ? tone_fit(prev) : tone_white(prev);
 }
 
 float4 PS_ToneCurveKeep(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target

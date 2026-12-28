@@ -2586,7 +2586,55 @@ static void test_tone_bend()
 			}
 			printf("tone: a curve steep at its top, place %d, the bend %s: she is too bright by %.3f at worst, too dark by %.3f, %.4f from one frame to the next; her white asks for %.2f stops more light than plain white needs; bend %.2f\n", place, bends ? "on" : "off", worst, dark, jump, asked, f.bend);
 			CHECK(bends ? worst < 0.065 && dark < 0.05 && jump < 0.012 : worst > 0.12);
-			CHECK(bends ? asked < 1.0 : asked > 2.0); // light past plain white is only bloom: she would glow
+			CHECK(asked < 1.0); // light past plain white is only bloom: she would glow (tone_white)
+		}
+}
+
+/// Her own bloom does not lead the measured curve astray. What she asks for past white is seen only as the game's bloom;
+/// it lightens the dark cells around her, the contrast fitted to them falls, and she asked for still more: she stood white
+/// and glowing. With the limit (the effect's tone_white) she stays where the game shows white, however strong the bloom.
+static void test_tone_own_bloom()
+{
+	std::vector<float> lut(size_t(tone::kLutN) * 2);
+	tone::fill_lut(lut.data());
+	// what a game shows from 2^-5.25 on, by half stops (sRGB)
+	const double curve[16] = {0.066, 0.083, 0.125, 0.156, 0.16, 0.213, 0.248, 0.397, 0.487, 0.522, 0.743, 0.877, 0.93, 0.97, 0.99, 1.0};
+	const auto shows = [&](double x) {
+		const double at = std::clamp((std::log2(std::max(x, 1e-12)) + 5.25) / 0.5, 0.0, 15.0);
+		const int i = std::min(int(at), 14);
+		return tone::srgb_decode(curve[i] + (curve[i + 1] - curve[i]) * (at - i));
+	};
+	double enough = -6; // plain white
+	while (shows(std::exp2(enough)) < 0.94)
+		enough += 0.02;
+	for (const bool bends : {false, true})
+		for (const double bloom : {0.0, 0.03, 0.06, 0.1})
+		{
+			std::mt19937 rng(7);
+			std::normal_distribution<double> gauss;
+			tone::Fit f;
+			f.bends = bends;
+			double haze = 0, most = -100;
+			for (int frame = 0; frame < 4000; ++frame)
+			{
+				const double hers[6] = {0.95, 0.88, 0.80, 0.60, 0.40, 0.02};
+				double pairs[1000][2], light = 0;
+				for (int i = 0; i < 1000; ++i)
+				{
+					const bool her = i < 130 && f.known;
+					// the rest: a shade and a sunlit ground, as much of each; her light lies over both
+					const double x = her ? f.inverse(lut.data(), hers[i % 6]) : std::exp2(i % 2 ? -4.2 + 0.7 * gauss(rng) : -1.4 + 0.5 * gauss(rng));
+					light += her ? x / 130 : 0;
+					pairs[i][0] = x;
+					pairs[i][1] = std::clamp(shows(x + haze) * std::exp(0.05 * gauss(rng)), 0.0, 1.0);
+				}
+				haze += (bloom * light - haze) / 12; // the game's bloom, a few frames wide
+				f.frame(lut.data(), pairs, 1000);
+				if (frame > 1500)
+					most = std::max(most, std::log2(f.inverse(lut.data(), 1.0)) - enough);
+			}
+			printf("tone: her own bloom at %.2f, the bend %s: she asks for %.2f stops past plain white at most, contrast %.2f\n", bloom, bends ? "on" : "off", most, f.contrast);
+			CHECK(most < 1.0);
 		}
 }
 
@@ -2610,6 +2658,7 @@ static void test_tone_in_effect()
 	CHECK(std::regex_search(fx, std::regex(R"(uniform bool ToneBendOn <[^>]*> = ASTRA_TONE_BEND;)"))); // only a game that asks for it gets the bend
 	CHECK(std::regex_search(fx, std::regex(R"(#ifndef ASTRA_TONE_BEND\s+#define ASTRA_TONE_BEND false\s+#endif)")));
 	CHECK(std::regex_search(fx, m, std::regex(R"(ToneBendFrom = (-?[0-9.]+);)")) && near(std::stod(m[1].str()), tone::Fit::kBendFrom, 1e-6));
+	CHECK(std::regex_search(fx, m, std::regex(R"(ToneIsWhite = ([0-9.]+), ToneWhiteAge = ([0-9.]+);)")) && near(std::stod(m[1].str()), tone::Fit::kIsWhite, 1e-6) && near(std::stod(m[2].str()), tone::Fit::kWhiteAge, 1e-6));
 	CHECK(std::regex_search(fx, m, std::regex(R"(static const int ToneUnexpand\s*=\s*([0-9]+)\s*;)")) && std::stoi(m[1].str()) == tone::kUnexpand);
 	const size_t at = fx.find("float3 host_display(float3 c)");
 	CHECK(at != std::string::npos);
@@ -3805,6 +3854,7 @@ int main(int argc, char **argv)
 	test_tone_in_effect();
 	test_tone_fit();
 	test_tone_bend();
+	test_tone_own_bloom();
 	test_frame_meta();
 	test_upscaler_jitter();
 	test_upscaler_motion();
