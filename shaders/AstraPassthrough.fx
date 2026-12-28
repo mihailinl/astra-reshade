@@ -232,6 +232,9 @@ uniform float LightGainMax < ui_type = "drag"; ui_min = 1.0; ui_max = 1.3; ui_st
 	ui_tooltip = "The most the light around her may brighten her. A bright surface around her (sunlit grass, sand, snow) reads as bright\n"
 				 "light and washes her pale colours out. 1: never brighter than her engine draws her; 1.3: the look before this setting.\n"
 				 "It never limits the darkening (shade, night)."; > = 1.0;
+uniform bool ToneWhiteOn < ui_label = "Her light: no more than the game shows as white";
+	ui_tooltip = "In the game's upscaler's input: what she asks for past the game's white is seen only as the game's bloom around her.\n"
+				 "Off: no such limit, as before."; > = true;
 uniform bool ToneBendOn < ui_label = "Follow the game's curve at its top"; ui_tooltip = "For a game whose own tone curve rises steeper at its top than the film curve does: without it her light colours come\n"
 				 "out brighter than her engine drew them there, up to plain white. Off: an exposure and a contrast only."; > = ASTRA_TONE_BEND;
 uniform float LightTint < ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01; ui_label = "Light colour"; > = 0.55;
@@ -836,7 +839,7 @@ float3 tone_measured_inverse(float3 d)
 	const float bend = tone_bend();
 	const float3 l = float3(tone_unbent(v.x, bend), tone_unbent(v.y, bend), tone_unbent(v.z, bend));
 	const float white = tex2Dfetch(sAstraToneCurve, int2(TONE_BINS + 1, 0)).r;
-	return min(exp2(ToneMid + (l - fit.x) / max(fit.y, 0.1)), white > 0.0 ? white : 1e30) * step(1e-6, d);
+	return min(exp2(ToneMid + (l - fit.x) / max(fit.y, 0.1)), ToneWhiteOn && white > 0.0 ? white : 1e30) * step(1e-6, d);
 }
 
 /// A shown colour (sRGB, as her picture holds it) -> the game's scene colour (linear, pre-exposed): the curve's model
