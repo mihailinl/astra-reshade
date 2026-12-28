@@ -17,7 +17,7 @@ her animation set throws the dress change's smoke on them (astra-companion `feat
 her old picture where it was across the jump (`carry.h`).
 ReShade (the add-on build) and `astra.addon64` are installed as for any game (the repo's README, *Install*).
 
-**Cyberpunk 2077 is made for DLSS only**: choose DLSS in the game's graphics settings. Only then is she drawn into the
+**In Cyberpunk 2077 she works on any graphics settings and looks best with DLSS**: with it she is drawn into the
 upscaler's input and smoothed with the rest of the picture. The game links FSR 2.1 in and calls XeSS in a way the add-on
 does not catch: with either, or with no upscaler, she is drawn over the finished picture, over the game's interface too,
 and thin leaves in front of her may shimmer.
