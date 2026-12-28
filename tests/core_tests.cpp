@@ -2592,7 +2592,10 @@ static void test_tone_bend()
 
 /// Her own bloom does not lead the measured curve astray. What she asks for past white is seen only as the game's bloom;
 /// it lightens the dark cells around her, the contrast fitted to them falls, and she asked for still more: she stood white
-/// and glowing. With the limit (the effect's tone_white) she stays where the game shows white, however strong the bloom.
+/// and glowing (Cyberpunk 2077, its graphics high, the low sun on her). Two limits hold her: the game's white where the
+/// curve knows it (tone_white), and she herself, as shown, against the colours she was drawn with (tone_held). From a cold
+/// start and out of a glow, and whatever the picture around her does not tell: no dark in it, no grey, no light, one
+/// point, nothing. Either limit alone lets some of these glow by 2.7 stops and more.
 static void test_tone_own_bloom()
 {
 	std::vector<float> lut(size_t(tone::kLutN) * 2);
@@ -2607,35 +2610,63 @@ static void test_tone_own_bloom()
 	double enough = -6; // plain white
 	while (shows(std::exp2(enough)) < 0.94)
 		enough += 0.02;
-	for (const bool bends : {false, true})
-		for (const double bloom : {0.0, 0.03, 0.06, 0.1})
-		{
-			std::mt19937 rng(7);
-			std::normal_distribution<double> gauss;
-			tone::Fit f;
-			f.bends = bends;
-			double haze = 0, most = -100;
-			for (int frame = 0; frame < 4000; ++frame)
-			{
-				const double hers[6] = {0.95, 0.88, 0.80, 0.60, 0.40, 0.02};
-				double pairs[1000][2], light = 0;
-				for (int i = 0; i < 1000; ++i)
+	enum { all, no_dark, no_grey, no_light, one, none };
+	const char *const names[] = {"all of it", "no dark", "no grey", "no light", "one point", "nothing"};
+	for (int view = all; view <= none; ++view)
+	{
+		double most = -100, darkest = 1;
+		for (const int from : {0, 1500})					 // frames of the look before first: she glows already
+			for (const bool flat : {false, true})			 // her light colours all of one kind
+				for (const double bloom : {0.03, 0.06, 0.1})
 				{
-					const bool her = i < 130 && f.known;
-					// the rest: a shade and a sunlit ground, as much of each; her light lies over both
-					const double x = her ? f.inverse(lut.data(), hers[i % 6]) : std::exp2(i % 2 ? -4.2 + 0.7 * gauss(rng) : -1.4 + 0.5 * gauss(rng));
-					light += her ? x / 130 : 0;
-					pairs[i][0] = x;
-					pairs[i][1] = std::clamp(shows(x + haze) * std::exp(0.05 * gauss(rng)), 0.0, 1.0);
+					std::mt19937 rng(7);
+					std::normal_distribution<double> gauss;
+					tone::Fit f;
+					tone::Held held;
+					double haze = 0;
+					for (int frame = 0; frame < from + 1500; ++frame)
+					{
+						const bool on = frame >= from;
+						f.bends = f.limits = on;
+						const double hers[6] = {0.95, flat ? 0.95 : 0.88, flat ? 0.95 : 0.80, flat ? 0.30 : 0.60, flat ? 0.10 : 0.40, 0.02};
+						const double gain = on ? held.gain() : 1.0;
+						double pairs[500][2], light = 0, past = 0, lit = 0, white = 0;
+						int n = 0;
+						const auto put = [&](double x) {
+							pairs[n][0] = x;
+							return pairs[n++][1] = std::clamp(shows(x + haze) * std::exp(0.05 * gauss(rng)), 0.0, 1.0);
+						};
+						for (int i = 0; i < 90; ++i)
+						{
+							const double d = hers[i % 6];
+							const double x = (f.known ? f.inverse(lut.data(), d) : 0.6 * tone::curve_inverse_from_lut(lut.data(), float(d))) * gain;
+							light += x / 90;
+							const double shown = put(x);
+							if (d > tone::Held::kHerLight)
+								past += tone::Held::past(shown, d), lit += 1;
+							white += i % 6 == 0 ? shown / 15 : 0;
+						}
+						for (int i = 0; i < (view == none ? 0 : view == one ? 1 : 400); ++i)
+						{
+							const double x = i % 2 ? -4.2 + 0.7 * gauss(rng) : -1.4 + 0.5 * gauss(rng); // a shade, a sunlit ground
+							if ((view == no_dark && x < -3) || (view == no_grey && x > -3.6 && x < -1.2) || (view == no_light && x > -2))
+								continue;
+							put(std::exp2(x));
+						}
+						haze += (bloom * light - haze) / 12; // the game's bloom, a few frames wide
+						if (on)
+							held.frame(past, lit);
+						f.frame(lut.data(), pairs, n);
+						if (frame > from + (from ? 500 : 900))
+						{
+							most = std::max(most, std::log2((f.known ? f.inverse(lut.data(), 1.0) : 0.6 * tone::curve_inverse_from_lut(lut.data(), 0.985f)) * held.gain()) - enough);
+							darkest = std::min(darkest, white);
+						}
+					}
 				}
-				haze += (bloom * light - haze) / 12; // the game's bloom, a few frames wide
-				f.frame(lut.data(), pairs, 1000);
-				if (frame > 1500)
-					most = std::max(most, std::log2(f.inverse(lut.data(), 1.0)) - enough);
-			}
-			printf("tone: her own bloom at %.2f, the bend %s: she asks for %.2f stops past plain white at most, contrast %.2f\n", bloom, bends ? "on" : "off", most, f.contrast);
-			CHECK(most < 1.0);
-		}
+		printf("tone: her own bloom, the picture around her: %s: she asks for %.2f stops past plain white at most, her white is shown at %.2f at least\n", names[view], most, darkest);
+		CHECK(most < 1.0 && darkest > 0.8);
+	}
 }
 
 /// AstraPassthrough.fx takes tone.h's model from the add-on: it must declare every uniform tone.h sets, the curve's
@@ -2659,6 +2690,8 @@ static void test_tone_in_effect()
 	CHECK(std::regex_search(fx, std::regex(R"(#ifndef ASTRA_TONE_BEND\s+#define ASTRA_TONE_BEND false\s+#endif)")));
 	CHECK(std::regex_search(fx, m, std::regex(R"(ToneBendFrom = (-?[0-9.]+);)")) && near(std::stod(m[1].str()), tone::Fit::kBendFrom, 1e-6));
 	CHECK(std::regex_search(fx, m, std::regex(R"(ToneIsWhite = ([0-9.]+), ToneWhiteAge = ([0-9.]+);)")) && near(std::stod(m[1].str()), tone::Fit::kIsWhite, 1e-6) && near(std::stod(m[2].str()), tone::Fit::kWhiteAge, 1e-6));
+	CHECK(std::regex_search(fx, m, std::regex(R"(ToneHerLight = ([0-9.]+);)")) && near(std::stod(m[1].str()), tone::Held::kHerLight, 1e-6));
+	CHECK(std::regex_search(fx, m, std::regex(R"(ToneLowerAge = ([0-9.]+);)")) && near(std::stod(m[1].str()), tone::Fit::kLowerAge, 1e-6));
 	CHECK(std::regex_search(fx, m, std::regex(R"(static const int ToneUnexpand\s*=\s*([0-9]+)\s*;)")) && std::stoi(m[1].str()) == tone::kUnexpand);
 	const size_t at = fx.find("float3 host_display(float3 c)");
 	CHECK(at != std::string::npos);
