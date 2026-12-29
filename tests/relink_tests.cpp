@@ -159,6 +159,7 @@ namespace
 		std::string more;                 // ...and after them
 		std::string hello;                // the last hello it was sent (connLock)
 		std::vector<std::string> avatars; // the placements it was sent since (connLock)
+		std::string light;                // the last light it was sent (connLock)
 		SOCKET last = INVALID_SOCKET;     // the connection it answered last (connLock)
 
 		void say(const char *text)
@@ -247,6 +248,11 @@ namespace
 					std::lock_guard<std::mutex> lock(connLock);
 					avatars.push_back(m);
 				}
+				else if (m.rfind("{\"t\":\"light\"", 0) == 0)
+				{
+					std::lock_guard<std::mutex> lock(connLock);
+					light = m;
+				}
 			}
 			closesocket(c);
 		}
@@ -258,6 +264,8 @@ namespace layer
 	// test_*: defined in tests/layer_stub.cpp, not declared in layer.h.
 	unsigned long long test_map_count();
 	std::string test_last_where();
+	float test_engine_dark();
+	void test_picture_read(bool yes);
 }
 
 /// 0.2.3: the hello was already gated on a provider camera (test_engine_relink's comment below); the SOCKET
@@ -555,6 +563,75 @@ static void test_gather()
 	std::printf("gather: her star's place reached the provider, her new place went out as a cut\n");
 }
 
+/// Who darkens her in a dark picture: the effect, until an engine that takes the word was told what the picture shows,
+/// then that engine, handed over in kHandOverMs - and the effect again with an engine that does not take it, or none that
+/// takes a light at all. Never both, never neither.
+static void test_who_darkens_her()
+{
+	FakeEngine engine;
+	const auto caps = [&](const char *list) {
+		std::lock_guard<std::mutex> lock(engine.connLock);
+		engine.caps = list;
+		engine.light.clear();
+	};
+	const auto light = [&] {
+		std::lock_guard<std::mutex> lock(engine.connLock);
+		return engine.light;
+	};
+	const auto play = [&](int ms, const auto &until) {
+		return wait_for(
+			[&] {
+				provider::Camera cam{};
+				cam.fwd[2] = -1.0f;
+				cam.up[1] = 1.0f;
+				cam.fov_deg = 60.0f;
+				cam.near_m = 0.1f;
+				cam.at_ms = provider::now_ms();
+				provider::state().cameras.push(cam);
+				provider::Avatar at{};
+				at.at_ms = cam.at_ms;
+				provider::state().avatar.write(at);
+				Sleep(5);
+				enginelink::frame(1920, 1080);
+				return until();
+			},
+			ms);
+	};
+	const auto told = [&] { return light().find("\"seen\":{") != std::string::npos; };
+
+	layer::test_picture_read(false);
+	caps("\"light\",\"light.seen\"");
+	enginelink::start(engine.port, "");
+	CHECK(play(3500, [&] { return !light().empty(); }));
+	CHECK(!told() && layer::test_engine_dark() == 0.0f); // the picture was not read yet: the effect's
+	layer::test_picture_read(true);
+	CHECK(play(2000, [&] { return layer::test_engine_dark() > 0.0f; }));
+	CHECK(layer::test_engine_dark() < 1.0f); // not at once
+	CHECK(play(2500, [&] { return layer::test_engine_dark() == 1.0f; }));
+	CHECK(told());
+	enginelink::engine_light() = false;
+	CHECK(play(2000, [&] { return layer::test_engine_dark() == 0.0f && !told(); }));
+	enginelink::engine_light() = true;
+	CHECK(play(3500, [&] { return layer::test_engine_dark() == 1.0f; }));
+	enginelink::stop();
+
+	for (const char *list : {"\"light\"", "\"cues\""}) // an engine from before the word, and from before any light
+	{
+		caps(list);
+		enginelink::start(engine.port, "");
+		CHECK(play(3500, [&] { return enginelink::stats().answered; }));
+		play(600, [] { return false; });
+		CHECK(!told() && layer::test_engine_dark() == 0.0f);
+		enginelink::stop();
+		caps("\"light\",\"light.seen\"");
+		enginelink::start(engine.port, ""); // and the one that takes it, before the next that does not
+		CHECK(play(6000, [&] { return layer::test_engine_dark() == 1.0f; }));
+		enginelink::stop();
+	}
+	layer::test_picture_read(false);
+	std::printf("light: her engine darkens her once it was told what the picture shows, the effect until then\n");
+}
+
 /// Her size in this game (size_rules.h), end to end: every placement that goes out has it exactly once - multiplied in by
 /// the add-on until the provider says that it does, by the provider from then on, by the add-on again when the provider
 /// is gone - from the first one of a connection, across a change, an engine lost and found, and one that has no such word.
@@ -697,6 +774,7 @@ int main()
 	test_engine_relink();
 	test_pipe_relink();
 	test_gather();
+	test_who_darkens_her();
 	test_size();
 	std::printf("relink: %d checks, %d failed\n", g_checks, g_failed);
 	return g_failed == 0 ? 0 : 1;
