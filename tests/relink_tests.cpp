@@ -625,7 +625,9 @@ static void test_who_darkens_her()
 		enginelink::stop();
 		caps("\"light\",\"light.seen\"");
 		enginelink::start(engine.port, ""); // and the one that takes it, before the next that does not
-		CHECK(play(6000, [&] { return layer::test_engine_dark() == 1.0f; }));
+		// what the picture shows goes with this connection's first light: at once, no second of both or of neither
+		CHECK(play(6000, [&] { return layer::test_engine_dark() > 0.0f; }));
+		CHECK(layer::test_engine_dark() == 1.0f && told());
 		enginelink::stop();
 	}
 	layer::test_picture_read(false);

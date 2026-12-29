@@ -50,7 +50,7 @@ namespace light_rules
 
 	/// How long the darkening takes to go over to the engine once it is told what the picture shows, and back once it is
 	/// not: the engine's own second (BRIDGE.md, `seen`), straight in stops on both sides (`relight`), so that the two
-	/// together stay what each is alone.
+	/// together stay what each is alone. With the first light of a connection it is over at once, as on the engine's side.
 	constexpr int64_t kHandOverMs = 1000;
 
 	/// How far it is over after `ms` more, from `share`: 0, the effect's; 1, the engine's.
