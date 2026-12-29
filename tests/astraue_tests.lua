@@ -1104,6 +1104,35 @@ do
     check(M.pick_sun({ { intensity = 50, affects = false }, { intensity = 50, visible = false }, { intensity = 50, name = "Default__DirectionalLightComponent" },
         { intensity = 0 } }) == nil, "none: off, hidden, a class default, dark")
 
+    -- how much of her the sun reaches: rays up both her sides
+    do
+        local low, high, sides = 1e9, 0, {}
+        for i = 0, M.SUN_RAYS - 1 do
+            local x, y, z = M.sun_ray_from(i)
+            low, high = math.min(low, z), math.max(high, z)
+            sides[x .. "," .. y] = true
+        end
+        local n = 0
+        for _ in pairs(sides) do n = n + 1 end
+        check(low >= 10 and high <= 160 and n == 4, "the rays start from her shins to her head, on four sides")
+        local asked, reach = 0, { lit = {}, next = 0 }
+        local function sun_over(z0) return function(_, _, z) asked = asked + 1; return z > z0 end end
+        check(M.sun_reach(reach, 0, 0, 0, 1, sun_over(0)) == 1 and asked == M.SUN_RAYS, "the first time all of them: in the sun")
+        asked = 0
+        local last, step = 1, 0
+        for _ = 1, 4 do
+            local now = M.sun_reach(reach, 0, 0, 0, 1, sun_over(80))
+            step, last = math.max(step, last - now), now
+        end
+        check(asked == 4 * M.SUN_RAYS_AT_ONCE and near(last, 0.5) and step <= 0.26, "a wall to her waist: half of her, not in one step")
+        asked = 0
+        check(M.sun_reach(reach, 1000, 0, 0, 1, sun_over(1000)) == 0 and asked == M.SUN_RAYS, "put elsewhere: all of them at once")
+        check(M.sun_reach({ lit = {}, next = 0 }, 0, 0, 0, 1, function() return nil end) == nil, "no ray answers: not known")
+        local top = 0
+        M.sun_reach({ lit = {}, next = 0 }, 0, 0, 0, 0.5, function(_, _, z) top = math.max(top, z); return true end)
+        check(near(top, high / 2), "a small one's rays start lower")
+    end
+
     -- the light line: a sun 45 degrees up, shining along +X and down: toward it is up and back (-X)
     local line = M.light_line({ Pitch = -45, Yaw = 0, Roll = 0 }, { R = 255, G = 128, B = 0 }, nil, 10, 1)
     local f = {}
@@ -1454,7 +1483,7 @@ do
     local f = {}
     for w in a:gmatch("%S+") do f[#f + 1] = w end
     check(near(tonumber(f[3]), 1.3, 0.02), "her feet on the traced ground, 1.3 m (" .. a .. ")")
-    check(world.traces >= 2 * 4 and world.traces <= 2 * 20 + 1, "rate-limited: " .. world.traces .. " traces in 2 s")
+    check(world.traces >= 2 * 4 and world.traces <= 2 * 20 + 1 + M.SUN_RAYS + 10 * (M.SUN_RAYS_AT_ONCE - 1), "rate-limited: " .. world.traces .. " traces in 2 s")
     check(world.trace_args.ignore_self == true and world.trace_args.channel == M.TRACE_CHANNEL, "traces on the Visibility channel, ignoring the player")
     -- the sun: found once in 2 s (not each frame), a light line ~5 times a second, the brighter light, in sun
     local text = table.concat(written)
@@ -1470,7 +1499,7 @@ do
     check(said, "it says which light is the sun")
     -- something between her and the sun: in shade
     world.sun_blocked = true
-    for i = 1, 30 do
+    for i = 1, 90 do -- every ray asked again
         world.frame = 7500 + i
         clock = clock + 1 / 60
         loop()

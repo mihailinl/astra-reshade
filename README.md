@@ -100,7 +100,13 @@ tools/package-unreal.sh                                   # -> build/astra-gi.zi
 in `~/.xwin` (or `XWIN=`).
 
 AstraUE (the Unreal provider) also traces the ground under her (`LineTraceSingle` down, 4-20 times a second) and
-reads the game's sun (its main `DirectionalLightComponent`), sent as `astra_provider_light`.
+reads the game's sun (its main `DirectionalLightComponent`), sent as `astra_provider_light`: how much of her it reaches
+is asked by eight rays from points up both her sides.
+
+**Her light is one rule in every game.** Her engine is told a whole light (`src/light_rules.h`): the provider's sun while
+it is over the horizon, over an even light (white; by a moon that reaches her, the moon's colour), so nothing of her light on the desktop is left in a game, and a game
+with no sun to read is no exception. How dark the place is, lamps and all, comes from the game's own picture: the effect
+darkens and tints her by what is around her (`Match the game's lighting`), and further in a very dark scene (`Dark night`).
 
 "Down" is the player's own: in a game whose player stands on a planet (his up more than 2 degrees off the world's +Z,
 as in Astroneer) AstraUE works in a frame of his up, set at his feet and set again as he walks round the planet; her
