@@ -9,6 +9,7 @@
 #include "frame_meta.h"
 #include "upscaler_rules.h"
 #include "hello_rules.h"
+#include "light_rules.h"
 #include "lines.h"
 #include "outbox.h"
 #include "passfind.h"
@@ -1350,6 +1351,24 @@ static void test_feet_rules()
 	CHECK(g.mask == 3 && feet_rules::ground_json(g, o, her) == ",\"ground\":{\"right\":{\"pos\":[0.3000,1.2000,0.1000],\"up\":[0.0000,1.0000,0.0000]}}");
 	feet_rules::ground_from(far, off, 3, g);
 	CHECK(feet_rules::ground_json(g, o, her).empty());
+}
+
+/// The world's light her engine is told: always whole, so nothing of her desktop's light is left in a game.
+static void test_light_rules()
+{
+	const std::string even = "\"ambient\":[1.0,1.0,1.0],\"ambientSrc\":\"local\"}";
+	CHECK(light_rules::light_json(nullptr) == "{\"t\":\"light\"," + even); // no sun known, or it went stale: no sun, not the last one
+	provider::Light l;
+	l.toward[0] = 0.0f, l.toward[1] = 0.8f, l.toward[2] = 0.6f;
+	l.color[0] = 2.0f, l.color[1] = 1.0f, l.color[2] = 0.5f;
+	l.intensity = 0.5f, l.visible = 0.25f;
+	CHECK(light_rules::light_json(&l) ==
+		"{\"t\":\"light\",\"sun\":{\"dir\":[0.0000,0.8000,0.6000],\"color\":[1.000,0.500,0.250],\"intensity\":1.000,\"visible\":0.25}," + even);
+	// a sun under the horizon lights nothing, and it goes there without a step
+	CHECK(light_rules::over_horizon(0.5f) == 1.0f && light_rules::over_horizon(-0.5f) == 0.0f);
+	CHECK(std::fabs(light_rules::over_horizon(0.0f) - 0.5f) < 1e-6f);
+	l.toward[1] = -0.8f;
+	CHECK(light_rules::light_json(&l) == light_rules::light_json(nullptr));
 }
 
 /// Lines the AstraUE Lua mod really wrote (tests/astraue_tests.lua against a stub of UE4SS): every one must parse.
@@ -3868,6 +3887,7 @@ int main(int argc, char **argv)
 	test_star_age();
 	test_carry_over_a_hitch();
 	test_feet_rules();
+	test_light_rules();
 	test_passfind();
 	test_pretone_rules();
 	test_outbox();

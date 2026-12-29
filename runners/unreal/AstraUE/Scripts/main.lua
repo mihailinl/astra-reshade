@@ -321,7 +321,11 @@ M.SUN_FIND_MAX = 60.0           -- with no directional light), up to this; a new
 M.SUN_EVERY = 0.2               -- seconds between light lines (the add-on sends ~10 a second to her engine)
 M.SUN_LUX = nil                 -- a game's daylight in lux, if its lights use physical units: intensity = lux / SUN_LUX
                                 -- (nil: every sun is a daylight sun, 1 - her engine bounds her level, the game's exposure ours)
-M.SUN_CHEST = 120.0             -- her chest above her feet (cm): where the sun is traced from
+M.SUN_RAYS = 8                  -- how much of her the sun reaches: rays toward it from this many points up her body on
+                                -- both her sides (as the REDengine runner's sun::Reach: one ray from her chest said all
+                                -- or nothing, and at a shade's edge her light and her shadow came and went)
+M.SUN_RAYS_AT_ONCE = 2          -- so many of them with each light line: the answer takes SUN_RAYS / this lines to change
+M.SUN_JUMP = 200.0              -- put this far (cm) from where the last ones were traced: what they said is of another place
 M.SUN_REACH = 20000.0           -- how far toward the sun a blocker counts (cm)
 
 ---------------------------------------------------------------------------------------------------- maths
@@ -867,6 +871,34 @@ function M.pick_sun(lights)
         end
     end
     return best
+end
+
+--- Where the i-th (0-based) of the rays toward the sun starts, from her feet (cm at her natural size): up her body, 20 cm
+--- to one side or the other, the four heights turning a quarter about her.
+function M.sun_ray_from(i)
+    local side = i % 2 == 0 and 20.0 or -20.0
+    local row = i // 2
+    if row % 2 == 0 then return side, 0.0, 15.0 + 45.0 * row end
+    return 0.0, side, 15.0 + 45.0 * row
+end
+
+--- How much of her the sun reaches, 0..1: `reach` keeps the rays' answers (lit[i], next), `trace(ox, oy, oz)` answers one
+--- from that point about her feet (true: nothing in the way; nil: no answer). All of them the first time and where she was
+--- put somewhere else, else the next few in turn. nil while no ray has answered.
+function M.sun_reach(reach, x, y, z, scale, trace)
+    local moved = reach.x == nil or math.abs(x - reach.x) + math.abs(y - reach.y) + math.abs(z - reach.z) > M.SUN_JUMP
+    reach.x, reach.y, reach.z = x, y, z
+    if moved then reach.lit, reach.next = {}, 0 end
+    for _ = 1, #reach.lit < M.SUN_RAYS and M.SUN_RAYS or M.SUN_RAYS_AT_ONCE do
+        local ox, oy, oz = M.sun_ray_from(reach.next)
+        local open = trace(ox * scale, oy * scale, oz * scale)
+        if open == nil then break end
+        reach.lit[reach.next + 1] = open and 1 or 0
+        reach.next = (reach.next + 1) % M.SUN_RAYS
+    end
+    local sum = 0
+    for _, l in ipairs(reach.lit) do sum = sum + l end
+    return #reach.lit > 0 and sum / #reach.lit or nil
 end
 
 --- The light line: L <toward the sun, glTF> <linear colour> <intensity> <visible>. rot: the light component's rotation
@@ -3425,17 +3457,19 @@ local function sun_line(now, pawn)
         local rot = comp:K2_GetComponentRotation()
         local color = comp.LightColor or { R = 255, G = 255, B = 255 }
         local temperature = comp.bUseTemperature == true and comp.Temperature or nil
-        -- does it reach her? a trace from her chest toward it (the player ignored); a blocker within SUN_REACH: shade
+        -- how much of her does it reach? traces from her body toward it (the player ignored); a blocker within SUN_REACH: shade
         local fx, fy, fz = M.rotator_axes(rot.Pitch, rot.Yaw, rot.Roll)
         if not trace_broken then
-            local cx, cy, cz = M.to_world(M.frame, her.x, her.y, her.z + M.SUN_CHEST)
-            local from = { X = cx, Y = cy, Z = cz }
-            local to = { X = from.X - fx * M.SUN_REACH, Y = from.Y - fy * M.SUN_REACH, Z = from.Z - fz * M.SUN_REACH }
-            local hit = {}
-            local tok, blocked = pcall(function()
-                return kismet:LineTraceSingle(pawn, from, to, M.TRACE_CHANNEL, false, { pawn }, 0, hit, true, NO_COLOR, NO_COLOR, 0.0)
-            end)
-            if tok then sun.visible = blocked == true and 0 or 1 end
+            sun.reach = sun.reach or { lit = {}, next = 0 }
+            sun.visible = M.sun_reach(sun.reach, her.x, her.y, her.z, M.body(her), function(ox, oy, oz)
+                local cx, cy, cz = M.to_world(M.frame, her.x + ox, her.y + oy, her.z + oz)
+                local from = { X = cx, Y = cy, Z = cz }
+                local to = { X = from.X - fx * M.SUN_REACH, Y = from.Y - fy * M.SUN_REACH, Z = from.Z - fz * M.SUN_REACH }
+                local tok, blocked = pcall(function()
+                    return kismet:LineTraceSingle(pawn, from, to, M.TRACE_CHANNEL, false, { pawn }, 0, {}, true, NO_COLOR, NO_COLOR, 0.0)
+                end)
+                if tok then return blocked ~= true end
+            end) or sun.visible
         end
         return M.light_line(rot, color, temperature, comp.Intensity, sun.visible, M.frame)
     end)
