@@ -38,6 +38,33 @@ namespace hello_rules
 		return { std::clamp(int(bw * scale + 0.5), kMinSide, kMaxW), std::clamp(int(bh * scale + 0.5), kMinSide, kMaxH) };
 	}
 
+	/// How much wider than the screen she is drawn. Her picture is a frame or two older than the camera shown (9 to 23 ms)
+	/// and is moved to it: at a turn, or a step back, the screen looks past its edge, and there she ended in a straight line.
+	constexpr double kEdgeRoom = 1.15;
+
+	/// Her picture with room past the screen's edges: its size, and its field (the tangent of half its height's) over the
+	/// screen's.
+	struct Roomy
+	{
+		Size size;
+		double field = 1.0;
+	};
+
+	/// Each side is an even number of pixels longer: under a still camera her picture's pixels are the screen's, one for
+	/// one. Past the largest ring the whole of it is scaled down, the room kept.
+	inline Roomy roomy_for(int bw, int bh, double room)
+	{
+		Roomy r;
+		r.size = picture_for(bw, bh);
+		room = std::clamp(room, 1.0, 1.5);
+		if (!r.size.known() || room <= 1.0 || std::min(bw, bh) < kMinSide)
+			return r;
+		const int w = bw + 2 * int(bw * (room - 1.0) / 2 + 0.5), h = bh + 2 * int(bh * (room - 1.0) / 2 + 0.5);
+		r.size = picture_for(w, h);
+		r.field = double(h) / bh;
+		return r;
+	}
+
 	/// The bones every hello asks the pose of (`bones`, flag 256 in the ring), by their place in this list: her feet, for
 	/// a provider that finds the ground under each (astra_provider_feet); her head, for a provider whose player touches it
 	/// (astra_provider_head). An engine before `bones` ignores the field.
@@ -49,14 +76,17 @@ namespace hello_rules
 	};
 
 	/// The hello (BRIDGE.md, game -> engine). `want` (when known): the largest picture this connection will ask for, so
-	/// the engine makes its ring that size; `token` only when one is set (already cleaned: config_rules::clean_token).
+	/// the engine makes its ring that size; `token` only when one is set (already cleaned: config_rules::clean_token);
+	/// `gathers`: the provider puts her where her star is (astra_provider_gather) - without it her engine asks nothing.
+	/// `size` always: her size in this game is multiplied in on our side (size_rules.h); an engine before the word ignores it.
 	inline std::string hello(const std::string &game, const std::string &foundation, const std::string &integration, const std::string &token,
-		Size want)
+		Size want, bool gathers = false)
 	{
 		std::string s = "{\"t\":\"hello\",\"v\":1,\"client\":\"astra-reshade/" + game + "\",\"game\":\"" + game + "\",\"foundation\":\"" + foundation +
 			"\",\"integration\":\"" + integration + "\",\"crop\":true,\"bones\":[\"leftFoot\",\"rightFoot\",\"head\"]";
 		if (want.known())
 			s += ",\"want\":[" + std::to_string(want.w) + "," + std::to_string(want.h) + "]";
+		s += gathers ? ",\"caps\":[\"gather\",\"size\"]" : ",\"caps\":[\"size\"]";
 		if (!token.empty())
 			s += ",\"token\":\"" + token + "\"";
 		return s + "}";
@@ -67,6 +97,8 @@ namespace hello_rules
 	{
 		Size ring;               // maxW x maxH: the ring it made (unknown: an engine that did not say)
 		bool takes_want = false; // its caps lists `want`: an engine that ignores it would answer every hello the same
+		bool rests = false;      // its caps lists `rest`: her set does the rests (rest_floor and the others)
+		bool player_back = false; // its caps lists `player_back`: she waves to him who is back while she knocks
 		int bones_rev = 0;       // the revision the ring's bone sections carry for this hello's list (0: none streamed)
 	};
 
@@ -86,7 +118,10 @@ namespace hello_rules
 		if (caps != std::string::npos)
 		{
 			const size_t end = m.find(']', caps);
-			r.takes_want = m.substr(caps, end == std::string::npos ? std::string::npos : end - caps).find("\"want\"") != std::string::npos;
+			const std::string list = m.substr(caps, end == std::string::npos ? std::string::npos : end - caps);
+			r.takes_want = list.find("\"want\"") != std::string::npos;
+			r.rests = list.find("\"rest\"") != std::string::npos;
+			r.player_back = list.find("\"player_back\"") != std::string::npos;
 		}
 		return r;
 	}

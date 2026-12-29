@@ -21,13 +21,18 @@
  * (Unreal: gl = (x, z, y) * 0.01 from UE's (x forward, y right, z up) centimetres.)
  *
  * PIPE PROTOCOL (\\.\pipe\astra-provider, byte mode, ASCII lines ending in '\n', fields split by spaces):
- *   C <frame> <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <fov> <v|h> <aspect> <near> [<far>]
- *                                                     astra_provider_camera (with <far>: astra_provider_camera2)
+ *   C <frame> <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <fov> <v|h> <aspect> <near> [<far> [<clock>]]
+ *                                                     astra_provider_camera (with <far>: astra_provider_camera2; <far> 0:
+ *                                                     none). <clock>: the game's own clock at that camera, REAL seconds
+ *                                                     from any zero, a sum of the steps its world made
  *   A <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <vx> <vy> <vz> <speed> <0|1> <scale>    astra_provider_avatar
  *   N <point>                                                                             astra_provider_anchor
  *   B <0|1>                                                                               astra_provider_carried
  *   F [<qx> <qy> <qz> <qw>]                                                              astra_provider_rebase
  *   G <x> <y> <z> | G                                                                     astra_provider_look
+ *   D                                                                                     astra_provider_cut
+ *   S <file>                                                                              astra_provider_gather, see below
+ *   Z <file> | Z <0|1>                                                                    astra_provider_size | astra_provider_sizes_her
  *   K <name> <value|null>                                                                 astra_provider_param
  *   W <scale|null>                                                                        astra_provider_time
  *   H <px> <py> <pz> <r> | H                                                              astra_provider_touch
@@ -37,6 +42,21 @@
  *   I <integration> <game name ...>                                                       astra_provider_identity
  *   E <engine>                                                                            astra_provider_engine
  *   M <text>                                                                              astra_provider_log
+ * While her engine takes the rests (the tokens rest_floor, rest_lie, rest_wall, rest_lean, rest_camera, rest_play, rest_end) a
+ * second pipe exists, \\.\pipe\astra-provider-rests: look whether it is there (opening it succeeds, or fails with anything but
+ * "no such file") before sending any of them, and never read it. A third, \\.\pipe\astra-provider-player-back, is there while
+ * she takes the token player_back: send it instead of rest_end when the player is back while she is at rest_camera and does
+ * not go, and let her stand 4.8 s, facing him, before she walks: she waves to him.
+ * S: a pipe cannot be asked, so the add-on writes what astra_provider_gather answers into a small file of the provider's.
+ * The provider makes it, empty, under a name astra-gather<...>.txt (its absolute path, the game's own code page), and
+ * names it once, before its first camera. It holds one record of 96 bytes: "<n> <state> <x> <y> <z> <n>" - state 1: act
+ * on it; 2: the same gathering, too late to act on; 0: none. Read it in one read, unbuffered; the two numbers differ: it
+ * was half written, look again.
+ * Z: the same way what astra_provider_size answers goes into a file the provider made, empty, under a name
+ * astra-size<...>.txt, and named at any time. One record of 32 bytes: "<n> <k> <n>" - k the size, n one more at every
+ * change; it is written at once, at every change, and when her engine is gone (k is 1 then). An empty file: not written yet.
+ * Send "Z 1" once you have read the first record and right before the first A whose scale you multiplied by it: every A
+ * before it is multiplied by the add-on, every A after it is not. The end of the pipe takes both back.
  * A frame's lines may come in one write ("A ...\nC ...\n"); send the avatar BEFORE the camera.
  * astra_provider_on_present has no line: a pipe cannot call back. Nor have astra_provider_feet and astra_provider_ground:
  * a pipe cannot read her feet back to cast its rays from; nor astra_provider_head.
@@ -59,8 +79,10 @@ extern "C" {
  * 9: + touch.
  * 10: + head.
  * 11: + rebase.
- * 12: + look. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
-#define ASTRA_PROVIDER_VERSION 12
+ * 12: + look.
+ * 13: + gather, cut.
+ * 14: + clock, draws, size, sizes_her. Look a newer function up by name: an older add-on has none (GetProcAddress gives NULL). */
+#define ASTRA_PROVIDER_VERSION 15
 
 #ifdef ASTRA_PROVIDER_EXPORTS
 #define ASTRA_PROVIDER_API __declspec(dllexport)
@@ -86,6 +108,11 @@ ASTRA_PROVIDER_API void astra_provider_camera(unsigned long long frame, const do
  * astra_provider_camera assumes). Version 2. */
 ASTRA_PROVIDER_API void astra_provider_camera2(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3],
 	float fov_deg, int fov_is_horizontal, float aspect, float near_m, float far_m);
+
+/* The game's own clock at the NEXT camera given from this thread: seconds from any zero, a sum of the steps its world had
+ * made when it stood as that camera shows it (a camera read before the frame's step shows the step BEFORE). Say it before
+ * every camera: her star flies by it, and by the cameras' arrivals alone it trembles as they do. Version 14. */
+ASTRA_PROVIDER_API void astra_provider_clock(double game_s);
 
 /* Where she stands this frame: pos = her FEET; fwd her facing; up (may be NULL: she stays upright);
  * vel her velocity m/s (may be NULL); speed her ground speed m/s (a raw fact - her animation set decides
@@ -117,6 +144,35 @@ ASTRA_PROVIDER_API void astra_provider_rebase(const float turn[4]);
  * astra_provider_avatar from the next one on, until changed; astra_provider_rebase forgets it (it is in the old frame), so
  * after a rebase give it again before the placement. Refused: not finite. Version 12. */
 ASTRA_PROVIDER_API void astra_provider_look(const double pos[3]);
+
+/* The next astra_provider_avatar PUTS her there: she did not walk. Her engine starts her over in the new place instead of
+ * reading the way there as her motion. Give that placement no speed and no velocity. Version 13. */
+ASTRA_PROVIDER_API void astra_provider_cut(void);
+
+/* Where she comes back to a body. While the player runs she flies beside him as a star; when he slows, her engine says
+ * where the star is, so that she gathers there and not where her unseen body ran, behind him. Ask every frame while she
+ * follows him. Returns the gathering's number - a new one for each - or 0: none (it is over, he runs again, her engine is
+ * gone). pos: where the star flies - a point in the AIR, in the coordinates of your astra_provider_avatar (glTF axes,
+ * metres, absolute; after an astra_provider_rebase the answer is 0 until her engine says a new one). age_ms: since the
+ * engine said it. Either may be NULL.
+ * On a number you have not seen, not older than 500 ms (then her engine has given up waiting): put her body ONCE on the floor
+ * under it along her up - as far from him as the star is, but outside her personal space and no farther than she would set
+ * off after him from; no wall between them; the point's own direction from him first, then 20, 40 and 60 degrees to
+ * either side, the edge of a drop last of all; no such place: her usual one beside him. Either way astra_provider_cut and the placement, facing him, no
+ * teleport_out or teleport_in. She stands there while the number stays, 3 s at most.
+ * The first call also tells her engine that the provider does this (it asks no other): call it before your first camera.
+ * Version 13. */
+ASTRA_PROVIDER_API unsigned astra_provider_gather(double pos[3], int *age_ms);
+
+/* Her size in this game as the player set it in Astra: 0.5 to 2 (times the add-on's own `Size`), 1 = the size you give her.
+ * 1 too while no engine has told it. Ask it every frame: it changes while they play. Without astra_provider_sizes_her the
+ * add-on multiplies your astra_provider_avatar's scale by it and you need not know it. A provider that fits what goes with
+ * her body to it - her pace, her distances, the hand on her head - multiplies it in itself:
+ *   astra_provider_sizes_her(1): the scale of every astra_provider_avatar AFTER this call has the size in it already, the
+ *   add-on multiplies those by nothing. Kept until 0 - say 0 before your module unloads.
+ * Version 14. */
+ASTRA_PROVIDER_API float astra_provider_size(void);
+ASTRA_PROVIDER_API void astra_provider_sizes_her(int on);
 
 /* One more animator parameter for her animation set, beside speed and airborne: a RAW fact (a number; a bool
  * as 1/0), never a decision - what it means is her set's call. name: [A-Za-z_][A-Za-z0-9_]*, <= 32 characters.
@@ -263,6 +319,19 @@ ASTRA_PROVIDER_API void astra_provider_link_world(int alone);
  * 14 ms of every frame (33-38 fps where it made 144, 2026-12-07). The add-on logs the callback's time every 10 s
  * (`pace:`) and warns when it passes a millisecond. */
 ASTRA_PROVIDER_API void astra_provider_on_present(void (*callback)(void *context), void *context);
+
+/* In that callback: is a picture of the game's own about to be drawn with this camera (1), or is this a Present of frame
+ * generation, which shows another picture of the one already drawn (0)? With frame generation the callback runs about
+ * twice for every frame the game makes. Whatever is counted by the game's frames is counted where this says 1. Version 14. */
+ASTRA_PROVIDER_API int astra_provider_draws(void);
+
+/* In that callback, where astra_provider_draws says 1: how the game's camera went from the picture before to THIS one (the
+ * one about to be drawn), as the game tells its own upscaler. rows: four rows r of its matrix, prev[i] = dot(r[i], clip), both
+ * in the game's clip space, without the jitter; aspect: the picture's width by its height. A provider that keeps the cameras
+ * of its last frames finds the picture's among them by it: a game draws on another thread than it ticks, by none or by one
+ * frame behind, and its frame numbers do not say which. 1: written; 0: not known (the game told Streamline nothing of this
+ * picture, a menu, the call is outside the callback's picture). Version 15. */
+ASTRA_PROVIDER_API int astra_provider_camera_moved(float rows[16], float *aspect);
 
 #ifdef __cplusplus
 }

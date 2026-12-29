@@ -5,8 +5,12 @@
 #include "log.h"
 #include "provider.h"
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <limits>
+#include <utility>
 
 namespace provider
 {
@@ -18,12 +22,30 @@ namespace provider
 
 	int64_t now_ms()
 	{
-		return int64_t(GetTickCount64());
+		// (not GetTickCount64: it goes in steps of 16 ms, longer than a frame at 85 frames a second, and the camera "a frame
+		// old" was then another one in two frames out of five: she jerked at every turn of the view)
+		return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+	double now_s()
+	{
+		return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 	}
 
 	unsigned long long refused()
 	{
 		return state().refused;
+	}
+
+	bool &draws()
+	{
+		static bool on = true; // written and read on the thread that runs the callback
+		return on;
+	}
+
+	CameraMoved &camera_moved()
+	{
+		static CameraMoved now; // as draws()
+		return now;
 	}
 
 	bool run_present_callback()
@@ -48,6 +70,11 @@ extern "C" int astra_provider_version(void)
 	return ASTRA_PROVIDER_VERSION;
 }
 
+namespace
+{
+	thread_local double g_clock = std::numeric_limits<double>::quiet_NaN(); // the next camera's, from this thread
+}
+
 extern "C" void astra_provider_camera(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg,
 	int fov_is_horizontal, float aspect, float near_m)
 {
@@ -56,6 +83,33 @@ extern "C" void astra_provider_camera(unsigned long long frame, const double pos
 
 extern "C" void astra_provider_camera2(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg,
 	int fov_is_horizontal, float aspect, float near_m, float far_m)
+{
+	provider::camera(frame, pos, fwd, up, fov_deg, fov_is_horizontal, aspect, near_m, far_m, std::exchange(g_clock, std::numeric_limits<double>::quiet_NaN()));
+}
+
+extern "C" int astra_provider_draws(void)
+{
+	return provider::draws() ? 1 : 0;
+}
+
+extern "C" int astra_provider_camera_moved(float rows[16], float *aspect)
+{
+	const provider::CameraMoved &m = provider::camera_moved();
+	if (!m.known || rows == nullptr)
+		return 0;
+	std::copy(m.rows, m.rows + 16, rows);
+	if (aspect != nullptr)
+		*aspect = m.aspect;
+	return 1;
+}
+
+extern "C" void astra_provider_clock(double game_s)
+{
+	g_clock = game_s;
+}
+
+void provider::camera(unsigned long long frame, const double pos[3], const float fwd[3], const float up[3], float fov_deg, int fov_is_horizontal,
+	float aspect, float near_m, float far_m, double game_s)
 {
 	provider::State &s = provider::state();
 	++s.calls;
@@ -68,6 +122,8 @@ extern "C" void astra_provider_camera2(unsigned long long frame, const double po
 	provider::Camera c;
 	c.frame = frame;
 	c.at_ms = provider::now_ms();
+	c.at_s = provider::now_s();
+	c.game_s = game_s;
 	for (int i = 0; i < 3; ++i)
 	{
 		c.pos[i] = pos[i];
@@ -108,10 +164,13 @@ extern "C" void astra_provider_avatar(const double pos[3], const float fwd[3], c
 	a.speed = speed < 0.0f ? 0.0f : speed;
 	a.airborne = airborne != 0;
 	a.scale = scale > 0.0f ? scale : 1.0f;
+	a.sized = s.sizes_her;
 	a.at_ms = provider::now_ms();
 	s.frame_now(a.frame_epoch, a.turn);
 	a.has_look = s.look_now(a.look);
+	a.cuts = s.cuts;
 	s.avatar.write(a);
+	++s.placed;
 }
 
 extern "C" void astra_provider_rebase(const float turn[4])
@@ -140,6 +199,38 @@ extern "C" void astra_provider_look(const double pos[3])
 		return;
 	}
 	s.set_look(pos);
+}
+
+extern "C" unsigned astra_provider_gather(double pos[3], int *age_ms)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	s.gathers = true;
+	const gather_rules::Point p = s.gather_now(provider::now_ms());
+	for (int i = 0; p.n != 0 && pos != nullptr && i < 3; ++i)
+		pos[i] = p.pos[i];
+	if (age_ms != nullptr)
+		*age_ms = int(p.age_ms);
+	return p.n;
+}
+
+extern "C" float astra_provider_size(void)
+{
+	return provider::state().size();
+}
+
+extern "C" void astra_provider_sizes_her(int on)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	s.sizes_her = on != 0;
+}
+
+extern "C" void astra_provider_cut(void)
+{
+	provider::State &s = provider::state();
+	++s.calls;
+	++s.cuts;
 }
 
 extern "C" void astra_provider_visible(int visible)

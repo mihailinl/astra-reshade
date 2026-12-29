@@ -19,6 +19,8 @@ struct Addon
 	void (*camera)(unsigned long long, const double[3], const float[3], const float[3], float, int, float, float) = nullptr;
 	void (*camera2)(unsigned long long, const double[3], const float[3], const float[3], float, int, float, float,
 		float) = nullptr;
+	void (*clock)(double) = nullptr;
+	int (*draws)(void) = nullptr;
 	void (*avatar)(const double[3], const float[3], const float[3], const float[3], float, int, float) = nullptr;
 	void (*visible)(int) = nullptr;
 	void (*light)(const float[3], const float[3], float, float) = nullptr;
@@ -48,7 +50,41 @@ struct Addon
 	int (*touch)(const double *, float) = nullptr;
 	// her head (provider API 10): the bone `head` as her picture last showed it (glTF world); 1 = written, 0 = not known
 	int (*head)(double[3]) = nullptr;
+	// the PLAYER's head (provider API 12), for a camera that is not his eyes: her engine takes his place and pace from it
+	void (*look)(const double[3]) = nullptr;
+	// (provider API 13) the next avatar PUTS her there, she did not walk; where her star flies as she comes back to a body
+	void (*cut)(void) = nullptr;
+	unsigned (*gather)(double pos[3], int *age_ms) = nullptr;
+	// (provider API 14) her size in this game as the player set it in Astra, and "the scale of my avatars has it already"
+	float (*size)(void) = nullptr;
+	void (*sizes_her)(int) = nullptr;
+	// (provider API 15) how the game's camera went from the picture before to this one, as it tells its upscaler
+	int (*camera_moved)(float rows[16], float *aspect) = nullptr;
 	ULONGLONG next_try = 0;
+
+	/// The player's size for her; 1 with an add-on that has no such word (it, or her engine, multiplies then).
+	double size_set() const { return size && sizes_her ? size() : 1.0; }
+	/// Her picture is on the screen now (an add-on before provider API 10 does not say: no).
+	bool seen() const
+	{
+		double at[3];
+		return head && head(at) == 1;
+	}
+
+	/// Her engine does the rests now (the tokens rest_*): the add-on keeps a pipe of this name while it does
+	/// (include/astra_provider.h). Looked for, never read; seldom.
+	bool rests() const { return sign(L"\\\\.\\pipe\\astra-provider-rests"); }
+	/// ...and takes `player_back`, raised instead of rest_end when he is back while she knocks: she waves to him.
+	bool waves() const { return sign(L"\\\\.\\pipe\\astra-provider-player-back"); }
+	bool sign(const wchar_t *name) const
+	{
+		if (!cue)
+			return false;
+		const HANDLE h = CreateFileW(name, GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+		if (h != INVALID_HANDLE_VALUE)
+			return CloseHandle(h), true;
+		return GetLastError() != ERROR_FILE_NOT_FOUND;
+	}
 
 	/// True once the add-on is loaded and its two required functions are found.
 	bool bind()
@@ -66,6 +102,8 @@ struct Addon
 		get(version, "astra_provider_version");
 		get(camera, "astra_provider_camera");
 		get(camera2, "astra_provider_camera2");
+		get(clock, "astra_provider_clock");
+		get(draws, "astra_provider_draws");
 		get(avatar, "astra_provider_avatar");
 		get(visible, "astra_provider_visible");
 		get(light, "astra_provider_light");
@@ -80,6 +118,12 @@ struct Addon
 		get(ground, "astra_provider_ground");
 		get(touch, "astra_provider_touch");
 		get(head, "astra_provider_head");
+		get(look, "astra_provider_look");
+		get(cut, "astra_provider_cut");
+		get(gather, "astra_provider_gather");
+		get(size, "astra_provider_size");
+		get(sizes_her, "astra_provider_sizes_her");
+		get(camera_moved, "astra_provider_camera_moved");
 		get(log, "astra_provider_log");
 		get(on_present, "astra_provider_on_present");
 		get(link_context, "astra_provider_link_context");

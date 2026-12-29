@@ -11,9 +11,10 @@ namespace ring
 	constexpr uint32_t kMagic = 0x5450434D; // "MCPT"
 	constexpr uint32_t kSunMagic = 0x564E5553; // "SUNV"
 	constexpr uint32_t kBoneMagic = 0x454E4F42; // "BONE"
-	constexpr int kHeader = 4096, kDescBase = 256, kDescStride = 128, kSunHeader = 128, kBoneHeader = 48, kBoneEntry = 32, kMaxBones = 8;
+	constexpr uint32_t kStarMagic = 0x53454F47; // "GOES"
+	constexpr int kHeader = 4096, kDescBase = 256, kDescStride = 128, kSunHeader = 128, kBoneHeader = 48, kBoneEntry = 32, kMaxBones = 8, kStarBlock = 64;
 	constexpr uint32_t kFlagNdc01 = 1, kFlagBottomUp = 2, kFlagReversed = 4, kFlagLinear = 8, kFlagNoOverlay = 16, kFlagSunView = 32,
-					   kFlagCaster = 64, kFlagCrop = 128, kFlagBones = 256;
+					   kFlagCaster = 64, kFlagCrop = 128, kFlagBones = 256, kFlagStar = 1024;
 
 	struct Header
 	{
@@ -54,6 +55,15 @@ namespace ring
 		Bone bone[kMaxBones];
 	};
 
+	/// She is a star in this picture (flag 1024): where it is, in the ENGINE's world (the link's floating origin
+	/// subtracted), and how it goes there, m/s. Her body is hidden meanwhile and goes its own way.
+	struct Star
+	{
+		bool valid = false;
+		double pos[3] = {};
+		float vel[3] = {};
+	};
+
 	struct Frame
 	{
 		int64_t publish = 0;       // the header's counter this frame was read at
@@ -66,6 +76,7 @@ namespace ring
 		bool empty = false;        // nothing of her in this picture: clear her
 		SunView sun;
 		Bones bones;               // flag 256 (an empty picture carries them too)
+		Star star;                 // flag 1024
 	};
 
 	enum class Result

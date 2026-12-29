@@ -395,15 +395,32 @@ namespace start_win
 		return profile.empty() ? std::wstring() : profile + L"reshade" + std::wstring(1, profile.back()) + loader_rules::kOurReShadeFile;
 	}
 
+	/// One generic depth, not two, before ReShade reads its config: with our build of it beside our ReShade
+	/// (loader_rules::kGenericDepthFile) the built-in one is turned off in the profile's ReShade.ini, without it turned
+	/// back on - she needs one of them to be hidden by what stands in front of her. "" or what went wrong.
+	inline std::string settle_generic_depth(const std::wstring &profile)
+	{
+		const std::wstring dir = profile + L"reshade" + std::wstring(1, profile.back()), path = dir + L"ReShade.ini";
+		std::string ini;
+		if (is_file(path) && !read_small_file(path, loader_rules::kReShadeIniMaxBytes, ini))
+			return "ReShade.ini could not be read: which generic depth runs is left as it is";
+		const std::string settled = loader_rules::with_generic_depth(ini, !is_file(dir + loader_rules::kGenericDepthFile));
+		if (settled == ini || write_atomic(path, settled))
+			return "";
+		return error_text("ReShade.ini could not be written: which generic depth runs is left as it is", GetLastError());
+	}
+
 	/// Our ReShade from ${profile}/reshade/ (nullptr and `err` when it did not load), with its base path set to that
 	/// folder and its loading check off for its DllMain only. Every loader loads it here, the Unreal proxy too.
-	inline HMODULE load_our_reshade(const std::wstring &profile, DWORD &err)
+	/// `note`: what to say in the log of its generic depth ("": nothing).
+	inline HMODULE load_our_reshade(const std::wstring &profile, DWORD &err, std::string &note)
 	{
 		err = 0;
 		if (profile.empty())
 			return nullptr;
 		const std::wstring reshade_dir = profile + L"reshade";
 		const std::wstring reshade_dll = our_reshade_dll(profile);
+		note = is_file(reshade_dll) ? settle_generic_depth(profile) : std::string();
 		std::wstring old_base, old_check;
 		bool had_base = false, had_check = false;
 		set_env(L"RESHADE_BASE_PATH_OVERRIDE", reshade_dir, old_base, had_base);
@@ -470,7 +487,11 @@ namespace start_win
 			break;
 		}
 		DWORD err = 0;
-		if (load_our_reshade(l.profile, err) == nullptr)
+		std::string note;
+		const HMODULE reshade = load_our_reshade(l.profile, err, note);
+		if (!note.empty())
+			l.log.line(note);
+		if (reshade == nullptr)
 		{
 			status.error = error_text("ReShade did not load", err);
 			l.log.line(armed + ": " + status.error + " from the profile's reshade folder; Astra does not run");

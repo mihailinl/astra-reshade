@@ -1,8 +1,10 @@
 #!/bin/bash
 # Cross-build the add-on on Linux: clang-cl + lld-link against the MSVC CRT / Windows SDK from xwin.
-#   ./build.sh    ->  build/astra.addon64, build/dwmapi.dll (the game folder's loader: loader/dwmapi_proxy.cpp)
+#   ./build.sh    ->  build/astra.addon64, build/generic_depth.addon64 (generic-depth/README.md),
+#                     build/dwmapi.dll (the game folder's loader: loader/dwmapi_proxy.cpp)
 # Shared code (the WebSocket client, fault containment) comes from Minecraft in Death Stranding, a git submodule:
 #   git submodule update --init && extern/minecraft-in-death-stranding/tools/fetch_deps.sh   (ReShade's headers, imgui)
+#   tools/fetch-reshade.sh   (the pinned ReShade and the headers of its generic depth)
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 X=${XWIN:-$HOME/.xwin}
@@ -37,6 +39,7 @@ clang-cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /O2 /EHsc /MT /LD /W
 	/link /libpath:"$X/crt/lib/x86_64" /libpath:"$X/sdk/lib/um/x86_64" /libpath:"$X/sdk/lib/ucrt/x86_64"
 rm -f ./*.obj ./*.lib ./*.exp
 ls -la astra.addon64
+XWIN="$X" "$HERE/tools/build-generic-depth.sh" "$HERE/build/generic_depth.addon64"
 
 # The game folder's dwmapi.dll: UE4SS's own proxy, forwarding every export of System32's dwmapi.dll and loading
 # ReShade + UE4SS from Astra's profile only on Astra's own launch (loader/dwmapi_proxy.cpp). Its forwarding half is

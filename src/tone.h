@@ -393,6 +393,113 @@ namespace tone
 	/// her exposure trim ([tone] Exposure). The effect's display_to_scene. A colour the game's curve cannot show from a
 	/// scene colour (bright and saturated: the curve's pre-desaturation lifts the other channels toward white) comes out
 	/// lighter, as the game's own bright saturated colours do.
+	/// How much of her light is taken back, log2 (the effect's tone_held): she as the game shows her against the colours she
+	/// was drawn with. It asks nothing of the measured curve.
+	struct Held
+	{
+		static constexpr double kHerLight = 0.35;
+		double at = 0;
+		/// How far past her own colour (linear luma) a cell of her was shown.
+		static double past(double shown, double hers) { return std::clamp((shown - std::min(hers, 0.97)) / std::max(1 - hers, 0.03), -1.0, 1.0); }
+		/// One frame: the sum of past() over her light cells, and how many.
+		void frame(double sum, double n)
+		{
+			const double p = sum / std::max(n, 1.0);
+			const double by = n < 4 ? 0.01 : p > 0.35 ? -0.02 * std::min((p - 0.35) / 0.35, 1.0) : 0.02 * std::clamp(-p, 0.0, 1.0);
+			at = std::clamp(at + by, -4.0, 0.0);
+		}
+		double gain() const { return std::exp2(at); }
+	};
+
+	/// The game's own curve, measured from pairs of a scene value and what the game showed of it (the effect's tone_bin and
+	/// tone_fit, one step a frame): the film curve through an exposure and a contrast, fitted to every bin at once.
+	struct Fit
+	{
+		static constexpr int kBins = 32;
+		static constexpr double kLo = -12, kStep = 0.5, kMid = -3, kLearn = 0.08, kHold = 4, kMaxAge = 900, kShare = 40;
+		double y[kBins] = {}, age[kBins] = {}, at = 0, contrast = 1;
+		double share = 0; // how far it has taken over from the model
+		// the bend at its top (the effect's ToneBendOn): for a game whose curve is steeper there than the film curve
+		static constexpr double kBendFrom = -3.058894, kBendMax = 1.5;
+		bool bends = false;
+		double bend = 0;
+		bool known = false;
+		// the most she asks of the game, log2 (the effect's tone_white): what it already shows as white
+		static constexpr double kIsWhite = 0.93, kWhiteAge = 120, kLowerAge = 600;
+		double white = 1e9;
+		bool limits = true; // the effect's ToneWhiteOn
+
+		/// One frame's pairs, luma each.
+		void frame(const float *lut, const double (*pairs)[2], int count)
+		{
+			double sum[kBins] = {}, n[kBins] = {};
+			for (int i = 0; i < count; ++i)
+			{
+				const int b = int(std::floor((std::log2(std::max(pairs[i][0], 1e-12)) - kLo) / kStep));
+				if (b >= 0 && b < kBins)
+					sum[b] += pairs[i][1], n[b] += 1;
+			}
+			fit(lut); // from the bins of the frame before, as the effect's passes stand
+			double top = kLo + kBins * kStep;
+			for (int b = kBins - 1; b >= 0; --b)
+				if (y[b] > kIsWhite && age[b] < kWhiteAge) // under it nothing known: half a step down into it, to be told
+					top = kLo + (b + (b > 0 && (y[b - 1] <= 0 || age[b - 1] > kLowerAge) ? -0.5 : 1.0)) * kStep;
+			white = white > 1e8 ? top : top < white ? white + (top - white) * kLearn : std::min(white + 0.02, top);
+			for (int b = 0; b < kBins; ++b)
+			{
+				if (n[b] < 4)
+				{
+					age[b] += 1;
+					continue;
+				}
+				const double now = sum[b] / n[b];
+				y[b] = y[b] > 1e-6 && age[b] <= kMaxAge ? y[b] + (now - y[b]) * kLearn * std::min(n[b] / 24, 1.0) : now;
+				age[b] = 0;
+			}
+		}
+
+		/// The shown value (linear) -> the scene's.
+		double inverse(const float *lut, double d) const
+		{
+			const double u = curve_inverse_from_lut(lut, float(std::min(d, 0.985)));
+			return d > 1e-6 ? std::exp2(std::min(kMid + (unbent(std::log2(std::max(u, 1e-9))) - at) / std::max(contrast, 0.1), limits ? white : 1e9)) : 0.0;
+		}
+
+	private:
+		double unbent(double u) const
+		{
+			const double past = u - kBendFrom;
+			return bend <= 0 || past <= 0 ? u : kBendFrom + 2 * past / (1 + std::sqrt(1 + 4 * bend * past));
+		}
+
+		void fit(const float *lut)
+		{
+			double w = 0, wx = 0, wu = 0, wxx = 0, wxu = 0, n = 0, over = 0, square = 0;
+			for (int b = 0; b < kBins; ++b)
+			{
+				if (y[b] <= 1e-6)
+					continue;
+				const double q = std::exp(-age[b] / 40) * std::clamp(y[b] / 0.05, 0.0, 1.0) * std::clamp((0.93 - y[b]) / 0.08, 0.0, 1.0);
+				const double x = kLo + (b + 0.5) * kStep - kMid;
+				const double shown = std::log2(std::max(double(curve_inverse_from_lut(lut, float(std::min(y[b], 0.95)))), 1e-9));
+				const double u = unbent(shown);
+				const double l = at + contrast * x, past = std::max(l - kBendFrom, 0.0);
+				over += q * (shown - l) * past * past, square += q * past * past * past * past;
+				w += q, wx += q * x, wu += q * u, wxx += q * x * x, wxu += q * x * u, n += q >= 0.05;
+			}
+			if (w < 0.05 || (!known && n < 4))
+				return;
+			const double mx = wx / w, mu = wu / w;
+			const double k = std::clamp((wxu - w * mx * mu + kHold) / (wxx - w * mx * mx + kHold), 0.7, 1.7);
+			if (bends && known)
+				bend += (std::clamp(over / std::max(square, 1e-3), 0.0, kBendMax) - bend) * 0.05 * square / (square + 1);
+			at += (mu - k * mx - at) * (known ? kLearn : 1.0);
+			contrast += (k - contrast) * (known ? 0.03 : 1.0);
+			share = known ? std::min(share + 1.0 / kShare, 1.0) : 0.0;
+			known = true;
+		}
+	};
+
 	inline void display_to_scene(const float *lut, const Matrices &m, const float d[3], float exposure, float out[3], const Film &f = Film())
 	{
 		double c[3] = {srgb_decode(d[0]), srgb_decode(d[1]), srgb_decode(d[2])};

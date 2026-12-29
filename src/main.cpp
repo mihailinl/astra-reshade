@@ -24,6 +24,7 @@
 #include "pipe.h"
 #include "present_pace.h"
 #include "pretone.h"
+#include "process_end.h" // the entry point: no static of this module is destroyed at the game's end
 #include "provider.h"
 #include "steam_env.h"
 #include "upscaler.h"
@@ -58,6 +59,7 @@ namespace
 	device *g_presenter = nullptr; // the device whose swap chain started the threads
 	std::mutex g_frameLock;
 	bool g_frameBegun = false; // the engine link's frame ran for the frame being drawn (at its tonemapper)
+	unsigned g_sinceEarly = 1000; // Presents since a frame that began at its tonemapper
 	bool g_begunEarly = false; // ...and it ran there, before Present
 	uint64_t g_camerasAtBegin = 0;
 	// how often the game's newest camera changed between her pass (at the tonemapper) and Present: her picture's
@@ -152,14 +154,26 @@ namespace
 
 	/// The engine link's frame - her placement and the newest camera out, the presented camera to the compositor -
 	/// once per frame: at the game's tonemapper when her pass is drawn there (pretone.cpp), else at Present.
-	void begin_frame()
+	/// `shown`: asked at Present (she is drawn over the finished picture), not from inside the game's frame.
+	void begin_frame_as(bool draws, bool shown)
 	{
 		std::lock_guard<std::mutex> lock(g_frameLock);
 		if (g_frameBegun)
 			return;
 		g_frameBegun = true;
 		g_camerasAtBegin = provider::state().cameras.count();
+		provider::draws() = draws;
+		provider::CameraMoved &moved = provider::camera_moved();
+		const upscaler_rules::Motion m = !draws ? upscaler_rules::Motion() : shown ? upscaler::motion_shown() : upscaler::motion_now();
+		moved.known = m.known && g_bbHeight > 0;
+		if (moved.known)
+			std::memcpy(moved.rows, m.prev_clip, sizeof moved.rows), moved.aspect = float(g_bbWidth) / float(g_bbHeight);
 		enginelink::frame(int(g_bbWidth), int(g_bbHeight));
+	}
+
+	void begin_frame()
+	{
+		begin_frame_as(true, false);
 	}
 
 	/// At the start of Present, before ReShade renders its effects: her placement and the newest camera go to
@@ -233,9 +247,11 @@ namespace
 		{
 			std::lock_guard<std::mutex> lock(g_frameLock);
 			g_begunEarly = g_frameBegun;
+			g_sinceEarly = g_begunEarly ? 0 : g_sinceEarly + 1;
 		}
 		since(mark);
-		begin_frame(); // nothing if it ran at this frame's tonemapper
+		// her pass is drawn within the frames, and this Present had none: a generated picture
+		begin_frame_as(g_sinceEarly > 8, true); // nothing if it ran at this frame's tonemapper
 		g_linkMs += since(mark);
 		g_callbackMs += enginelink::stats().callback_ms;
 		{
@@ -402,7 +418,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 		reshade::register_overlay("Astra", on_overlay);
 		break;
 	case DLL_PROCESS_DETACH:
-		if (reserved == nullptr) // FreeLibrary; on process exit the threads are already gone, joining would hang
+		if (reserved == nullptr) // FreeLibrary; on process exit the threads are already gone (and stay unjoined: process_end.h)
 		{
 			pipeserver::stop(); // already stopped with their device (on_destroy_device): nothing to join
 			enginelink::stop();

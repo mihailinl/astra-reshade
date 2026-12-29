@@ -30,6 +30,10 @@
 #include <thread>
 #include <vector>
 
+#ifndef ASTRA_TEST_PIPE
+#error an open game may hold the add-on's own pipe: build this with ASTRA_TEST_PIPE
+#endif
+
 using namespace wine_test;
 
 static int g_failed = 0, g_checks = 0;
@@ -151,6 +155,17 @@ namespace
 		std::thread acceptThread;
 		std::vector<std::thread> connThreads;
 		std::mutex connLock;
+		std::string caps;                 // its hello reply's, inside the brackets
+		std::string more;                 // ...and after them
+		std::string hello;                // the last hello it was sent (connLock)
+		std::vector<std::string> avatars; // the placements it was sent since (connLock)
+		SOCKET last = INVALID_SOCKET;     // the connection it answered last (connLock)
+
+		void say(const char *text)
+		{
+			std::lock_guard<std::mutex> lock(connLock);
+			send_text(last, text);
+		}
 
 		FakeEngine()
 		{
@@ -219,9 +234,18 @@ namespace
 				if (m.rfind("{\"t\":\"hello\"", 0) == 0)
 				{
 					++hellos;
-					char reply[128];
-					std::snprintf(reply, sizeof(reply), "{\"t\":\"hello\",\"shm\":\"ring-%d\",\"caps\":[]}", generation);
+					char reply[160];
+					std::snprintf(reply, sizeof(reply), "{\"t\":\"hello\",\"shm\":\"ring-%d\",\"caps\":[%s]%s}", generation, caps.empty() && generation == 1 ? "\"rest\",\"player_back\"" : caps.c_str(),
+						more.c_str());
+					std::lock_guard<std::mutex> lock(connLock);
+					hello = m;
+					last = c;
 					send_text(c, reply);
+				}
+				else if (m.rfind("{\"t\":\"avatar\"", 0) == 0)
+				{
+					std::lock_guard<std::mutex> lock(connLock);
+					avatars.push_back(m);
 				}
 			}
 			closesocket(c);
@@ -322,6 +346,17 @@ static void test_engine_relink()
 			limit_ms);
 	};
 
+	// The sign that this engine takes the rests (engine 1 does, engine 2 does not), as a mod at the pipe looks for it.
+	const auto there = [](const wchar_t *sign) {
+		const HANDLE h = CreateFileW(sign, GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+		if (h != INVALID_HANDLE_VALUE)
+			CloseHandle(h);
+		return h != INVALID_HANDLE_VALUE || GetLastError() != ERROR_FILE_NOT_FOUND;
+	};
+	const auto rests = [&] { return there(ASTRA_PROVIDER_PIPE L"-rests") && there(ASTRA_PROVIDER_PIPE L"-player-back"); };
+	const auto neither = [&] { return !there(ASTRA_PROVIDER_PIPE L"-rests") && !there(ASTRA_PROVIDER_PIPE L"-player-back"); };
+	CHECK(neither());
+
 	// --- device A: on_present's first call for it (g_started false -> true) ---
 	enginelink::start(engine.port, "");
 	within(4000, "device A links", [&] { CHECK(pump_until_answered(3500)); });
@@ -329,12 +364,14 @@ static void test_engine_relink()
 	CHECK(engine.hellos.load() == 1);
 	CHECK(layer::test_map_count() == map_before + 1);
 	CHECK(layer::test_last_where() == "ring-1");
+	CHECK(rests() && rests()); // there, and there again after someone looked
 	std::printf("relink: device A linked (%d connection(s), %d hello(s), ring mapped at %s)\n", engine.accepted.load(), engine.hellos.load(),
 		layer::test_last_where().c_str());
 
 	// --- device A destroyed: on_destroy_device(deviceA) ---
 	within(4000, "enginelink::stop() for device A", [] { enginelink::stop(); });
 	CHECK(!enginelink::connected());
+	CHECK(neither());
 
 	// --- device B: on_present's first call for it (g_started false again -> true) ---
 	enginelink::start(engine.port, "");
@@ -342,6 +379,7 @@ static void test_engine_relink()
 	CHECK(engine.accepted.load() == 2); // a REAL new TCP connection, not the old one believed still good
 	CHECK(engine.hellos.load() == 2);   // device B's own hello, not device A's reused
 	CHECK(layer::test_map_count() == map_before + 2);
+	CHECK(neither());
 	CHECK(layer::test_last_where() == "ring-2"); // the ring was re-mapped for the new connection's reply
 	std::printf("relink: device B relinked (%d connection(s), %d hello(s), ring remapped at %s)\n", engine.accepted.load(), engine.hellos.load(),
 		layer::test_last_where().c_str());
@@ -354,7 +392,7 @@ static void test_engine_relink()
 /// pipe sessions' bytes actually reached provider::state(), not just that CreateFile succeeded.
 static void test_pipe_relink()
 {
-	const wchar_t *name = L"\\\\.\\pipe\\astra-provider";
+	const wchar_t *name = ASTRA_PROVIDER_PIPE;
 
 	pipeserver::start();
 	HANDLE h1 = INVALID_HANDLE_VALUE;
@@ -412,11 +450,254 @@ static void test_pipe_relink()
 	within(4000, "pipeserver::stop() for device B", [] { pipeserver::stop(); });
 }
 
+/// Where she comes back to a body (gather_rules.h), end to end: a provider on the pipe names its file, her engine says
+/// where her star is, the file has it - from the floating origin back to the world - and the placement the provider
+/// answers with goes out as a cut, without the speed it was never meant to have. The end, a point nobody acted on in
+/// time, and an engine that does not know the word.
+static void test_gather()
+{
+	FakeEngine engine;
+	engine.caps = "\"cues\",\"carrier\"";
+	char temp[MAX_PATH] = "", path[MAX_PATH] = "";
+	GetTempPathA(MAX_PATH, temp);
+	std::snprintf(path, sizeof(path), "%sastra-gather test %lu.txt", temp, GetCurrentProcessId());
+	CloseHandle(CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr));
+	const auto in_file = [&] {
+		char text[256] = "";
+		DWORD got = 0;
+		const HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+		ReadFile(f, text, sizeof(text) - 1, &got, nullptr);
+		CloseHandle(f);
+		return std::string(text, got);
+	};
+
+	pipeserver::start();
+	HANDLE pipe = INVALID_HANDLE_VALUE;
+	CHECK(wait_for([&] { return (pipe = CreateFileW(ASTRA_PROVIDER_PIPE, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr)) != INVALID_HANDLE_VALUE; }, 3000));
+	const auto tell = [&](const std::string &lines) {
+		DWORD wrote = 0;
+		WriteFile(pipe, lines.data(), DWORD(lines.size()), &wrote, nullptr);
+	};
+	tell("I test3 Game3\nS " + std::string(path) + "\n");
+	CHECK(wait_for([&] { return provider::state().gathers.load(); }, 2000));
+
+	unsigned long long n = 0;
+	std::string before_her; // lines to go right before her next placement
+	const auto play = [&](int ms, const auto &until) {
+		return wait_for(
+			[&] {
+				char lines[256];
+				std::snprintf(lines, sizeof(lines), "A 5000.5 20 -3 0 0 1 0 1 0 1 0 0 1 0 1\nC %llu 5000 21 0 0 0 -1 0 1 0 60 v 0 0.1\n", ++n);
+				tell(before_her + lines);
+				before_her.clear();
+				Sleep(5);
+				enginelink::frame(1920, 1080);
+				return until();
+			},
+			ms);
+	};
+	const auto cuts = [&](size_t &all) {
+		std::lock_guard<std::mutex> lock(engine.connLock);
+		size_t with = 0;
+		for (const std::string &a : engine.avatars)
+			if (a.find("\"cut\":true") != std::string::npos)
+			{
+				++with;
+				CHECK(a.find("\"vel\"") == std::string::npos);
+			}
+		all = engine.avatars.size();
+		return with;
+	};
+	size_t all = 0;
+	enginelink::start(engine.port, "");
+	CHECK(play(3500, [&] { return enginelink::stats().answered && cuts(all) == 0 && all > 3; }));
+	{
+		std::lock_guard<std::mutex> lock(engine.connLock);
+		CHECK(engine.hello.find("\"caps\":[\"gather\",\"size\"]") != std::string::npos);
+	}
+	CHECK(in_file().rfind("0 0 ", 0) == 0); // nowhere yet
+
+	engine.say("{\"t\":\"gather\",\"pos\":[1.5,22.25,-4]}"); // the origin is 5000 0 -1000 by then
+	CHECK(play(2000, [&] { return in_file().rfind("0 0 ", 0) != 0; }));
+	unsigned first = 0, again = 0;
+	int state = 0;
+	double x = 0, y = 0, z = 0;
+	std::string text = in_file();
+	CHECK(std::sscanf(text.c_str(), "%u %d %lf %lf %lf %u", &first, &state, &x, &y, &z, &again) == 6 && first == again && first != 0 && state == 1);
+	CHECK(text.size() == gather_rules::kRecord && x == 5001.5 && y == 22.25 && z == -1004.0);
+	before_her = "D\n"; // she is put there
+	CHECK(play(2000, [&] { return cuts(all) == 1; }));
+	play(150, [] { return false; });
+	CHECK(cuts(all) == 1); // once
+	CHECK(play(2000, [&] { return in_file().find(" 2 ") == in_file().find(' '); })); // too old now to act on, and it lasts
+	engine.say("{\"t\":\"gather\",\"pos\":null}");
+	CHECK(play(2000, [&] { return in_file().rfind("0 0 ", 0) == 0; }));
+	engine.say("{\"t\":\"gather\",\"pos\":[0,20,0]}");
+	CHECK(play(2000, [&] { return std::sscanf(in_file().c_str(), "%u %d", &again, &state) == 2 && again == first + 1 && state == 1; })); // a new one
+	enginelink::stop(); // her engine is gone
+	CHECK(play(2000, [&] { return in_file().rfind("0 0 ", 0) == 0; }));
+
+	// an engine from before the word: her placement goes as ever
+	{
+		std::lock_guard<std::mutex> lock(engine.connLock);
+		engine.caps = "\"cues\"";
+		engine.avatars.clear();
+	}
+	enginelink::start(engine.port, "");
+	CHECK(play(3500, [&] { return enginelink::stats().answered && cuts(all) == 0 && all > 3; }));
+	before_her = "D\n";
+	play(200, [] { return false; });
+	CHECK(cuts(all) == 0);
+	enginelink::stop();
+	CloseHandle(pipe);
+	pipeserver::stop();
+	provider::state().set_gather(nullptr, 0, 0);
+	std::printf("gather: her star's place reached the provider, her new place went out as a cut\n");
+}
+
+/// Her size in this game (size_rules.h), end to end: every placement that goes out has it exactly once - multiplied in by
+/// the add-on until the provider says that it does, by the provider from then on, by the add-on again when the provider
+/// is gone - from the first one of a connection, across a change, an engine lost and found, and one that has no such word.
+static void test_size()
+{
+	FakeEngine engine;
+	engine.caps = "\"cues\",\"size\"";
+	engine.more = ",\"size\":0.5";
+	char temp[MAX_PATH] = "", path[MAX_PATH] = "";
+	GetTempPathA(MAX_PATH, temp);
+	std::snprintf(path, sizeof(path), "%sastra-size test %lu.txt", temp, GetCurrentProcessId());
+	CloseHandle(CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr));
+	const auto in_file = [&] {
+		char text[64] = "";
+		DWORD got = 0;
+		const HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+		ReadFile(f, text, sizeof(text) - 1, &got, nullptr);
+		CloseHandle(f);
+		unsigned a = 0, b = 0;
+		float k = 0;
+		return got == size_rules::kRecord && std::sscanf(text, "%u %f %u", &a, &k, &b) == 3 && a == b ? k : 0.0f;
+	};
+	HANDLE pipe = INVALID_HANDLE_VALUE;
+	const auto connect = [&] {
+		CHECK(wait_for([&] { return (pipe = CreateFileW(ASTRA_PROVIDER_PIPE, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr)) != INVALID_HANDLE_VALUE; }, 3000));
+	};
+	const auto tell = [&](const std::string &lines) {
+		DWORD wrote = 0;
+		WriteFile(pipe, lines.data(), DWORD(lines.size()), &wrote, nullptr);
+	};
+	unsigned long long n = 1000000;
+	bool multiplies = false; // the provider, as AstraUE does it: after its first record
+	const auto play = [&](int ms, const auto &until) {
+		return wait_for(
+			[&] {
+				const float k = multiplies ? in_file() : 1.0f;
+				char lines[256];
+				std::snprintf(lines, sizeof(lines), "A 5000.5 20 -3 0 0 1 0 1 0 1 0 0 1 0 %.4f\nC %llu 5000 21 0 0 0 -1 0 1 0 60 v 0 0.1\n", 1.1 * k, ++n);
+				tell(lines);
+				Sleep(5);
+				enginelink::frame(1920, 1080);
+				return until();
+			},
+			ms);
+	};
+	// how many placements went out since the last look, and whether all were at `scale`
+	const auto sent = [&](double scale) {
+		std::lock_guard<std::mutex> lock(engine.connLock);
+		char want[32];
+		std::snprintf(want, sizeof(want), "\"scale\":%.3f,", scale);
+		size_t good = 0;
+		for (const std::string &a : engine.avatars)
+		{
+			if (a.find(want) != std::string::npos)
+				++good;
+			else
+				std::printf("size: not at %.3f: %s\n", scale, a.c_str()), good = 1000000;
+		}
+		return good;
+	};
+	const auto forget = [&] {
+		std::lock_guard<std::mutex> lock(engine.connLock);
+		engine.avatars.clear();
+	};
+	const auto some = [&](double scale) {
+		forget();
+		CHECK(play(2000, [&] { return sent(scale) > 20; }));
+		CHECK(sent(scale) < 1000000);
+	};
+
+	pipeserver::start();
+	connect();
+	tell("I test4 Game4\n");
+	enginelink::start(engine.port, "");
+	some(0.55); // the very first one too
+	engine.say("{\"t\":\"size\",\"k\":2}");
+	play(200, [] { return false; });
+	some(2.2);
+	// the provider takes it over while she is on the screen: not a placement at another size
+	forget();
+	tell("Z " + std::string(path) + "\n");
+	CHECK(play(2000, [&] { return in_file() == 2.0f; }));
+	tell("Z 1\n");
+	multiplies = true;
+	play(300, [] { return false; });
+	CHECK(sent(2.2) > 5 && sent(2.2) < 1000000);
+	engine.say("{\"t\":\"size\",\"k\":0.5}");
+	CHECK(play(2000, [&] { return in_file() == 0.5f; }));
+	play(100, [] { return false; });
+	some(0.55);
+	// her engine goes and comes back
+	enginelink::stop();
+	CHECK(play(2000, [&] { return in_file() == 1.0f; }));
+	forget();
+	enginelink::start(engine.port, "");
+	CHECK(play(3500, [&] { return sent(0.55) > 20; }) && sent(0.55) < 1000000);
+	// ...an engine that has no such word
+	enginelink::stop();
+	{
+		std::lock_guard<std::mutex> lock(engine.connLock);
+		engine.caps = "\"cues\"";
+		engine.more.clear();
+	}
+	CHECK(play(2000, [&] { return in_file() == 1.0f; }));
+	forget();
+	enginelink::start(engine.port, "");
+	CHECK(play(3500, [&] { return sent(1.1) > 20; }) && sent(1.1) < 1000000);
+	enginelink::stop();
+	// the provider goes; another one that never heard of it comes
+	{
+		std::lock_guard<std::mutex> lock(engine.connLock);
+		engine.caps = "\"cues\",\"size\"";
+		engine.more = ",\"size\":2";
+	}
+	CloseHandle(pipe);
+	CHECK(wait_for([] { return !provider::state().sizes_her; }, 2000));
+	multiplies = false;
+	connect();
+	Sleep(3200); // the last placement of the one before is stale by then
+	forget();
+	enginelink::start(engine.port, "");
+	CHECK(play(3500, [&] { return sent(2.2) > 20; }) && sent(2.2) < 1000000);
+	enginelink::stop();
+	CloseHandle(pipe);
+	pipeserver::stop();
+	DeleteFileA(path);
+	std::printf("size: every placement had it once\n");
+}
+
 int main()
 {
+	// a game with the add-on is open: its pipe has another name than this test's, but nothing here runs beside it
+	// (looked for, never opened: an open is a provider of its own to that game)
+	if (WaitNamedPipeW(L"\\\\.\\pipe\\astra-provider", 1) || GetLastError() != ERROR_FILE_NOT_FOUND)
+	{
+		std::printf("relink: a game with the add-on is open: not run\n");
+		return 3;
+	}
 	test_link_waits_for_camera_before_opening_the_socket();
 	test_engine_relink();
 	test_pipe_relink();
+	test_gather();
+	test_size();
 	std::printf("relink: %d checks, %d failed\n", g_checks, g_failed);
 	return g_failed == 0 ? 0 : 1;
 }

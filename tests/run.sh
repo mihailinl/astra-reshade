@@ -20,14 +20,17 @@
 #      it placed beside the game's exe against its digest at each Play;
 #  10. the REDengine providers' sun (runners/redengine/common/sun.hpp): The Witcher 3's marks measured from Geralt's
 #      shadow, Cyberpunk's astronomical path; the world's rate (common/world_rate.hpp), V's health as raw facts
-#      (common/health_rules.hpp), the ground under her feet (common/feet_ground.hpp) and when Cyberpunk's prompt
+#      (common/health_rules.hpp), her walk beside the player (common/follow.hpp), what she does while
+#      he is away (common/rest.hpp, rest_places.hpp), the ground under her feet (common/feet_ground.hpp) and when Cyberpunk's prompt
 #      «[F] Погладить» shows (common/pet_prompt.hpp), her walk under V's palm (common/pet_approach.hpp), the parts of his clip
 #      (common/pet_clip.hpp) - native C++;
 #  11. Astra Link, the game's side (src/gamelink_rules.h: the link file, hello and resume, rates, the context, events,
 #      quiet), what the REDengine providers tell her AI (common/link_facts.hpp) and the tools they run for it
 #      (common/link_tools.hpp, against Cyberpunk's astra-gi.toml) - native C++; then the add-on's real
 #      Link thread and socket against a stand-in daemon (tools/link-mock.py), built and skipped as tools/wstest.sh
-#      (tools/linktest.sh).
+#      (tools/linktest.sh);
+#  12. a game's end with the add-on's threads still running (src/process_end.h): no crash, and FreeLibrary still destroys
+#      the statics - tools/exittest.sh, built and skipped as tools/wstest.sh.
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 OUT="$HERE/build/tests"
@@ -57,6 +60,10 @@ $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/feet_ground_tests.cpp" -o "$OUT/f
 "$OUT/feet_ground_tests"
 $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/pet_prompt_tests.cpp" -o "$OUT/pet_prompt_tests"
 "$OUT/pet_prompt_tests"
+$CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/follow_tests.cpp" -o "$OUT/follow_tests"
+"$OUT/follow_tests"
+$CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/early_tests.cpp" -o "$OUT/early_tests"
+"$OUT/early_tests"
 $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/pet_approach_tests.cpp" -o "$OUT/pet_approach_tests"
 "$OUT/pet_approach_tests"
 $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/pet_clip_tests.cpp" -o "$OUT/pet_clip_tests"
@@ -78,6 +85,7 @@ cp "$HERE/shaders/AstraPassthrough.fx" "$HERE/tests/hooks/AstraGame.fxh" "$OUT/h
 "$HERE/tools/wstest.sh"
 "$HERE/tools/linktest.sh"
 "$HERE/tools/relinktest.sh"
+"$HERE/tools/exittest.sh"
 "$HERE/tools/proxytest.sh"
 # UE4SS's per-game data merged into full settings files (tools/ue4ss-game-configs.py), and the real one when staged
 python3 "$HERE/tests/game_configs_test.py" "$HERE"

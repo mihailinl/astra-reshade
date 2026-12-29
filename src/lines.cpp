@@ -67,6 +67,21 @@ namespace lines
 			for (int i = 0; i < n; ++i)
 				out[i] = float(in[i]);
 		}
+
+		/// All after the line's letter, spaces kept (a file's path).
+		bool rest_of(const char *line, size_t length, const Fields &f, char (&out)[512])
+		{
+			if (f.n < 2)
+				return false;
+			size_t n = length - size_t(f.rest[1] - line);
+			if (n > 0 && f.rest[1][n - 1] == '\r')
+				--n;
+			if (n >= sizeof(out))
+				return false;
+			std::memcpy(out, f.rest[1], n);
+			out[n] = 0;
+			return true;
+		}
 	}
 
 	bool parse(const char *line, size_t length, Sink &sink)
@@ -78,14 +93,14 @@ namespace lines
 		{
 		case 'C':
 		{
-			// C <frame> <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <fov> <v|h> <aspect> <near> [<far>]
-			if (f.n != 15 && f.n != 16)
+			// C <frame> <px> <py> <pz> <fx> <fy> <fz> <ux> <uy> <uz> <fov> <v|h> <aspect> <near> [<far> [<clock>]]
+			if (f.n < 15 || f.n > 17)
 				return false;
 			char *end = nullptr;
 			const unsigned long long frame = std::strtoull(f.f[1], &end, 10);
 			if (end == f.f[1] || *end != 0)
 				return false;
-			double v[9], tail[3] = {0, 0, 0};
+			double v[9], tail[4] = {0, 0, 0, 0};
 			if (!nums(f, 2, 9, v) || !nums(f, 13, f.n - 13, tail))
 				return false;
 			double fov;
@@ -97,6 +112,8 @@ namespace lines
 			float fwd[3], up[3];
 			to_float(v + 3, fwd, 3);
 			to_float(v + 6, up, 3);
+			if (f.n == 17)
+				sink.clock(tail[3]);
 			sink.camera(frame, v, fwd, up, float(fov), axis[0] == 'h', float(tail[0]), float(tail[1]), float(tail[2]));
 			return true;
 		}
@@ -162,6 +179,35 @@ namespace lines
 			if (f.n != 4 || !nums(f, 1, 3, v))
 				return false;
 			sink.look(v);
+			return true;
+		}
+		case 'D':
+			// D: the next A is a cut
+			if (f.n != 1)
+				return false;
+			sink.cut();
+			return true;
+		case 'S':
+		{
+			// S <file ...>: the rest of the line, spaces kept
+			char path[512];
+			if (!rest_of(line, length, f, path))
+				return false;
+			sink.gather_file(path);
+			return true;
+		}
+		case 'Z':
+		{
+			// Z <0|1> | Z <file ...>: the rest of the line, spaces kept
+			if (f.n == 2 && (std::strcmp(f.f[1], "0") == 0 || std::strcmp(f.f[1], "1") == 0))
+			{
+				sink.sizes_her(f.f[1][0] == '1');
+				return true;
+			}
+			char path[512];
+			if (!rest_of(line, length, f, path))
+				return false;
+			sink.size_file(path);
 			return true;
 		}
 		case 'K':

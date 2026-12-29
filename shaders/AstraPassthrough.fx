@@ -24,7 +24,12 @@
 //     the picture) shares this texture by name: x its coverage (> 0.5: drawn), y its depth in metres along the game
 //     camera's view axis, RGBA16F at the back buffer's size. Where it is drawn nearer than her, she is hidden. The
 //     integration sets AstraOccluderActive while that compositor has written it this frame.
+//   ASTRA_TONE_BEND true: a game whose own tone curve rises steeper at its top than the film curve the measured one is
+//     fitted with (ToneBendOn): her light colours would be shown washed out to white there.
 #include "AstraGame.fxh"
+#ifndef ASTRA_TONE_BEND
+	#define ASTRA_TONE_BEND false
+#endif
 
 // Every texture here sized by the target (BUFFER_*) or carrying a value from one frame to the next has a name of its
 // size. ReShade compiles this effect once per size of the target it runs on (a permutation): the back buffer at
@@ -106,6 +111,7 @@ uniform bool AstraOccluderActive = false; // set by the integration: the other c
 // and it unrolls every loop it can count - minutes for the march below. A count read from a uniform keeps each a real
 // loop on every compiler (tools/winecheck.sh compiles this effect with Wine's).
 uniform int3 AstraLoops < hidden = true; > = int3(24, 7, 3); // march steps, halvings, settling steps
+uniform int3 AstraCounts < hidden = true; > = int3(48, 64, 36); // PS_FogParams' blocks; PS_HerDepth's points across, down
 
 // [tone] Exposure: her brightness in the game's scene, before its tone curve (1: as her engine drew her)
 uniform float ToneExposure < hidden = true; > = 1.0;
@@ -216,9 +222,9 @@ uniform float DepthBias < ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step 
 	ui_tooltip = "How far behind the game's surface she may still show (her feet on the ground)."; > = 0.04;
 uniform float SlopeBias < ui_type = "drag"; ui_min = 0.0; ui_max = 40.0; ui_step = 0.1; ui_label = "Depth bias per grazing slope"; > = 0.0;
 uniform float MaxBias < ui_type = "drag"; ui_min = 0.1; ui_max = 10.0; ui_step = 0.1; ui_label = "Largest depth bias (m)"; > = 3.0;
-// 0.45: at night she keeps ~74 % of her own brightness (0.3 kept 83 %: lit up against W3's night; 1.0 kept 42 %: "too
-// dark, not natural any more" - the owner chose between the two, 2026-12-08: "like 30 % but slightly darker"). In
-// daylight the two are the same: the light around her never brightens her past her engine's picture (LightGainMax).
+// 0.45: at night she keeps ~74 % of her own brightness (0.3 kept 83 %: lit up against W3's night; 1.0 kept 42 %: too
+// dark, no longer natural). In daylight the two are the same: the light around her never brightens her past her
+// engine's picture (LightGainMax).
 uniform float LightMatch < ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01; ui_label = "Match the game's lighting";
 	ui_tooltip = "Darken/tint her by the game's light around her. She is already lit (MToon) by her engine, so only partly."; > = 0.45;
 uniform float LightReference < ui_type = "drag"; ui_min = 0.1; ui_max = 1.0; ui_step = 0.01; ui_label = "Neutral brightness"; > = 0.42;
@@ -226,6 +232,11 @@ uniform float LightGainMax < ui_type = "drag"; ui_min = 1.0; ui_max = 1.3; ui_st
 	ui_tooltip = "The most the light around her may brighten her. A bright surface around her (sunlit grass, sand, snow) reads as bright\n"
 				 "light and washes her pale colours out. 1: never brighter than her engine draws her; 1.3: the look before this setting.\n"
 				 "It never limits the darkening (shade, night)."; > = 1.0;
+uniform bool ToneWhiteOn < ui_label = "Her light: held to her own colours";
+	ui_tooltip = "In the game's upscaler's input: what she asks for past the game's white is seen only as the game's bloom around her.\n"
+				 "Off: no such limit, as before."; > = true;
+uniform bool ToneBendOn < ui_label = "Follow the game's curve at its top"; ui_tooltip = "For a game whose own tone curve rises steeper at its top than the film curve does: without it her light colours come\n"
+				 "out brighter than her engine drew them there, up to plain white. Off: an exposure and a contrast only."; > = ASTRA_TONE_BEND;
 uniform float LightTint < ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01; ui_label = "Light colour"; > = 0.55;
 // The game's picture around her is its surfaces' colour times its light: green grass reads as green light. Two guards
 // on that estimate (light_tint); LightTintMax 0.5 with LightSceneCast 0 is the look before them:
@@ -295,6 +306,18 @@ bool rect_uv(float2 uv, out float2 r)
 	return all(r >= 0.0) && all(r <= 1.0);
 }
 
+/// Her picture ends where the screen did when it was drawn; the camera has moved a few pixels since, and past that edge
+/// there is nothing of her: her legs ended in a straight line above the bottom of the screen while the camera settled (The
+/// Witcher 3, 9 to 23 px of 1440). Past it by up to kPastEdge the edge's own row or column is her still. False: further off.
+static const float kPastEdge = 0.04; // ndc: 29 px of 1440, 51 of 2560
+bool on_her_picture(inout float2 ndc)
+{
+	if (any(abs(ndc) > 1.0 + kPastEdge))
+		return false;
+	ndc = clamp(ndc, -0.9995, 0.9995);
+	return true;
+}
+
 /// Her depth (metres) at a point of the whole picture; 1e9 where she isn't.
 float her_depth(float2 uv)
 {
@@ -356,20 +379,29 @@ bool reproject(float2 uv, float zFar, out float2 suv, out float zs)
 		return zs < 1e8 && zs < zFar + 0.05;
 	}
 	float zprev = zNear;
+	float behind = 0.0; // how deep the ray was at its last step, once it is known to be behind her there; 0: it is not
 	for (int i = 0; i < AstraLoops.x; ++i)
 	{
 		const float z = zNear * pow(zFar / zNear, i / (AstraLoops.x - 1.0));
 		const float3 pm = warp_point(ray * z);
 		if (pm.z > -1e-3)
 			continue;
-		const float2 n = pm.xy / -pm.z / scale;
-		if (any(abs(n) > 1.0))
+		float2 n = pm.xy / -pm.z / scale;
+		if (!on_her_picture(n))
 			continue;
 		const float zmv = her_depth(src_uv(n, planes));
 		if (zmv > -pm.z + 0.03)
 		{
 			zprev = z;
+			behind = 0.0;
 			continue; // still in front of whatever she is there
+		}
+		// behind her already, and her surface here is no deeper than the ray was a step ago: it met nothing between
+		if (behind > 0.0 && zmv < behind + 0.03)
+		{
+			zprev = z;
+			behind = -pm.z;
+			continue;
 		}
 		// the step went from in front of her to behind: find where (halving), then is it her surface or a gap behind?
 		float lo = zprev, hi = z;
@@ -377,8 +409,9 @@ bool reproject(float2 uv, float zFar, out float2 suv, out float zs)
 		{
 			const float mid = 0.5 * (lo + hi);
 			const float3 mb = warp_point(ray * mid);
-			const float2 nb = mb.xy / -mb.z / scale;
-			const float zb = mb.z < -1e-3 && all(abs(nb) <= 1.0) ? her_depth(src_uv(nb, planes)) : 1e9;
+			float2 nb = mb.xy / -mb.z / scale;
+			const bool on = on_her_picture(nb);
+			const float zb = mb.z < -1e-3 && on ? her_depth(src_uv(nb, planes)) : 1e9;
 			if (zb > -mb.z + 0.03)
 				lo = mid;
 			else
@@ -386,12 +419,25 @@ bool reproject(float2 uv, float zFar, out float2 suv, out float zs)
 		}
 		{
 			const float3 mh = warp_point(ray * hi);
-			const float2 nh = mh.xy / -mh.z / scale;
-			const float zh2 = mh.z < -1e-3 && all(abs(nh) <= 1.0) ? her_depth(src_uv(nh, planes)) : 1e9;
+			float2 nh = mh.xy / -mh.z / scale;
+			const bool on = on_her_picture(nh);
+			const float zh2 = mh.z < -1e-3 && on ? her_depth(src_uv(nh, planes)) : 1e9;
 			if (zh2 > 1e8 || -mh.z - zh2 > ReprojectThickness)
 			{
 				zprev = z;
+				behind = -pm.z;
 				continue; // the ray passes behind her (taking it would smear her along the motion)
+			}
+			// ...or it came in from beside her, already behind her edge: that is no surface it met, and the edge's own
+			// half-covered texel was drawn 3 to 4 pixels on along a sideways step (Cyberpunk 2077 at 110 fps)
+			const float3 ml = warp_point(ray * lo);
+			float2 nl = ml.xy / -ml.z / scale;
+			const bool beside = ml.z > -1e-3 || !on_her_picture(nl) || her_depth(src_uv(nl, planes)) > 1e8;
+			if (beside && -mh.z - zh2 > 0.02)
+			{
+				zprev = z;
+				behind = -pm.z;
+				continue;
 			}
 		}
 		// crossed her surface: settle on it (fixed-point on the surface point's depth in the game's camera)
@@ -400,14 +446,15 @@ bool reproject(float2 uv, float zFar, out float2 suv, out float zs)
 		{
 			const float3 mh = warp_point(ray * hi);
 			ndc = mh.xy / -mh.z / scale;
+			on_her_picture(ndc);
 		}
 		for (int k = 0; k < AstraLoops.z; ++k)
 		{
 			const float3 mk = warp_point(ray * zg);
 			if (mk.z > -1e-3)
 				break;
-			const float2 nk = mk.xy / -mk.z / scale;
-			if (any(abs(nk) > 1.0))
+			float2 nk = mk.xy / -mk.z / scale;
+			if (!on_her_picture(nk))
 				break;
 			const float zk = her_depth(src_uv(nk, planes));
 			if (zk > 1e8)
@@ -687,54 +734,52 @@ float3 srgb_encode(float3 c)
 // Before a game's upscaler its scene colour is HDR and everything that makes it the shown picture - exposure, tone curve,
 // grade - comes after, in the game's own shaders: no model of any engine's curve stands in for it here. It is measured:
 // each pass into the input samples the scene colour on a grid of cells (AstraToneHdr: smooth cells only, she included),
-// the add-on copies the picture the game presents of that very frame (ASTRASHOWN), and the next pass pairs the two -
-// per channel, the shown value's mean in each of TONE_BINS half-stop bins of the scene value - and folds them into the
-// curve kept over frames (AstraToneCurve). From it two tables (AstraToneTables): forward (scene -> shown, for the light
-// and fog around her as shown) and inverse (shown -> scene: her picture into the scene). Inverting the WHOLE way to the
-// screen undoes the game's grade on her too, so her light and grade are matched as at Presentation (relight: LightMatch,
-// GradeMatch) - the look measured there - while the game's antialiasing, bloom and UI now come after her.
+// the add-on copies the picture the game presents of that very frame (ASTRASHOWN), and the next pass pairs the two - the
+// shown luma's mean in each of TONE_BINS half-stop bins of the scene's luma - and folds them into the curve kept over
+// frames (AstraToneCurve). What is used is not the bins but the film curve fitted to all of them at once (tone_fit): an
+// exposure and a contrast, eased. She follows no single bin and no single channel. A curve per channel, bin by bin,
+// took its colour from whatever coloured things were in view: in Cyberpunk 2077 her white went green, blue and orange
+// as the camera turned, several times a second. So the game's grade is not undone on her: it tints her as
+// it tints everything (GradeMatch, which stands in for it at Presentation, is off), and the game's antialiasing, bloom
+// and UI come after her.
 #define TONE_W 48
 #define TONE_H 27
 #define TONE_BINS 32
-#define TONE_N 64             // the tables' entries
 // The tone passes' loop counts, read from a uniform for the reason AstraLoops is (above): a [loop] the compiler is
 // told to keep gets ReShade's [fastopt], which Wine's d3dcompiler refuses (tools/winecheck.sh).
 uniform int3 AstraToneLoops < hidden = true; > = int3(TONE_W, TONE_H, TONE_BINS); // the cells of a row, rows, bins
 static const float ToneLo = -12.0, ToneStep = 0.5; // the bins: log2 of the scene value, from 2^-12, half a stop each
 static const float ToneLearn = 0.08;               // how far one frame's pairs move the kept curve
+static const float ToneHold = 4.0;                 // how firmly the fitted contrast is held toward 1 (tone_fit)
 static const float ToneMaxAge = 900.0;             // frames a bin no pair came into still counts (the exposure moves on)
 #define AstraTonePair (ASTRA_FRAME(AstraFrameInput).z > 0.5)
 #define AstraToneHdrTex ASTRA_SIZED(AstraToneHdr_)
 #define AstraToneShownTex ASTRA_SIZED(AstraToneShown_)
 #define AstraToneSumTex ASTRA_SIZED(AstraToneSum_)
-#define AstraToneCountTex ASTRA_SIZED(AstraToneCount_)
 #define AstraToneCurveTex ASTRA_SIZED(AstraToneCurve_)
 #define AstraToneCurvePrevTex ASTRA_SIZED(AstraToneCurvePrev_)
-#define AstraToneTablesTex ASTRA_SIZED(AstraToneTables_)
 texture AstraShownTex : ASTRASHOWN;
 sampler sAstraShown { Texture = AstraShownTex; AddressU = CLAMP; AddressV = CLAMP; };
 texture AstraToneHdrTex { Width = TONE_W; Height = TONE_H; Format = RGBA32F; };
 sampler sAstraToneHdr { Texture = AstraToneHdrTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
 texture AstraToneShownTex { Width = TONE_W; Height = TONE_H; Format = RGBA32F; };
 sampler sAstraToneShown { Texture = AstraToneShownTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
-texture AstraToneSumTex { Width = TONE_BINS; Height = TONE_H; Format = RGBA32F; };
+// per bin (x) and row of cells (y): the sum of the shown lumas, how many; the last column: how far past her own colours
+// her cells were shown (tone_past), how many
+texture AstraToneSumTex { Width = TONE_BINS + 1; Height = TONE_H; Format = RG32F; };
 sampler sAstraToneSum { Texture = AstraToneSumTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
-texture AstraToneCountTex { Width = TONE_BINS; Height = TONE_H; Format = RGBA32F; };
-sampler sAstraToneCount { Texture = AstraToneCountTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
-// per bin: the shown value (linear, per channel; <= 0: none yet), w: frames since a pair last came into it
-texture AstraToneCurveTex { Width = TONE_BINS; Height = 1; Format = RGBA32F; };
+// per bin: the shown luma (linear; 0: none yet), w: frames since a pair last came into it. The texel after the bins is the
+// fit (tone_fit): log2 of the film curve's input at ToneMid, the contrast, 1 once known plus the bend, how far it has
+// taken over from the model (tone_share). The last one: r the most she asks of the game (tone_white; 0: not known),
+// g how much of her light is taken back, log2 (tone_held; 0: none)
+texture AstraToneCurveTex { Width = TONE_BINS + 2; Height = 1; Format = RGBA32F; };
 sampler sAstraToneCurve { Texture = AstraToneCurveTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
-texture AstraToneCurvePrevTex { Width = TONE_BINS; Height = 1; Format = RGBA32F; };
+texture AstraToneCurvePrevTex { Width = TONE_BINS + 2; Height = 1; Format = RGBA32F; };
 sampler sAstraToneCurvePrev { Texture = AstraToneCurvePrevTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
-// row 0: forward - the shown value (linear) at log2 scene = lerp(ToneLo, top, i / (TONE_N - 1)); row 1: inverse - log2 of
-// the scene value at the shown value (i / (TONE_N - 1))^2; texel (0, 0) w: 1 when the curve is measured well enough to use
-texture AstraToneTablesTex { Width = TONE_N; Height = 2; Format = RGBA32F; };
-sampler sAstraToneTables { Texture = AstraToneTablesTex; MinFilter = POINT; MagFilter = POINT; AddressU = CLAMP; AddressV = CLAMP; };
-
-/// Her pass is into the upscaler's input and the game's curve is measured: the tables stand in for the model below.
+/// Her pass is into the upscaler's input and the game's curve is measured: the fit stands in for the model below.
 bool tone_measured()
 {
-	return AstraInput && tex2Dfetch(sAstraToneTables, int2(0, 0)).w > 0.5;
+	return AstraInput && tex2Dfetch(sAstraToneCurve, int2(TONE_BINS, 0)).b > 0.5;
 }
 
 float tone_top()
@@ -742,51 +787,88 @@ float tone_top()
 	return ToneLo + TONE_BINS * ToneStep;
 }
 
-float3 tone_table(float pos, int row)
+static const float ToneMid = -3.0; // where the fit's exposure is told (log2 of the scene value): the middle of what a scene holds
+
+// The bend at the top of the fit (ToneBendOn): from a dark mid grey on, the film curve's input grows by the square of how
+// far past it is. 0: the fit is a straight line. The fit's texel holds it over the 1 that says it is known.
+static const float ToneBendFrom = -3.058894; // log2 of 0.12
+static const float ToneBendMax = 1.5;
+float tone_bent(float l, float bend)
 {
-	pos = clamp(pos, 0.0, TONE_N - 1.0);
-	const float i = min(floor(pos), TONE_N - 2.0);
-	return lerp(tex2Dfetch(sAstraToneTables, int2(i, row)).rgb, tex2Dfetch(sAstraToneTables, int2(i + 1.0, row)).rgb, pos - i);
+	const float past = max(l - ToneBendFrom, 0.0);
+	return l + bend * past * past;
 }
 
-/// The scene value -> the shown one (linear), as measured; per channel.
+float tone_unbent(float u, float bend)
+{
+	const float past = u - ToneBendFrom;
+	return bend <= 0.0 || past <= 0.0 ? u : ToneBendFrom + 2.0 * past / (1.0 + sqrt(1.0 + 4.0 * bend * past));
+}
+
+float tone_bend()
+{
+	return ToneBendOn ? clamp(tex2Dfetch(sAstraToneCurve, int2(TONE_BINS, 0)).b - 1.0, 0.0, ToneBendMax) : 0.0;
+}
+
+/// The scene value -> the shown one (linear), as measured.
 float3 tone_measured_forward(float3 c)
 {
-	const float3 l = log2(max(c, 1e-12));
-	const float3 pos = (l - ToneLo) / (tone_top() - ToneLo) * (TONE_N - 1.0);
-	// below the table: straight down to black from its first entry
-	const float3 first = tex2Dfetch(sAstraToneTables, int2(0, 0)).rgb;
-	const float3 below = first * exp2(l - ToneLo);
-	return float3(pos.x < 0.0 ? below.x : tone_table(pos.x, 0).x, pos.y < 0.0 ? below.y : tone_table(pos.y, 0).y,
-		pos.z < 0.0 ? below.z : tone_table(pos.z, 0).z);
+	const float2 fit = tex2Dfetch(sAstraToneCurve, int2(TONE_BINS, 0)).rg;
+	const float3 l = fit.x + fit.y * (log2(max(c, 1e-12)) - ToneMid);
+	const float bend = tone_bend();
+	const float3 u = exp2(float3(tone_bent(l.x, bend), tone_bent(l.y, bend), tone_bent(l.z, bend)));
+	return saturate(float3(tone_curve(u.x), tone_curve(u.y), tone_curve(u.z)));
 }
 
-/// The shown value (linear) -> the scene value, as measured; per channel.
+/// How much of what is used is measured, the rest the model of an ACES curve: she goes from one to the other over
+/// kShare frames once the fit is known, not in one.
+static const float kShare = 40.0;
+float tone_share()
+{
+	return tone_measured() ? saturate(tex2Dfetch(sAstraToneCurve, int2(TONE_BINS, 0)).a) : 0.0;
+}
+
+/// The shown value (linear) -> the scene value, as measured. The curve is flat at its top: past ToneWhite no brighter.
+static const float ToneWhite = 0.985;
+// a bin shown brighter than this (linear) is white: she asks for no more than it held (tone_white), for so many frames
+static const float ToneIsWhite = 0.93, ToneWhiteAge = 120.0;
+// under the lowest white bin one not seen for so many frames is not known: the limit goes down into it, to be told
+static const float ToneLowerAge = 600.0;
+static const float ToneHerLight = 0.35; // her colours lighter than this (linear luma) tell how bright she came out (tone_held)
 float3 tone_measured_inverse(float3 d)
 {
-	const float3 pos = sqrt(saturate(d)) * (TONE_N - 1.0);
-	return float3(exp2(tone_table(pos.x, 1).x), exp2(tone_table(pos.y, 1).y), exp2(tone_table(pos.z, 1).z)) * step(1e-6, d);
+	const float2 fit = tex2Dfetch(sAstraToneCurve, int2(TONE_BINS, 0)).rg;
+	const float3 e = min(d, ToneWhite);
+	const float3 u = float3(tone_curve_inverse(e.x), tone_curve_inverse(e.y), tone_curve_inverse(e.z));
+	const float3 v = log2(max(u, 1e-9));
+	const float bend = tone_bend();
+	const float3 l = float3(tone_unbent(v.x, bend), tone_unbent(v.y, bend), tone_unbent(v.z, bend));
+	const float white = tex2Dfetch(sAstraToneCurve, int2(TONE_BINS + 1, 0)).r;
+	return min(exp2(ToneMid + (l - fit.x) / max(fit.y, 0.1)), ToneWhiteOn && white > 0.0 ? white : 1e30) * step(1e-6, d);
 }
 
 /// A shown colour (sRGB, as her picture holds it) -> the game's scene colour (linear, pre-exposed): the curve's model
 /// inverted, no exposure trim.
 float3 display_to_scene_raw(float3 d)
 {
-	if (tone_measured())
-		return tone_measured_inverse(srgb_decode(d));
+	const float share = tone_share();
+	const float3 measured = share > 0.0 ? tone_measured_inverse(srgb_decode(d)) : 0.0;
+	if (share >= 1.0)
+		return measured;
 	float3 c = clamp(tone_mul(ToneInvIn0, ToneInvIn1, ToneInvIn2, srgb_decode(d)), 0.0, ToneLut.x);
 	c = float3(tone_curve_inverse(c.x), tone_curve_inverse(c.y), tone_curve_inverse(c.z));
 	c = tone_mul(ToneInvOut0, ToneInvOut1, ToneInvOut2, c);
 	const float3 target = c;
 	[unroll] for (int k = 0; k < ToneUnexpand; ++k)
 		c = target - tone_expand_amount(c) * (tone_mul(ToneExpand0, ToneExpand1, ToneExpand2, c) - c);
-	return max(tone_mul(ToneFromAp1_0, ToneFromAp1_1, ToneFromAp1_2, c), 0.0);
+	return lerp(max(tone_mul(ToneFromAp1_0, ToneFromAp1_1, ToneFromAp1_2, c), 0.0), measured, share);
 }
 
-/// ...times her exposure trim (tone::display_to_scene).
+/// ...times her exposure trim (tone::display_to_scene) and what is taken back of her light (tone_held).
 float3 display_to_scene(float3 d)
 {
-	return display_to_scene_raw(d) * ToneExposure;
+	const float held = AstraInput && ToneWhiteOn ? tex2Dfetch(sAstraToneCurve, int2(TONE_BINS + 1, 0)).g : 0.0;
+	return display_to_scene_raw(d) * ToneExposure * exp2(held);
 }
 
 /// The game's colour where this runs -> about what the game will show there (sRGB): the light, fog and grade around her
@@ -796,13 +878,15 @@ float3 host_display(float3 c)
 {
 	if (!AstraHdr)
 		return c;
-	if (tone_measured())
-		return srgb_encode(tone_measured_forward(c));
+	const float share = tone_share();
+	const float3 measured = share > 0.0 ? tone_measured_forward(c) : 0.0;
+	if (share >= 1.0)
+		return srgb_encode(measured);
 	c = tone_mul(ToneToAp1_0, ToneToAp1_1, ToneToAp1_2, c);
 	c += (tone_mul(ToneExpand0, ToneExpand1, ToneExpand2, c) - c) * tone_expand_amount(c);
 	c = max(tone_mul(ToneFwdIn0, ToneFwdIn1, ToneFwdIn2, c), 0.0);
 	c = float3(tone_curve(c.x), tone_curve(c.y), tone_curve(c.z));
-	return srgb_encode(tone_mul(ToneFwdOut0, ToneFwdOut1, ToneFwdOut2, c));
+	return srgb_encode(lerp(tone_mul(ToneFwdOut0, ToneFwdOut1, ToneFwdOut2, c), measured, share));
 }
 
 float3 bands(float z)
@@ -879,8 +963,8 @@ float3 relight(float3 c, float2 uv, float z)
 	const float3 M = tex2Dfetch(sAstraLightMean, int2(0, 0)).rgb;
 	c = lerp(c, c * gain * light_tint(L, lum, M), LightMatch);
 	const float3 grade = clamp(lerp(1.0, M / max(luma(M), 1e-3), 0.6), 0.6, 1.6);
-	// before a tonemapper the game's own grade colours her - unless its measured curve, inverted, undid it (tone_measured)
-	c = lerp(c, c * grade, AstraHdr && !tone_measured() ? 0.0 : GradeMatch);
+	// before a tonemapper the game's own grade colours her
+	c = lerp(c, c * grade, AstraHdr ? 0.0 : GradeMatch);
 	float3 fog;
 	const float t = fog_transmittance(z, fog);
 	return lerp(fog, c, t);
@@ -995,7 +1079,7 @@ float4 PS_FogParams(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	{
 		float least = 1e4;
 		int at = 0;
-		for (int i = 0; i < 48; ++i)
+		for (int i = 0; i < AstraCounts.x; ++i)
 			if (bound[i] < least)
 			{
 				least = bound[i];
@@ -1103,8 +1187,8 @@ float bias_share(float2 uv, float z)
 float4 PS_HerDepth(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
 	float sum = 0.0, n = 0.0;
-	for (int y = 0; y < 36; ++y)
-		for (int x = 0; x < 64; ++x)
+	for (int y = 0; y < AstraCounts.z; ++y)
+		for (int x = 0; x < AstraCounts.y; ++x)
 		{
 			const float4 at = tex2Dlod(sAstraHerAt, float4((float2(x, y) + 0.5) / float2(64.0, 36.0), 0, 0));
 			if (at.w > 0.5 && at.z > HER_DEPTH_NEAR && at.z < 1e8)
@@ -1327,49 +1411,119 @@ float4 PS_ToneShown(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	return tone_cell(true, tone_cell_uv(int2(pos.xy)));
 }
 
-/// Per bin (x) and row of cells (y): the sum of the shown values whose scene value falls in the bin, and how many - each
-/// channel on its own (a grade tints the channels differently).
-void PS_ToneBins(float4 pos : SV_Position, float2 uv : TEXCOORD, out float4 sum : SV_Target0, out float4 count : SV_Target1)
+/// How far past her own colour (linear luma) one of her cells was shown: 1 white instead of it, 0 as she is.
+float tone_past(float shown, float hers)
 {
-	sum = 0.0;
-	count = 0.0;
+	return clamp((shown - min(hers, 0.97)) / max(1.0 - hers, 0.03), -1.0, 1.0);
+}
+
+/// Per bin (x) and row of cells (y): the sum of the shown lumas whose scene luma falls in the bin, and how many.
+float4 PS_ToneBins(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
 	if (!AstraInput || !AstraTonePair)
-		return;
+		return 0.0;
 	const int r = int(pos.y);
 	const float b = floor(pos.x);
+	const bool past = b > TONE_BINS - 0.5;
+	float2 sum = 0.0;
 	for (int i = 0; i < AstraToneLoops.x; ++i)
 	{
 		const float4 h = tex2Dfetch(sAstraToneHdr, int2(i, r));
 		const float4 s = tex2Dfetch(sAstraToneShown, int2(i, r));
-		if (h.w > 0.5 && s.w > 0.5)
-		{
-			const float3 bin = floor((log2(max(h.rgb, 1e-12)) - ToneLo) / ToneStep);
-			const float3 hit = (1.0 - step(0.5, abs(bin - b))) * step(1e-12, h.rgb);
-			sum.rgb += hit * s.rgb;
-			count.rgb += hit;
-		}
+		const float bin = floor((log2(max(luma(h.rgb), 1e-12)) - ToneLo) / ToneStep);
+		if (h.w > 0.5 && s.w > 0.5 && !past && abs(bin - b) < 0.5)
+			sum += float2(luma(s.rgb), 1.0);
+		if (h.w > 1.0 + ToneHerLight && s.w > 0.5 && past)
+			sum += float2(tone_past(luma(s.rgb), h.w - 1.0), 1.0);
 	}
+	return float4(sum, 0.0, 0.0);
 }
 
-/// The kept curve, this frame's pairs folded in: a bin with enough of them moves by ToneLearn (or starts there), the
-/// others keep their value and grow older (w: frames since their last pair).
+/// One bin of the kept curve, this frame's pairs folded in: with enough of them it moves by ToneLearn, less for a few
+/// (or starts there), else it keeps its value and grows older.
+float4 tone_bin(int b, float4 prev)
+{
+	float2 sum = 0.0;
+	for (int r = 0; r < AstraToneLoops.y; ++r)
+		sum += tex2Dfetch(sAstraToneSum, int2(b, r)).rg;
+	if (sum.y < 4.0)
+		return float4(prev.rgb, prev.w + 1.0);
+	const float now = sum.x / sum.y;
+	const bool had = prev.r > 1e-6 && prev.w <= ToneMaxAge;
+	return float4(had ? lerp(prev.r, now, ToneLearn * min(sum.y / 24.0, 1.0)) : now, 0.0, 0.0, 0.0);
+}
+
+/// The game's curve as the film curve seen through an exposure and a contrast (tone::Fit): a straight line, least squares,
+/// from log2 of the scene value to log2 of the film curve's input for the shown one, over all the bins at once - the
+/// fresh ones most, none that is black or white. The contrast is held toward 1 where the bins span little. Eased: the
+/// game's own eye moves the exposure, nothing in view moves the contrast. With ToneBendOn the line is fitted to the bins
+/// with the bend taken out of them, and the bend to what the line leaves over at the top: as fast as the bins there tell
+/// of it, and kept while none is bright.
+float4 tone_fit(float4 prev)
+{
+	float w = 0.0, wx = 0.0, wu = 0.0, wxx = 0.0, wxu = 0.0, n = 0.0, over = 0.0, square = 0.0;
+	const float bend = ToneBendOn ? clamp(prev.b - 1.0, 0.0, ToneBendMax) : 0.0;
+	for (int b = 0; b < AstraToneLoops.z; ++b)
+	{
+		const float4 v = tex2Dfetch(sAstraToneCurvePrev, int2(b, 0));
+		const float q = v.r > 1e-6 ? exp(-v.w / 40.0) * saturate(v.r / 0.05) * saturate((0.93 - v.r) / 0.08) : 0.0;
+		const float x = ToneLo + (b + 0.5) * ToneStep - ToneMid, shown = log2(max(tone_curve_inverse(min(v.r, 0.95)), 1e-9));
+		const float u = tone_unbent(shown, bend);
+		w += q, wx += q * x, wu += q * u, wxx += q * x * x, wxu += q * x * u;
+		n += step(0.05, q);
+		const float l = prev.r + prev.g * x, past = max(l - ToneBendFrom, 0.0);
+		over += q * (shown - l) * past * past, square += q * past * past * past * past;
+	}
+	if (w < 0.05 || (prev.b < 0.5 && n < 4.0))
+		return prev;
+	const float mx = wx / w, mu = wu / w;
+	const float k = clamp((wxu - w * mx * mu + ToneHold) / (wxx - w * mx * mx + ToneHold), 0.7, 1.7);
+	const float at = mu - k * mx;
+	const float bent = ToneBendOn ? lerp(bend, clamp(over / max(square, 1e-3), 0.0, ToneBendMax), 0.05 * square / (square + 1.0)) : 0.0;
+	return prev.b < 0.5 ? float4(at, k, 1.0, 0.0) : float4(lerp(prev.r, at, ToneLearn), lerp(prev.g, k, 0.03), 1.0 + bent, min(prev.a + 1.0 / kShare, 1.0));
+}
+
+/// How much of her light is taken back (log2, never above 0), whatever the curve says: she herself, as the game shows her,
+/// is held against the colours she was drawn with. Her light ones shown well past those: down, until they are not;
+/// darker than those: up again. Too few of them in view: up again too, slowly (she steps into the shade).
+float tone_held(float prev)
+{
+	float2 sum = 0.0;
+	for (int r = 0; r < AstraToneLoops.y; ++r)
+		sum += tex2Dfetch(sAstraToneSum, int2(TONE_BINS, r)).rg;
+	const float past = sum.x / max(sum.y, 1.0);
+	const float step_by = sum.y < 4.0 ? 0.01 : past > 0.35 ? -0.02 * min((past - 0.35) / 0.35, 1.0) : 0.02 * saturate(-past);
+	return clamp(prev + step_by, -4.0, 0.0);
+}
+
+/// The most she asks of the game (r, a scene value): the top of the lowest bin it lately showed as white. More is not seen
+/// on her, only in the game's bloom - and that fed itself: her bloom lightened the dark cells around her, the contrast
+/// fitted to them fell, and with it she asked for still more. While no bin is white the limit goes up, a stop in some
+/// 50 frames, until one is. Where the bin under the lowest white one is empty the limit goes down into it: with all her
+/// light colours past white nothing else would tell that less is white too, and she went on glowing.
+float4 tone_white(float4 prev)
+{
+	float at = tone_top();
+	for (int b = AstraToneLoops.z - 1; b >= 0; --b)
+	{
+		const float4 v = tex2Dfetch(sAstraToneCurvePrev, int2(b, 0));
+		if (v.r > ToneIsWhite && v.w < ToneWhiteAge)
+		{
+			const float4 under = tex2Dfetch(sAstraToneCurvePrev, int2(max(b - 1, 0), 0));
+			at = ToneLo + (b + (b > 0 && (under.r <= 0.0 || under.w > ToneLowerAge) ? -0.5 : 1.0)) * ToneStep;
+		}
+	}
+	const float had = prev.r > 0.0 ? log2(prev.r) : at;
+	return float4(exp2(at < had ? lerp(had, at, ToneLearn) : min(had + 0.02, at)), tone_held(prev.g), 0.0, 0.0);
+}
+
 float4 PS_ToneCurve(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
 	const int b = int(pos.x);
 	const float4 prev = tex2Dfetch(sAstraToneCurvePrev, int2(b, 0));
 	if (!AstraInput || !AstraTonePair)
 		return prev;
-	float3 sum = 0.0, count = 0.0;
-	for (int r = 0; r < AstraToneLoops.y; ++r)
-	{
-		sum += tex2Dfetch(sAstraToneSum, int2(b, r)).rgb;
-		count += tex2Dfetch(sAstraToneCount, int2(b, r)).rgb;
-	}
-	const float3 now = sum / max(count, 1.0);
-	const float3 has = step(4.0, count);
-	const float3 had = step(1e-6, prev.rgb) * step(prev.w, ToneMaxAge);
-	const float3 kept = lerp(now, lerp(prev.rgb, now, ToneLearn), had);
-	return float4(lerp(prev.rgb, kept, has), max(has.x, max(has.y, has.z)) > 0.0 ? 0.0 : prev.w + 1.0);
+	return b < TONE_BINS ? tone_bin(b, prev) : b == TONE_BINS ? tone_fit(prev) : tone_white(prev);
 }
 
 float4 PS_ToneCurveKeep(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
@@ -1377,152 +1531,9 @@ float4 PS_ToneCurveKeep(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Tar
 	return tex2Dfetch(sAstraToneCurve, int2(pos.xy));
 }
 
-/// How far one channel of a bin may stand from the bin's luma (the game's grade tinting it), at most: past it the bins
-/// measure noise, not a grade. A dark bin has few smooth cells and the game's grain; each channel inverted through its
-/// own bins on its own, her shadows came out pink and green for the first minute after a load, until those bins settled
-/// (Cyberpunk 2077 under XeSS, 2026-12-08, shots\cp-f2-sheet.png).
-static const float ToneTintMax = 1.3;
-
-/// A bin of the kept curve with all three channels measured and not too old: its shown value (linear). False: not so.
-bool tone_bin_rgb(int b, out float3 rgb)
-{
-	const float4 v = tex2Dfetch(sAstraToneCurve, int2(clamp(b, 0, TONE_BINS - 1), 0));
-	rgb = v.rgb;
-	return b >= 0 && b < TONE_BINS && all(v.rgb > 1e-6) && v.w <= ToneMaxAge;
-}
-
-/// A bin of the kept curve, one channel (`mask`): its shown value, and whether it counts (measured, not too old). Where
-/// all three channels are measured, the value is the bin's luma times the channel's tint - its share of the luma, averaged
-/// with the bins beside it that are measured too, held within ToneTintMax and brought back to the bin's own luma: the
-/// curve keeps the game's grade, and a lone bin's noise no longer tints her (ToneTintMax).
-float tone_bin(int b, float3 mask, out bool valid)
-{
-	const float4 v = tex2Dfetch(sAstraToneCurve, int2(b, 0));
-	const float y = dot(v.rgb, mask);
-	valid = y > 1e-6 && v.w <= ToneMaxAge;
-	float3 here;
-	if (!valid || !tone_bin_rgb(b, here))
-		return y;
-	const float l = luma(here);
-	float3 tint = here / l;
-	float n = 1.0;
-	float3 side;
-	if (tone_bin_rgb(b - 1, side))
-	{
-		tint += side / luma(side);
-		n += 1.0;
-	}
-	if (tone_bin_rgb(b + 1, side))
-	{
-		tint += side / luma(side);
-		n += 1.0;
-	}
-	tint = clamp(tint / n, 1.0 / ToneTintMax, ToneTintMax);
-	return l * dot(tint / luma(tint), mask);
-}
-
-/// Past the curve's last bin (x0, y0) nothing of the game's was measured - at night that is everything brighter than its
-/// grass, her white included - so the curve goes on in the SHAPE of the model's film curve (tone_curve), anchored at that
-/// bin: how far up the model's curve the bin sits, as log2 of the model's input there less the bin's scene value. The
-/// last two bins' own slope was extrapolated before: a channel whose last bin came out a little lower than the one before
-/// went flat, its inverse 4 stops up, and her white came into the night scene green, and so bright that the game's
-/// bloom, after her now, glowed around her (W3, 2026-12-07 23:53, shots\w3-step3-curve.png). The model's shoulder is the
-/// same for every channel: past the top the channels part only by their own top bins.
-float tone_shape_anchor(float x0, float y0)
-{
-	return log2(max(tone_curve_inverse(y0), 1e-30)) - x0;
-}
-
-/// The curve forward at log2 scene value x, one channel, through the bins that rise (one no higher than the ones before
-/// is passed over, as in the inverse below: the two stay each other's inverse): between two bins along a line; below the
-/// first, straight down to black; past the last, along the model's shape (tone_shape_anchor), at most white.
-float tone_forward_at(float x, float3 mask)
-{
-	float x0 = 0.0, y0 = 0.0, ymax = 0.0;
-	bool any = false;
-	for (int b = 0; b < AstraToneLoops.z; ++b)
-	{
-		bool valid;
-		const float y = tone_bin(b, mask, valid);
-		if (!valid || y <= ymax)
-			continue;
-		ymax = y;
-		const float xb = ToneLo + (b + 0.5) * ToneStep;
-		if (xb >= x)
-			return any ? lerp(y0, y, (x - x0) / max(xb - x0, 1e-6)) : y * exp2(x - xb);
-		x0 = xb;
-		y0 = y;
-		any = true;
-	}
-	if (!any)
-		return 0.0;
-	return clamp(tone_curve(exp2(x + tone_shape_anchor(x0, y0))), y0, 1.0);
-}
-
-/// ...and inverse: the log2 scene value the game shows as `d` (linear), one channel. A bin no higher than the ones
-/// before adds nothing (the first scene value reaching a shown one is taken); past the last bin along the model's shape
-/// (tone_shape_anchor), at most 4 stops past it: her white must not run off to a light no scene has.
-float tone_inverse_at(float d, float3 mask)
-{
-	float x0 = 0.0, y0 = 0.0, ymax = 0.0;
-	bool any = false;
-	for (int b = 0; b < AstraToneLoops.z; ++b)
-	{
-		bool valid;
-		const float y = tone_bin(b, mask, valid);
-		if (!valid || y <= ymax)
-			continue;
-		ymax = y;
-		const float xb = ToneLo + (b + 0.5) * ToneStep;
-		if (y >= d)
-			return any ? lerp(x0, xb, (d - y0) / max(y - y0, 1e-9)) : xb + log2(max(d, 1e-9) / y);
-		x0 = xb;
-		y0 = y;
-		any = true;
-	}
-	if (!any)
-		return ToneLo;
-	return clamp(log2(max(tone_curve_inverse(d), 1e-30)) - tone_shape_anchor(x0, y0), x0, x0 + 4.0);
-}
-
-/// The curve is measured well enough to stand in for the model: at least 6 bins (3 stops) in every channel.
-bool tone_enough()
-{
-	float3 n = 0.0;
-	for (int b = 0; b < AstraToneLoops.z; ++b)
-	{
-		const float4 v = tex2Dfetch(sAstraToneCurve, int2(b, 0));
-		n += step(1e-6, v.rgb) * step(v.w, ToneMaxAge);
-	}
-	return min(n.x, min(n.y, n.z)) >= 6.0;
-}
-
-/// The tables: row 0 forward, row 1 inverse (AstraToneTables); texel (0, 0) w says whether they are used.
-float4 PS_ToneTables(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
-{
-	if (!AstraInput)
-		return 0.0;
-	const int i = int(pos.x), row = int(pos.y);
-	const float t = i / (TONE_N - 1.0);
-	float3 o;
-	if (row == 0)
-	{
-		const float x = lerp(ToneLo, tone_top(), t);
-		o = float3(tone_forward_at(x, float3(1, 0, 0)), tone_forward_at(x, float3(0, 1, 0)), tone_forward_at(x, float3(0, 0, 1)));
-	}
-	else
-	{
-		const float d = t * t;
-		o = float3(tone_inverse_at(d, float3(1, 0, 0)), tone_inverse_at(d, float3(0, 1, 0)), tone_inverse_at(d, float3(0, 0, 1)));
-	}
-	return float4(o, i == 0 && row == 0 && tone_enough() ? 1.0 : 0.0);
-}
-
 /// This frame's scene colour per cell, for the next pass to pair with what the game shows of it: sampled AFTER her pass
-/// (ReShade's BackBuffer is the target as the passes before left it), her own pixels too. They are what the curve is
-/// for: her colours are brighter than anything of a night scene, and past its last bin the curve was the model's guess
-/// - which W3's own curve outran, her white glowing on the screen (W3, 2026-12-08, shots\w3-step3c-her.png). Her
-/// pixels measure the game's curve in her very range; the pairs are the game's, whatever this effect wrote into them.
+/// (ReShade's BackBuffer is the target as the passes before left it), her own pixels too: her colours are brighter than
+/// anything of a night scene, and the pairs are the game's, whatever this effect wrote into them.
 float4 PS_ToneSamples(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
 	if (!AstraInput)
@@ -1530,14 +1541,21 @@ float4 PS_ToneSamples(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Targe
 	const float2 c = tone_cell_uv(int2(pos.xy));
 	float4 s = tone_cell(false, c);
 	// none where DebugView 6's plot is: looking at the curve must not move it (the plot is drawn in the scene, and an
-	// earlier sampling before it paired a red line's shown green with a scene green near black: W3, 2026-12-08,
-	// shots\w3-step3b-curve.png)
+	// earlier sampling before it paired a red line's shown green with a scene green near black, in W3)
 	if (DebugView == 6 && all(c >= float2(0.01, 0.50)) && all(c <= float2(0.47, 0.96)))
 		s.w = 0.0;
 	// nor a saturated cell (a channel 4x another): a game's grade mixes its channels, most of all in a saturated colour,
 	// which a curve per channel cannot hold
 	if (max(s.r, max(s.g, s.b)) > 4.0 * min(s.r, min(s.g, s.b)))
 		s.w = 0.0;
+	// all of the cell her: 1 and her colour here as she is drawn (linear luma), for tone_held
+	const float4 at = tex2Dlod(sAstraHerAt, float4(c, 0, 0));
+	if (s.w > 0.5 && AstraActive && at.w > 0.0 && tex2Dlod(sAstraMask, float4(c, 0, 0)).x > 0.99)
+	{
+		const float4 her = her_colour(at.xy);
+		if (her.a > 0.99)
+			s.w = 1.0 + saturate(luma(srgb_decode(relight(her.rgb / her.a, c, at.z))));
+	}
 	return s;
 }
 
@@ -1594,22 +1612,20 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 		return float4(display_to_scene(c), host4.a);
 	}
 	if (DebugView == 6 && AstraInput) // the measured tone curve, bottom left: x the scene value (log2, 2^-12 to 2^4), y what
-	{                                 // the game shows (sRGB); lines the forward table per channel, dots its bins; the bar
-		                              // above green when the tables are in use. Drawn through the inverse: as shown, if right
+	{                                 // the game shows (sRGB); the line the fitted curve, dots the bins it is fitted to; the
+		                              // bar above green when it is in use. Drawn through the inverse: as shown, if right
 		const float2 p = (uv - float2(0.03, 0.52)) / float2(0.42, 0.42);
 		if (all(p >= 0.0) && all(p <= 1.0))
 		{
 			const float x = lerp(ToneLo, tone_top(), p.x), y = 1.0 - p.y;
-			const float3 f = srgb_encode(tone_measured_forward(exp2(x).xxx));
+			const float f = srgb_encode(tone_measured_forward(exp2(x).xxx)).x;
 			float3 c = 0.08 + 0.04 * step(0.98, frac(p.x * 16.0)); // a stop grid
-			c = lerp(c, float3(1.0, 0.2, 0.2), step(abs(f.r - y), 0.006));
-			c = lerp(c, float3(0.2, 1.0, 0.2), step(abs(f.g - y), 0.006));
-			c = lerp(c, float3(0.3, 0.5, 1.0), step(abs(f.b - y), 0.006));
+			c = lerp(c, 0.5, step(abs(f - y), 0.006));
 			const int b = int(floor((x - ToneLo) / ToneStep));
 			const float4 v = tex2Dfetch(sAstraToneCurve, int2(clamp(b, 0, TONE_BINS - 1), 0));
-			const float3 bin = srgb_encode(v.rgb);
+			const float bin = srgb_encode(v.rrr).x;
 			const float near_centre = step(abs(frac((x - ToneLo) / ToneStep) - 0.5), 0.12);
-			if (v.w <= ToneMaxAge && v.g > 0.0 && near_centre > 0.0 && abs(bin.g - y) < 0.012)
+			if (v.w <= ToneMaxAge && v.r > 0.0 && near_centre > 0.0 && abs(bin - y) < 0.012)
 				c = 1.0;
 			return float4(display_to_scene(c), host4.a);
 		}
@@ -1735,8 +1751,7 @@ technique AstraPassthrough < enabled = true; ui_tooltip = "Astra, drawn by her e
 	{
 		VertexShader = PostProcessVS;
 		PixelShader = PS_ToneBins;
-		RenderTarget0 = AstraToneSumTex;
-		RenderTarget1 = AstraToneCountTex;
+		RenderTarget = AstraToneSumTex;
 	}
 	pass ToneCurve
 	{
@@ -1749,12 +1764,6 @@ technique AstraPassthrough < enabled = true; ui_tooltip = "Astra, drawn by her e
 		VertexShader = PostProcessVS;
 		PixelShader = PS_ToneCurveKeep;
 		RenderTarget = AstraToneCurvePrevTex;
-	}
-	pass ToneTables
-	{
-		VertexShader = PostProcessVS;
-		PixelShader = PS_ToneTables;
-		RenderTarget = AstraToneTablesTex;
 	}
 	pass FogCells
 	{

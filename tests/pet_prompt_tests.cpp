@@ -84,6 +84,8 @@ int main()
 		using namespace astra::pet_prompt;
 		auto covered = [](Span her, float s) { return s + kOwnPlace.left < her.right && s + kOwnPlace.right > her.left; };
 		const Span before_him = span_of_her(0.0f, 0.8f, 50.0f);
+		expect(span_of_her(0.0f, 0.8f, 50.0f, 1.3f).right > before_him.right, "a big one is wider");
+		expect(within_reach(1.0) && within_reach(0.8) && within_reach(1.3) && !within_reach(0.5) && !within_reach(2.0), "her head is where his hand gets to");
 		const float to = aside(before_him, 0.0f);
 		expect(to > 0.0f && !covered(before_him, to), "she stands before him: the prompt stands at her right");
 		expect(to + kOwnPlace.right <= kEdge, "and off the game's own hints");

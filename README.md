@@ -51,17 +51,20 @@ while (1 s, then longer, given up after 8 tries), so it costs a frame or a few, 
 the path changes may show her once in the wrong colour space (ReShade's one uniform buffer per effect: LIVE-TEST.md,
 *Review 13*, known limit). The log and the overlay say which path is used and why (`pretone: ...`).
 
-**Into the game's upscaler's input** (`[tone] Path=upscaler`, `ASTRA_TONE_PATH=upscaler`; opt-in, Direct3D 12; first in
-The Witcher 3): the add-on hooks the game's imports of the upscalers' SDKs (Streamline's `slSetTagForFrame` /
+**Into the game's upscaler's input** (Direct3D 12; by itself in The Witcher 3 and Cyberpunk 2077 - a provider that
+declares `redengine3` or `redengine4` - and with `[tone] Path=upscaler`, `ASTRA_TONE_PATH=upscaler` elsewhere;
+`Path=present` turns it off; while the game evaluates no upscaler she is drawn at Present): the add-on hooks the game's imports of the upscalers' SDKs (Streamline's `slSetTagForFrame` /
 `slEvaluateFeature`, FidelityFX's `ffxDispatch`, XeSS's `xessD3D12Execute`, `src/upscaler.cpp`) and draws her pass on
 the command list the upscaler is evaluated on, into its input colour, before the game's antialiasing, grade, bloom and
 UI. Each pixel there is ONE sample of the frame at its centre moved by the frame's jitter, so the effect samples her
 picture at that very point and tests her against the one depth texel under it - the depth the upscaler is handed,
 copied in step through the game's list (`ASTRAINPUTDEPTH`); the upscaler does the averaging over frames. Her colour
 goes into the scene's light through the game's tone curve MEASURED from the game itself: scene colour cells (her own
-pixels included) paired with the picture the game then presents (`ASTRASHOWN`, copied at Present), per channel, so no
-engine's curve model is needed. Not yet: her own motion vectors (the upscaler moves her with the ground's), the
-frame's own camera (hers is a frame older). Measured 2026-12-08 (W3 5.02, DLSS Quality, 2560x1440, 30 s each, the
+pixels included) paired with the picture the game then presents (`ASTRASHOWN`, copied at Present), by their luma: an
+exposure and a contrast of the film curve, fitted to all the pairs at once and eased. The game's grade tints her as it
+tints everything. Frames the game generates (DLSS-G) hold her already and are left alone. The `pretone:`
+line every 30 s says how many frames went each way: `N drawn before the upscaler, 0 at presentation, N generated` is
+right, any steady count at presentation is not. Not yet: the frame's own camera (hers is a frame older). Measured 2026-12-08 (W3 5.02, DLSS Quality, 2560x1440, 30 s each, the
 `pace:` log line): 122 fps with her against 119 at Present, 1 % lows 85-88 fps against 68-70.
 
 ## What is in here
@@ -86,7 +89,8 @@ used as a git submodule.
 
 ```bash
 git clone --recursive <this repo> && cd astra-reshade
-extern/minecraft-in-death-stranding/tools/fetch_deps.sh   # ReShade 6.8.0 headers + DLL, ReShade.fxh, imgui
+extern/minecraft-in-death-stranding/tools/fetch_deps.sh   # ReShade 6.8.0's add-on API headers, ReShade.fxh, imgui
+tools/fetch-reshade.sh                                     # the ReShade our packages carry (tools/pins.sh: 6.9.1 Addon)
 ./build.sh                                                # -> build/astra.addon64 (clang-cl + lld-link + xwin)
 tests/run.sh                                              # no game, no Windows needed
 tools/package-unreal.sh                                   # -> build/astra-gi.zip (the Unreal runner's release asset)
@@ -188,8 +192,35 @@ astra_provider_look(head);             // the PLAYER's head, when the camera is 
                                        // changed; astra_provider_rebase forgets it. On the pipe: G <x> <y> <z>, or G alone
 ```
 
+Version 13:
+
+```c
+astra_provider_gather(pos, &age_ms);   // where her star flies while she comes back to a body (glTF metres): the gathering's
+                                       // number, 0 = none. A new number: put her near that point ONCE and hold her there until
+                                       // it is 0. Older than 500 ms: too late to act on. Calling it announces "gather"
+astra_provider_cut();                  // the NEXT avatar puts her there, it is no way she went. On the pipe: D before the A,
+                                       // and S <file> once, for the file the point is written into
+```
+
+Version 14 (`astra_provider_clock` and `astra_provider_draws` are in `include/astra_provider.h`):
+
+```c
+k = astra_provider_size();             // her size in this game, set by the player in Astra: 0.5 .. 2, 1 until her engine says it
+astra_provider_sizes_her(1);           // "my avatars' scale has it already". Without it the add-on multiplies: every integration
+                                       // has the slider, and one that fits her pace and distances too says this. On the pipe:
+                                       // Z <file>, then Z 1
+```
+
+Version 15, for a provider that keeps the cameras of its last frames:
+
+```c
+astra_provider_camera_moved(rows, &aspect);  // in the present callback, where astra_provider_draws() says 1: how the game's camera
+                                       // went from the picture before to the one about to be drawn (the game's clip space, four
+                                       // rows). By it the provider finds which of its cameras the picture is of. 0: not known
+```
+
 A game whose integration needs more of the compositor (the game's UI laid back over her, another mod's world in front
-of her) ships its own `AstraGame.fxh` beside `AstraPassthrough.fx`, in place of the foundation's empty one: the hooks
+of her, a tone curve steep at its top) ships its own `AstraGame.fxh` beside `AstraPassthrough.fx`, in place of the foundation's empty one: the hooks
 are listed at the top of the effect.
 
 ## Install
@@ -204,8 +235,9 @@ are listed at the top of the effect.
   and UE4SS's own per-game folders from upstream's `zCustomGameConfigs` - the vtable/member layouts of
   games whose engine was changed, Borderlands 3 among them - each with a full `UE4SS-settings.ini` made from ours by
   `tools/ue4ss-game-configs.py`; all of them, verbatim, a folder's `UE4SS_Signatures` included - UE4SS reads those
-  from that game's working directory only), and `reshade/`: ReShade 6.8.0 Addon (its `ReShade64.dll`, unmodified, as
-  `d3d_ReShade64.dll`), `astra.addon64` beside it and
+  from that game's working directory only), and `reshade/`: ReShade 6.9.1 Addon (its `ReShade64.dll`, unmodified, as
+  `d3d_ReShade64.dll`), `astra.addon64` and `generic_depth.addon64` (our build of ReShade's generic depth, run in place
+  of the built-in one: [generic-depth/](generic-depth/README.md)) beside it and
   `astra-reshade/Shaders/{AstraPassthrough.fx, AstraGame.fxh, ReShade.fxh}`;
 - beside the game's **real** exe (`<Project>/Binaries/Win64/`, the `*-Win64-Shipping.exe` the launcher detects, never
   the root launcher stub): ONE file, `dwmapi.dll` - the loader (`loader/dwmapi_proxy.cpp`), digest-pinned;
@@ -289,7 +321,9 @@ theirs, `""` when they have none).
 nothing. Tested under Wine by `tools/proxytest.sh`; the package through the launcher players already have by
 `tools/oldlaunchertest.sh`.
 
-**No `ReShade.ini` ships**: ReShade rewrites it while the game runs. ReShade's defaults load the add-on (with no
+**No `ReShade.ini` ships**: ReShade rewrites it while the game runs. Before each start our loader makes sure of one entry
+in it, `[ADDON] DisabledAddons=Generic Depth` (added to the names already there), so ReShade's built-in generic depth does
+not run beside ours. ReShade's defaults load the add-on (with no
 `AddonPath`, add-ons are loaded from ReShade's base path, the profile's `reshade/`, where `astra.addon64` sits), and
 the add-on sets at load, only where missing, what her effect needs and ReShade's defaults lack (`src/config_rules.h`):
 `.\astra-reshade\Shaders\**` added to `EffectSearchPaths`, `PresetPath=.\astra-reshade\AstraPreset.ini`,

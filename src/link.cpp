@@ -2,10 +2,12 @@
 #include "camera_pace.h"
 #include "cue_rules.h"
 #include "feet_rules.h"
+#include "record_file.h"
 #include "hello_rules.h"
 #include "layer.h"
 #include "log.h"
 #include "outbox.h"
+#include "pipe.h"
 #include "provider.h"
 #include "ws.h"
 #include <windows.h>
@@ -23,7 +25,7 @@ namespace enginelink
 {
 	namespace
 	{
-		constexpr const char *kFoundation = "0.3.3";       // this add-on's version, told to the engine
+		constexpr const char *kFoundation = "0.3.6";       // this add-on's version, told to the engine
 		constexpr double kRebase = 1500.0;                 // move the floating origin when she is this far from it
 		constexpr float kFar = 300.0f;                     // she is never far: a short depth range keeps it precise
 		constexpr int64_t kStaleMs = 300;                  // a provider silent this long: she is hidden
@@ -45,7 +47,7 @@ namespace enginelink
 		std::string g_token;
 		int g_generation = -1;
 		bool g_answered = false; // the engine's hello came for this connection
-		bool g_capsLight = false, g_capsCues = false, g_capsTime = false, g_capsGround = false, g_capsTouch = false, g_capsRebase = false, g_capsStance = false;
+		bool g_capsLight = false, g_capsCues = false, g_capsTime = false, g_capsGround = false, g_capsTouch = false, g_capsRebase = false, g_capsStance = false, g_capsCut = false;
 		// the revision of the bone list (her feet) the last hello reply streams: 0 - none, or no reply on this connection yet
 		std::atomic<int> g_bonesRev{0};
 		// the world's time scale this connection's engine was told (NaN: its own rate - what a new connection starts at)
@@ -58,8 +60,15 @@ namespace enginelink
 		uint64_t g_epochSent = 0;
 		bool g_epochKnown = false;
 		float g_turnSent[4] = {0, 0, 0, 1}; // the provider's frames' turn (Avatar::turn) as of that placement
+		uint64_t g_cutsSent = 0; // the provider's cuts as of the last placement sent (astra_provider_cut)
+		bool g_cutsKnown = false; // ...on this connection
+		RecordFile g_gatherFile, g_sizeFile; // where a provider on the pipe reads her star's place, and her size
+		float g_engineSize = 1.0f;  // her size as her engine told it on this connection (size_rules.h)
+		size_rules::Hold g_sizeHold; // this connection's first picture of her waits for it
 		hello_rules::Asked g_asked; // this connection's hellos: the ring asked for and the ring made
 		int g_viewW = 1920, g_viewH = 1080;
+		double g_viewField = 1.0; // her picture's field over the screen's (its room past the edges)
+		std::atomic<double> g_room{ hello_rules::kEdgeRoom };
 		unsigned long long g_camId = 0;
 		uint64_t g_sentIndex = ~uint64_t(0); // the provider camera last sent (one picture per game camera)
 		bool g_camSaid = false;              // this connection has sent a camera (her engine takes cues only after one)
@@ -69,6 +78,8 @@ namespace enginelink
 		bool g_delayAuto = true;                       // measure camera_delay instead of asking the user to guess it (ReShade.ini "CameraDelayAuto")
 		camera_pace::PushPace g_pace;
 		uint64_t g_lastPushIdx = ~uint64_t(0); // the provider camera ring index last seen, to detect a new push
+		camera_pace::FrameLock g_frameLock;
+		unsigned long long g_byFrame = 0, g_byAge = 0; // how the presented camera was chosen, since the last line about it
 		ULONGLONG g_nextDelayLog = 0;           // throttled: the measured delay (ms) and the picked camera's age
 		float g_size = 1.0f;
 		bool g_enabled = true;
@@ -85,11 +96,15 @@ namespace enginelink
 			float aspect = 1.0f;       // the projection's w/h
 			carry::Seen her;           // where she was when it was sent
 			double origin[3] = {};     // the floating origin then (the engine's world = absolute - origin)
+			double at_s = 0;           // when the provider gave it (Camera::at_s)
+			double game_s = 0;         // the game's own clock then (Camera::game_s)
 		};
 		constexpr unsigned kHistory = 64;
 		History g_history[kHistory];
 		carry::Seen g_shown;        // her in the picture of the camera being presented (or the newest sent)
 		bool g_shownSet = false;
+		double g_shownAt = 0;       // when the provider gave the camera being presented (Camera::at_s)
+		double g_shownGame = 0;     // the game's own clock at it (Camera::game_s)
 		carry::Track g_track;       // (under g_historyLock)
 		ULONGLONG g_nextLeftLog = 0; // (under g_historyLock)
 		std::mutex g_historyLock;
@@ -131,7 +146,7 @@ namespace enginelink
 				game = exe_name();
 			if (integration.empty())
 				integration = "astra.reshade";
-			const bool queued = g_outbox.push(hello_rules::hello(game, kFoundation, integration, g_token, want), g_ws.generation());
+			const bool queued = g_outbox.push(hello_rules::hello(game, kFoundation, integration, g_token, want, provider::state().gathers), g_ws.generation());
 			// at most one line every 10 s: a peer that closes every connection once made it ~22 a second
 			const ULONGLONG now = GetTickCount64();
 			if (now >= g_helloLogAt)
@@ -168,6 +183,30 @@ namespace enginelink
 				map_again("the hello asking for a larger ring could not be queued");
 		}
 
+		/// The pipes \\.\pipe\astra-provider-rests and -player-back, there while her engine does the rests and takes the
+		/// token `player_back`, and gone otherwise. Nothing is said over them and nobody serves them: a provider at the
+		/// pipe can only write (a read would hold its game up), but it sees at once whether a name is there.
+		void sign(HANDLE &up, const wchar_t *name, bool on)
+		{
+			if (on == (up != INVALID_HANDLE_VALUE))
+				return;
+			if (!on)
+			{
+				CloseHandle(up);
+				up = INVALID_HANDLE_VALUE;
+				return;
+			}
+			up = CreateNamedPipeW(name, PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 0, 0, 0, nullptr);
+			if (up == INVALID_HANDLE_VALUE)
+				logf("link: the sign %ls cannot be put up (error %lu)", name, GetLastError());
+		}
+		void signs(bool rests, bool player_back)
+		{
+			static HANDLE rests_up = INVALID_HANDLE_VALUE, back_up = INVALID_HANDLE_VALUE;
+			sign(rests_up, ASTRA_PROVIDER_PIPE L"-rests", rests);
+			sign(back_up, ASTRA_PROVIDER_PIPE L"-player-back", player_back);
+		}
+
 		/// The engine refused this connection's hello (an `error` before any reply: its games paused after a crash, a
 		/// wrong token). It closes the socket and the client would reconnect at once - so the socket is stopped and
 		/// started again when the back-off ends (2 s, doubling to 30 s).
@@ -179,6 +218,7 @@ namespace enginelink
 			if (g_stopper.joinable())
 				g_stopper.join();
 			g_parked = true;
+			signs(false, false);
 			g_stopper = std::thread([] { g_ws.stop(); });
 		}
 
@@ -212,14 +252,41 @@ namespace enginelink
 			g_capsTouch = list.find("\"touch\"") != std::string::npos;
 			g_capsRebase = list.find("\"rebase\"") != std::string::npos;
 			g_capsStance = list.find("\"stance\"") != std::string::npos;
+			g_capsCut = list.find("\"carrier\"") != std::string::npos; // `cut` came with it: an older engine refuses the word
 			provider::state().touch_taken = g_capsTouch;
 			const hello_rules::Reply reply = hello_rules::read_reply(m);
 			g_bonesRev = reply.bones_rev;
+			signs(reply.rests, reply.player_back);
 			g_asked.answered(reply);
 			g_backoff.answered();
 			g_helloUnanswered = false;
+			g_engineSize = size_rules::of_reply(m);
+			provider::State &ps = provider::state();
+			const bool changed = ps.set_size(g_engineSize, g_size);
+			g_sizeHold.told(provider::now_ms(), ps.placed, changed, ps.sizes_her);
+			if (changed)
+				logf("link: she is %.0f%% of her size in this game", double(ps.size()) * 100.0);
 			logf("link: the engine's ring is %dx%d (asked %dx%d%s)", reply.ring.w, reply.ring.h, g_asked.want.w, g_asked.want.h,
 				reply.takes_want ? "" : "; this engine sizes no ring for a game");
+		}
+
+		/// Where her star is (gather_rules.h), told as the engine sees it: from the floating origin, in the coordinates of the
+		/// last placement it was sent.
+		void on_gather(const std::string &m)
+		{
+			double at[3];
+			provider::State &ps = provider::state();
+			const gather_rules::Said what = gather_rules::read(m, at);
+			if (what == gather_rules::Said::over)
+				ps.set_gather(nullptr, 0, 0);
+			if (what != gather_rules::Said::at || !g_originSet || !g_epochKnown)
+				return;
+			for (int i = 0; i < 3; ++i)
+				at[i] += g_origin[i];
+			ps.set_gather(at, g_epochSent, provider::now_ms());
+			static unsigned said = 0;
+			if (said++ < 40)
+				logf("link: she gathers where her star is: %.2f %.2f %.2f", at[0], at[1], at[2]);
 		}
 
 		void receive()
@@ -243,6 +310,13 @@ namespace enginelink
 					continue; // the rest of a refused connection's messages
 				if (hello)
 					on_hello(m);
+				else if (gather_rules::is(m))
+					on_gather(m);
+				else if (size_rules::is(m))
+				{
+					g_engineSize = size_rules::of_message(m);
+					logf("link: her size in this game is set to %.0f%%", double(g_engineSize) * 100.0);
+				}
 				else if (error && !g_answered)
 					refused(m);
 				else if (error && g_asked.waiting)
@@ -277,12 +351,18 @@ namespace enginelink
 		if (g_stopper.joinable())
 			g_stopper.join();
 		g_ws.stop();
+		signs(false, false);
 		g_opened = false; // the next start() re-arms the camera gate (passes at once if a camera already came)
 	}
 
 	bool connected()
 	{
 		return g_ws.connected();
+	}
+
+	void set_edge_room(double room)
+	{
+		g_room.store(room, std::memory_order_relaxed);
 	}
 
 	int &camera_delay()
@@ -325,6 +405,19 @@ namespace enginelink
 		g_stats.present_callback = called;
 		receive();
 		const int64_t now = provider::now_ms();
+		if (const bool gone = !g_ws.connected(); gone)
+			g_engineSize = 1.0f; // no engine has said it
+		ps.set_size(g_engineSize, g_size);
+		{
+			std::string path, size;
+			if (ps.gathers)
+			{
+				const unsigned rev = ps.gather_file(path);
+				g_gatherFile.update(rev, path, gather_rules::record(ps.gather_now(now)), "her star's place");
+			}
+			const unsigned rev = ps.size_file(path, size);
+			g_sizeFile.update(rev, path, size, "her size");
+		}
 		provider::Camera newest, shown;
 		const bool have_cam = ps.cameras.get(0, newest);
 		provider::Avatar av;
@@ -339,6 +432,7 @@ namespace enginelink
 		{
 			g_pace.tick(newest.index != g_lastPushIdx, now);
 			g_lastPushIdx = newest.index;
+			g_frameLock.tick(newest.frame);
 		}
 
 		if (!g_opened)
@@ -369,6 +463,8 @@ namespace enginelink
 		if (!g_ws.connected())
 		{
 			g_answered = false;
+			signs(false, false);
+			ps.set_gather(nullptr, 0, now);
 			return;
 		}
 		// no provider has EVER sent a camera (pipe or in-process: both push into ps.cameras) - this game's picture
@@ -378,10 +474,12 @@ namespace enginelink
 		// keeps today's behaviour even if it later falls silent.
 		if (!have_cam)
 			return;
-		// her picture: the game's size (1:1 with its pixels), within the largest ring the engine makes
-		const hello_rules::Size picture = hello_rules::picture_for(bw, bh);
+		// her picture: the game's size (1:1 with its pixels) and room past its edges, within the largest ring the engine makes
+		const hello_rules::Roomy roomy = hello_rules::roomy_for(bw, bh, g_room.load(std::memory_order_relaxed));
+		const hello_rules::Size picture = roomy.size;
 		if (picture.known())
 		{
+			g_viewField = roomy.field;
 			g_viewW = picture.w;
 			g_viewH = picture.h;
 		}
@@ -397,9 +495,14 @@ namespace enginelink
 			// a new connection: say who we are and how large her picture is; her pose follows with the next frame
 			g_generation = g_ws.generation();
 			g_answered = false;
-			g_capsLight = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = g_capsRebase = g_capsStance = false;
+			g_engineSize = 1.0f;
+			g_sizeHold.connected(now);
+			g_capsLight = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = g_capsRebase = g_capsStance = g_capsCut = false;
 			g_epochKnown = false;
+			g_cutsKnown = false;
+			provider::state().set_gather(nullptr, 0, now);
 			provider::state().touch_taken = false;
+			signs(false, false);
 			g_bonesRev = 0;
 			g_timeSaid = std::numeric_limits<float>::quiet_NaN();
 			g_touchSaid = false;
@@ -415,7 +518,7 @@ namespace enginelink
 			map_again("no reply in 2 s to the hello asking for a larger ring");
 		else if (const hello_rules::Size more = g_asked.again(picture); more.known())
 			hello_again(more, now); // the game's window grew past the ring
-		if (!live || bw <= 0 || bh <= 0)
+		if (!live || bw <= 0 || bh <= 0 || g_sizeHold.holds(now, ps.placed))
 			return;
 
 		// the coordinates changed and nobody moved - the provider's new frame, or the origin's step below: an engine that
@@ -448,7 +551,7 @@ namespace enginelink
 			std::snprintf(up, sizeof(up), ",\"up\":[%.5f,%.5f,%.5f]", av.up[0], av.up[1], av.up[2]);
 		if (av.has_vel)
 			std::snprintf(vel, sizeof(vel), ",\"vel\":[%.3f,%.3f,%.3f]", av.vel[0], av.vel[1], av.vel[2]);
-		const float scale = std::clamp(av.scale * g_size, 0.05f, 20.0f);
+		const float scale = size_rules::sent_scale(av.scale, av.sized, ps.size());
 		// which point of her pos names (a seat: her hips), and the provider's own parameters beside speed/airborne
 		char anchor[64] = "", extra[900] = "";
 		if (const std::string point = ps.anchor(); point != "feet")
@@ -485,8 +588,15 @@ namespace enginelink
 		char look[112] = "";
 		if (av.has_look && g_capsStance)
 			std::snprintf(look, sizeof(look), ",\"look\":[%.4f,%.4f,%.4f]", av.look[0] - g_origin[0], av.look[1] - g_origin[1], av.look[2] - g_origin[2]);
-		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s%s%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
-			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, carried, look, rebased, ground.c_str(), scale, av.speed,
+		// she was put there (astra_provider_cut): no motion of hers. Before the engine's reply nobody knows whether it takes
+		// the word, and it has no place of hers yet to start her over from: not said
+		const bool cut = g_cutsKnown && av.cuts != g_cutsSent && g_capsCut;
+		g_cutsSent = av.cuts;
+		g_cutsKnown = true;
+		if (cut)
+			vel[0] = 0;
+		sendf("{\"t\":\"avatar\",\"id\":0,\"pos\":[%.4f,%.4f,%.4f],\"fwd\":[%.5f,%.5f,%.5f]%s%s%s%s%s%s%s%s,\"scale\":%.3f,\"params\":{\"speed\":%.3f,\"airborne\":%s%s}}",
+			feet[0], feet[1], feet[2], av.fwd[0], av.fwd[1], av.fwd[2], up, vel, anchor, carried, look, rebased, cut ? ",\"cut\":true" : "", ground.c_str(), scale, av.speed,
 			av.airborne ? "true" : "false", extra);
 
 
@@ -547,7 +657,8 @@ namespace enginelink
 		// the game's NEWEST camera goes last: the engine draws the moment it reads it (once per game camera: a
 		// present without a new one asks for no new picture)
 		const float bb_aspect = float(bw) / float(bh);
-		const float tan_new = view::tan_half_vertical(newest.fov_deg, newest.fov_horizontal != 0, newest.aspect > 0.0f ? newest.aspect : bb_aspect);
+		const float tan_new = float(g_viewField) *
+			view::tan_half_vertical(newest.fov_deg, newest.fov_horizontal != 0, newest.aspect > 0.0f ? newest.aspect : bb_aspect);
 		view::Pose sent;
 		if (newest.index != g_sentIndex && view::make_pose(newest.pos, newest.fwd, newest.up, tan_new, sent))
 		{
@@ -571,6 +682,8 @@ namespace enginelink
 			h.her = carry::seen(av, newest.at_ms);
 			g_track.next(h.her);
 			std::copy(g_origin, g_origin + 3, h.origin);
+			h.at_s = newest.at_s;
+			h.game_s = newest.game_s;
 		}
 
 		// the provider's animation cues, AFTER this connection's first camera and once her engine has answered
@@ -595,13 +708,18 @@ namespace enginelink
 		// least `delay_ms` OLD - MEASURED in wall-clock time (camera_pace.h) unless the user pinned a value (also
 		// ms) on the overlay's slider; never several pushes of lag just because the provider pushes rarely
 		const int delay_ms = g_delayAuto ? g_pace.target_age_ms() : std::clamp(g_delay, 0, camera_pace::kAgeCeilingMs);
-		if (presented_now || !ps.cameras.get_by_age(now, delay_ms, shown))
+		uint64_t frame_shown = 0;
+		const bool by_frame = !presented_now && g_delayAuto && g_frameLock.shown(frame_shown) && ps.cameras.get_by_frame(frame_shown, shown);
+		if (!by_frame && (presented_now || !ps.cameras.get_by_age(now, delay_ms, shown)))
 			shown = newest;
+		if (!presented_now)
+			++(by_frame ? g_byFrame : g_byAge);
 		if (!presented_now && GetTickCount64() >= g_nextDelayLog)
 		{
 			g_nextDelayLog = GetTickCount64() + 10000;
-			logf("link: camera delay %d ms (auto %s), the picture's camera is %lld ms old", delay_ms, g_delayAuto ? "on" : "off",
-				(long long)(now - shown.at_ms));
+			logf("link: camera delay %d ms (auto %s), the picture's camera is %lld ms old, %lld frames back; by its frame %llu times, by its age %llu",
+				delay_ms, g_delayAuto ? "on" : "off", (long long)(now - shown.at_ms), (long long)(newest.index - shown.index), g_byFrame, g_byAge);
+			g_byFrame = g_byAge = 0;
 		}
 		const float tan_shown = view::tan_half_vertical(shown.fov_deg, shown.fov_horizontal != 0, shown.aspect > 0.0f ? shown.aspect : bb_aspect);
 		view::Pose host;
@@ -618,6 +736,8 @@ namespace enginelink
 			const History &at = g_history[(want != 0 ? want : g_camId) % kHistory];
 			g_shownSet = at.id != 0;
 			g_shown = at.her;
+			g_shownAt = shown.at_s;
+			g_shownGame = shown.game_s;
 		}
 		layer::expect_frame(want);
 	}
@@ -649,6 +769,17 @@ namespace enginelink
 				std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), (long long)(g_shown.at_ms - h.her.at_ms),
 				double(std::max(h.her.speed, g_shown.speed)));
 		}
+		return true;
+	}
+
+	bool flown_since(unsigned long long cam_id, const double pos[3], const float vel[3], carry::Carry &out)
+	{
+		std::lock_guard<std::mutex> lock(g_historyLock);
+		const History &h = g_history[cam_id % kHistory];
+		if (h.id != cam_id || !g_shownSet)
+			return false;
+		const double at[3] = {pos[0] + h.origin[0], pos[1] + h.origin[1], pos[2] + h.origin[2]};
+		out = carry::flown(h.her, g_shown, at, vel, carry::between(h.at_s, g_shownAt, h.game_s, g_shownGame));
 		return true;
 	}
 

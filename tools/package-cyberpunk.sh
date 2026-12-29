@@ -4,9 +4,9 @@
 #   game/      into the game (launcher 0.9.0's ${game_root}, so Astra 0.2.9): RED4ext's loader (bin/x64/winmm.dll) and
 #              red4ext/RED4ext.dll, out of RED4ext's own release zip, our plugin, red4ext/plugins/AstraRED4/, and our
 #              petting device, archive/pc/mod/astra_pet.archive (runners/redengine/cyberpunk/pet/, pinned in tools/pins.sh)
-#   reshade/   into the profile: ReShade 6.8.0 Addon's ReShade64.dll under the loader's name for it
-#              (loader/loader_rules.h::kOurReShadeFile), our add-on beside it, astra-reshade/Shaders/ (her effect, the
-#              foundation's empty game hooks, ReShade.fxh) - what our RED4ext plugin loads on Astra's own start
+#   reshade/   into the profile: ReShade's Addon ReShade64.dll (tools/pins.sh) under the loader's name for it
+#              (loader/loader_rules.h::kOurReShadeFile), our add-on beside it, astra-reshade/Shaders/ (her effect, this
+#              game's hooks into it, ReShade.fxh) - what our RED4ext plugin loads on Astra's own start
 #   astra/     Astra Link: the context's and the events' schemas, her skill for the game
 #   packs/     into the companion's inbox: her pack for the game (runners/redengine/cyberpunk/animpack/), a content bundle
 #              by tools/astrapack.py
@@ -52,8 +52,10 @@ cp "$PLUGIN" "$OUT/game/red4ext/plugins/AstraRED4/AstraRED4.dll"
 [ "$(sha "$CP/pet/astra_pet.archive")" = "$PET_ARCHIVE_SHA256" ] || { echo "$CP/pet/astra_pet.archive is not the pinned build"; exit 1; }
 cp "$CP/pet/astra_pet.archive" "$OUT/game/archive/pc/mod/astra_pet.archive"
 reshade_stage "$OUT/reshade"
+cp "$CP/AstraGame.fxh" "$OUT/reshade/astra-reshade/Shaders/AstraGame.fxh"
 cp -r "$CP/astra" "$OUT/astra"
 reshade_licenses "$OUT/LICENSES"
+cp "$CP"/animpack/clips/*.LICENSE.txt "$OUT/LICENSES/" # what the clips in packs/glitch.astrapack are made from
 
 gi_overrides "$CP/astra-gi.toml" "$HERE/build/astra-gi-cyberpunk.toml"
 # her pack for the companion's inbox, claimed for the release's own integration id (a test release's GI_ID too)

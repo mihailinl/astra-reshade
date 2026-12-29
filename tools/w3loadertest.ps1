@@ -3,10 +3,11 @@
 # (tests/proxy/fake_module.cpp -DFAKE_RESHADE: it records what it saw as it loaded). No game, no window, no real
 # profile: SteamAppId and SteamGameId are taken out of the runs' environment, so the loader finds a profile only
 # through -AstraConfig; APPDATA is the case's own, so Astra's games root (the only place an -AstraConfig is taken from)
-# is build\w3loadertest\<case>\appdata\astra\astra\data\games\. Eight starts:
+# is build\w3loadertest\<case>\appdata\astra\astra\data\games\. Nine starts:
 #   plain      no -AstraConfig: every dsound export reaches System32's (ordinal 11, the game's import, too), nothing loaded
 #   armed      -AstraConfig: the profile's ReShade loaded with its base path and loading check set, both put back
 #              after; astra-loader.log and astra-loader-status.json say "loaded"
+#   depth      armed, our generic depth in the profile: ReShade's built-in one is off in its ReShade.ini
 #   foreign    armed, a ReShade of the player's own beside the exe (RESHADE_DLL as dxgi.dll): nothing of Astra's,
 #              "foreign-reshade"
 #   by-hand    armed, that ReShade with astra.addon64 beside it (the hand install): nothing from the profile, no status
@@ -18,7 +19,7 @@
 #   .\tools\w3loadertest.ps1 [-Loader <dsound.dll>] [-ReShade <ReShade64.dll>]
 param(
 	[string]$Loader = (Join-Path $PSScriptRoot '..\build\redengine\dsound.dll'),
-	[string]$ReShade = $(if ($env:RESHADE_DLL) { $env:RESHADE_DLL } else { Join-Path $PSScriptRoot '..\extern\minecraft-in-death-stranding\third_party\reshade-6.8.0-addon\ReShade64.dll' })
+	[string]$ReShade = $(if ($env:RESHADE_DLL) { $env:RESHADE_DLL } else { Join-Path $PSScriptRoot '..\extern\minecraft-in-death-stranding\third_party\reshade-6.9.1-addon\ReShade64.dll' })
 )
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
@@ -47,7 +48,7 @@ function Check([string]$case, [bool]$ok, [string]$what)
 	if ($ok) { "  ok    $what" } else { "  FAIL  $what"; $script:failed++ }
 }
 
-function Start-Case([string]$case, [switch]$Armed, [switch]$Foreign, [switch]$ByHand, [switch]$NoReShade, [switch]$Share, [switch]$Outside, [switch]$DotDot)
+function Start-Case([string]$case, [switch]$Armed, [switch]$Foreign, [switch]$ByHand, [switch]$NoReShade, [switch]$Share, [switch]$Outside, [switch]$DotDot, [switch]$Depth)
 {
 	$game = Join-Path $out "$case\game"
 	$appdata = Join-Path $out "$case\appdata"
@@ -56,6 +57,7 @@ function Start-Case([string]$case, [switch]$Armed, [switch]$Foreign, [switch]$By
 	Copy-Item (Join-Path $bin 'host.exe') $game
 	Copy-Item $Loader (Join-Path $game 'dsound.dll')
 	if (-not $NoReShade) { Copy-Item (Join-Path $bin 'fake_reshade.dll') (Join-Path $profile "reshade\$rsName") }
+	if ($Depth) { Set-Content -LiteralPath (Join-Path $profile 'reshade\generic_depth.addon64') -Value 'a stand-in' }
 	if ($Foreign -or $ByHand) { Copy-Item $ReShade (Join-Path $game 'dxgi.dll') }
 	if ($ByHand) { Set-Content -LiteralPath (Join-Path $game 'astra.addon64') -Value 'a stand-in' }
 	$ini = Join-Path $profile 'astra-reshade.ini'
@@ -102,7 +104,14 @@ Check 'armed' ($r['reshade'] -eq '1') "the profile's ReShade loaded"
 $seen = "$($r['reshade_seen'])"
 Check 'armed' ($seen -like "*$(Join-Path $r['profile'] 'reshade')*" -and ($seen -split '\|') -contains 'check=1') "it saw its base path and the loading check off ($seen)"
 Check 'armed' ($r['after_base_override'] -eq '0' -and $r['after_loading_check'] -eq '0') 'both put back after it loaded'
+$rsIni = Join-Path $r['profile'] 'reshade\ReShade.ini'
+Check 'armed' (-not (Test-Path $rsIni)) "no generic depth of ours in the profile: ReShade's own stays on, no ReShade.ini written"
 Check 'armed' ($r['log'] -match 'armed by argv: ReShade loaded from the profile' -and $r['status'] -match '"reason":"loaded"') 'log and status say loaded'
+
+"depth"
+$r = Start-Case 'depth' -Armed -Depth
+$rsIni = Join-Path $r['profile'] 'reshade\ReShade.ini'
+Check 'depth' ($r['done'] -and $r['reshade'] -eq '1' -and (Test-Path $rsIni) -and (Get-Content -Raw $rsIni) -eq "[ADDON]`r`nDisabledAddons=Generic Depth`r`n") "our generic depth beside ReShade: the built-in one off in ReShade.ini"
 
 "foreign"
 $r = Start-Case 'foreign' -Armed -Foreign

@@ -112,6 +112,7 @@ namespace upscaler_rules
 			}
 			*s = Slot{true, viewport, frame, x, y, motion};
 			m_unclaimed = static_cast<int>(s - m_slots);
+			++m_setSincePresent;
 		}
 
 		/// Streamline: (viewport, frame) evaluated - its constants' jitter is the frame's. kAnyViewport: the inputs named
@@ -156,6 +157,7 @@ namespace upscaler_rules
 				*previous = m_lastPresented;
 			m_lastPresented = live ? m_newest : Jitter{};
 			m_motionPresented = live ? m_newestMotion : Motion();
+			m_setSincePresent = 0;
 			return m_lastPresented;
 		}
 
@@ -164,6 +166,21 @@ namespace upscaler_rules
 		const Motion &motion() const
 		{
 			return m_motionPresented;
+		}
+
+		/// The matrices of the newest evaluation, when no present() came after it (else not known: they are a picture old).
+		Motion motion_now() const
+		{
+			return m_sinceEval == 0 ? m_newestMotion : Motion();
+		}
+
+		/// At a present, before present() is called for it: the matrices of the picture being presented, where no hooked
+		/// upscaler evaluated it but the game sets Streamline's constants all the same (The Witcher 3 with FidelityFX, which is
+		/// compiled into it, or with none). Known only when they were set exactly once since the present before: more would be
+		/// two pictures' or two views', none an old picture's.
+		Motion motion_shown() const
+		{
+			return m_sinceEval > 0 && m_unclaimed >= 0 && m_setSincePresent == 1 ? m_slots[m_unclaimed].motion : Motion();
 		}
 
 	private:
@@ -206,6 +223,7 @@ namespace upscaler_rules
 		Jitter m_newest, m_lastPresented;
 		Motion m_newestMotion, m_motionPresented;
 		int m_sinceEval = kStale;
+		int m_setSincePresent = 0; // constants set, by any viewport
 	};
 
 	/// Streamline's buffer types (sl_core_types.h) that matter for drawing her into the frame before the upscaler.

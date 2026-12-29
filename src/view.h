@@ -77,7 +77,8 @@ namespace view
 		const float d[3] = {float(host.pos[0] - from.pos[0]), float(host.pos[1] - from.pos[1]), float(host.pos[2] - from.pos[2])};
 		for (int i = 0; i < 3; ++i)
 			w.t[i] = from.col[i][0] * d[0] + from.col[i][1] * d[1] + from.col[i][2] * d[2];
-		bool same = std::fabs(host.tan_half_v - from.tan_half_v) < 1e-5f;
+		// their fields may differ (her picture is wider than the screen, hello_rules::roomy_for): the same rays all the same
+		bool same = true;
 		for (int i = 0; i < 3 && same; ++i)
 		{
 			same = std::fabs(d[i]) < 1e-4f;

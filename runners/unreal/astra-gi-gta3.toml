@@ -48,7 +48,9 @@ anti_cheat = "none"
 from = "ue4ss/**"
 to = "${profile}/ue4ss/"
 
-# ReShade 6.8.0 (as d3d_ReShade64.dll), our add-on, her shaders
+# ReShade 6.9.1 (as d3d_ReShade64.dll), our add-on, her shaders
+# generic_depth.addon64: our build of ReShade 6.9.1's own generic depth add-on (BSD-3-Clause, changed: the source and what
+# is changed are in astra-reshade's generic-depth/); the loader turns the built-in one off in the profile's ReShade.ini.
 [[files]]
 from = "reshade/**"
 to = "${profile}/reshade/"
