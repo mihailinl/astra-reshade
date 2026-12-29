@@ -76,6 +76,17 @@ $CXX -std=c++20 -O1 -Wall -Wextra "$HERE/tests/link_tools_tests.cpp" -o "$OUT/li
 "$OUT/link_tools_tests"
 # her walk in every runner against the rules all games share (docs/walk-rules.json)
 python3 "$HERE/tests/walk_rules_test.py" "$HERE"
+# ...and the same player's ways walked past each of them, within the same limits (docs/walk-routes.json)
+python3 "$HERE/tests/walk_routes.py" --plain "$OUT/routes.txt"
+if [ -n "$LUA" ]; then
+	"$LUA" "$HERE/tests/walk_routes.lua" "$HERE/runners/unreal/AstraUE/Scripts/main.lua" "$OUT/routes.txt" "$OUT/walk_unreal.txt"
+	python3 "$HERE/tests/walk_routes.py" Unreal "$OUT/walk_unreal.txt"
+fi
+$CXX -std=c++20 -O2 -Wall -Wextra "$HERE/tests/walk_routes.cpp" -o "$OUT/walk_routes"
+"$OUT/walk_routes" cyberpunk "$OUT/routes.txt" "$OUT/walk_cyberpunk.txt"
+python3 "$HERE/tests/walk_routes.py" "Cyberpunk 2077" "$OUT/walk_cyberpunk.txt"
+"$OUT/walk_routes" witcher3 "$OUT/routes.txt" "$OUT/walk_witcher3.txt"
+python3 "$HERE/tests/walk_routes.py" "The Witcher 3" "$OUT/walk_witcher3.txt"
 "$HERE/tools/fxcheck.sh"
 # ...and with every game hook defined (tests/hooks/AstraGame.fxh in place of the foundation's empty one)
 mkdir -p "$OUT/hooks"
