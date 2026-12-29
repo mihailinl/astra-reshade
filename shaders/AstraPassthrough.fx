@@ -986,8 +986,9 @@ float3 relight(float3 c, float2 uv, float z)
 	const float gain = clamp(lum / LightReference, 0.42, max(LightGainMax, 1.0)); // the darkening is never capped
 	const float3 M = tex2Dfetch(sAstraLightMean, int2(0, 0)).rgb;
 	// (an engine that is told what the picture shows - light.seen - has drawn her so already)
-	const float3 dark = lerp(c, c * gain * light_tint(L, lum, M), LightMatch) * night_keep(lum, luma(M));
-	c = lerp(dark, c, saturate(AstraEngineDark));
+	// going over to it in stops, as it takes it: the two together stay what each is alone
+	const float3 dark = lerp(1.0, gain * light_tint(L, lum, M), LightMatch) * night_keep(lum, luma(M));
+	c *= pow(max(dark, 1e-3), 1.0 - saturate(AstraEngineDark));
 	const float3 grade = clamp(lerp(1.0, M / max(luma(M), 1e-3), 0.6), 0.6, 1.6);
 	// before a tonemapper the game's own grade colours her
 	c = lerp(c, c * grade, AstraHdr ? 0.0 : GradeMatch);

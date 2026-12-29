@@ -18,6 +18,7 @@ namespace seen
 	void after_effects(reshade::api::effect_runtime *runtime, reshade::api::command_list *cmd, uint64_t frame);
 	/// The newest reading. `near_her` stays the last one while she is out of the picture; false: none yet.
 	bool latest(light_rules::Seen &out);
-	/// Everything of the device's let go of (the GPU was waited for), and the reading forgotten.
+	/// Everything of the device's let go of (the GPU was waited for). The reading stays until there is a new one: a window
+	/// made anew is the same place, and the engine goes on darkening her by it.
 	void destroy(reshade::api::device *dev);
 }

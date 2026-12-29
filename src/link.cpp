@@ -76,7 +76,9 @@ namespace enginelink
 		bool g_camSaid = false;              // this connection has sent a camera (her engine takes cues only after one)
 		cue_rules::Gate g_cues;              // the provider's cues: when they go, and the state she plays said again
 		ULONGLONG g_nextLight = 0;
-		int64_t g_seenSince = 0; // since when this connection's engine is told what the picture shows (0: it is not)
+		bool g_seenTold = false; // this connection's engine is told what the picture shows
+		float g_seenOver = 0;    // how far the darkening is over to it (light_rules::handed_over), as of g_seenAt
+		int64_t g_seenAt = 0;
 		int g_delay = camera_pace::kDefaultTargetAgeMs; // the MANUAL pin (ReShade.ini "CameraDelayMs"), used when auto is off
 		bool g_delayAuto = true;                       // measure camera_delay instead of asking the user to guess it (ReShade.ini "CameraDelayAuto")
 		camera_pace::PushPace g_pace;
@@ -507,7 +509,8 @@ namespace enginelink
 			g_answered = false;
 			g_engineSize = 1.0f;
 			g_sizeHold.connected(now);
-			g_seenSince = 0;
+			g_seenTold = false;
+			g_seenOver = 0;
 			g_capsLight = g_capsSeen = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = g_capsRebase = g_capsStance = g_capsCut = false;
 			g_epochKnown = false;
 			g_cutsKnown = false;
@@ -621,15 +624,13 @@ namespace enginelink
 			light_rules::Seen shows;
 			const bool tell = g_capsSeen && g_engineLight && seen::latest(shows);
 			sendf("%s", light_rules::light_json(have_light ? &light : nullptr, tell ? &shows : nullptr).c_str());
-			if (tell && g_seenSince == 0)
-			{
-				g_seenSince = now;
+			if (tell && !g_seenTold)
 				logf("link: her engine darkens her by what the picture shows (%.2f around her, %.2f in all)", double(shows.near_her[1]), double(shows.all[1]));
-			}
-			else if (!tell)
-				g_seenSince = 0;
+			g_seenTold = tell;
 		}
-		layer::set_engine_dark(light_rules::handed_over(g_seenSince, now));
+		g_seenOver = light_rules::handed_over(g_seenOver, g_seenTold, now - g_seenAt);
+		g_seenAt = now;
+		layer::set_engine_dark(g_seenOver);
 		const float sun_up = have_light ? std::clamp(light.toward[1] * 5.0f, 0.0f, 1.0f) : 0.0f;
 		layer::set_shadow(have_light ? sun_up * light.visible : 0.0f);
 

@@ -48,14 +48,16 @@ namespace light_rules
 		float near_her[3] = {}, all[3] = {};
 	};
 
-	/// How long the effect takes to hand the darkening over once the engine has been told what the picture shows: about as
-	/// long as the engine takes to get there, so she neither lights up nor goes black in between.
+	/// How long the darkening takes to go over to the engine once it is told what the picture shows, and back once it is
+	/// not: the engine's own second (BRIDGE.md, `seen`), straight in stops on both sides (`relight`), so that the two
+	/// together stay what each is alone.
 	constexpr int64_t kHandOverMs = 1000;
 
-	/// How far it has: 0 before `since` (0: the engine was not told), 1 when it is done.
-	inline float handed_over(int64_t since, int64_t now)
+	/// How far it is over after `ms` more, from `share`: 0, the effect's; 1, the engine's.
+	inline float handed_over(float share, bool told, int64_t ms)
 	{
-		return since <= 0 ? 0.0f : std::clamp(float(now - since) / float(kHandOverMs), 0.0f, 1.0f);
+		const float step = float(std::max<int64_t>(ms, 0)) / float(kHandOverMs);
+		return std::clamp(share + (told ? step : -step), 0.0f, 1.0f);
 	}
 
 	/// The message. `sun`: what the provider said, while it is fresh; null: no sun is known. `seen`: what the picture

@@ -1396,11 +1396,13 @@ static void test_light_rules()
 	l.toward[1] = 0.8f;
 	const std::string with_sun = light_rules::light_json(&l, &seen);
 	CHECK(with_sun.find("\"sun\"") != std::string::npos && with_sun.back() == '}' && with_sun.find("\"all\":[0.200,0.200,0.200]}}") != std::string::npos);
-	// one of the two darkens her, never both and never neither: the effect all of it until the engine is told, none once
-	// it has had the time to get there
-	CHECK(light_rules::handed_over(0, 5000) == 0.0f);
-	CHECK(light_rules::handed_over(5000, 5000) == 0.0f && light_rules::handed_over(5000, 5000 + light_rules::kHandOverMs) == 1.0f);
-	CHECK(light_rules::handed_over(5000, 5000 + light_rules::kHandOverMs / 2) == 0.5f && light_rules::handed_over(5000, 4000) == 0.0f);
+	// one of the two darkens her, never both and never neither: the effect all of it until the engine is told, over to the
+	// engine in its second and back in the same
+	const int64_t half = light_rules::kHandOverMs / 2;
+	CHECK(light_rules::handed_over(0, false, 5000) == 0.0f && light_rules::handed_over(0, true, 0) == 0.0f);
+	CHECK(light_rules::handed_over(0, true, half) == 0.5f && light_rules::handed_over(0.5f, true, 2 * half) == 1.0f);
+	CHECK(light_rules::handed_over(1, false, half) == 0.5f && light_rules::handed_over(0.5f, false, half) == 0.0f);
+	CHECK(light_rules::handed_over(0.5f, true, -5000) == 0.5f);
 }
 
 /// Lines the AstraUE Lua mod really wrote (tests/astraue_tests.lua against a stub of UE4SS): every one must parse.

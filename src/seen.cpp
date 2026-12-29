@@ -31,6 +31,12 @@ namespace seen
 		light_rules::Seen g_seen;
 		bool g_nearKnown = false, g_allKnown = false;
 
+		void forget()
+		{
+			const std::lock_guard<std::mutex> lock(g_mutex);
+			g_nearKnown = g_allKnown = false;
+		}
+
 		void take(const float *v)
 		{
 			for (uint32_t i = 0; i < kTexels * 4; ++i)
@@ -109,6 +115,7 @@ namespace seen
 		if (!make(dev, *free))
 		{
 			g_off = true;
+			forget();
 			logf("seen: what the picture shows around her cannot be read back on this device: the effect goes on darkening her");
 			return;
 		}
@@ -141,7 +148,5 @@ namespace seen
 		}
 		g_off = false;
 		g_last = 0;
-		const std::lock_guard<std::mutex> lock(g_mutex);
-		g_nearKnown = g_allKnown = false;
 	}
 }
