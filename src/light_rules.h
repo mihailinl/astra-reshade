@@ -6,7 +6,9 @@
 // Said alone, a sun makes her engine fill the rest with her light on the DESKTOP: the colour her owner set there tinted
 // her in every game, and a level with no sun lit her as the desktop does, or as the last sun left her. So the message is
 // whole (`ambientSrc`): the sun, if there is one, over an even light, white but for a moonlit night's. How dark the place is comes from the game's
-// own picture, in the effect (relight): it is the one measure every game gives, lamps and all.
+// own picture: it is the one measure every game gives, lamps and all. What it shows is reported (`seen`), and her engine
+// decides what that does to her, by one rule for every game. An engine from before the word is not told, and the effect
+// darkens her itself (relight), as it did.
 #include "provider_core.h"
 #include <algorithm>
 #include <cstdio>
@@ -40,8 +42,26 @@ namespace light_rules
 			out[i] = kEven * (1.0f + share * (std::min(sun->color[i] / y, 1.5f) - 1.0f));
 	}
 
-	/// The message. `sun`: what the provider said, while it is fresh; null: no sun is known.
-	inline std::string light_json(const provider::Light *sun)
+	/// What the game's picture shows without her in it, sRGB as shown: around her, and the mean of all of it.
+	struct Seen
+	{
+		float near_her[3] = {}, all[3] = {};
+	};
+
+	/// How long the effect takes to hand the darkening over once the engine has been told what the picture shows: about as
+	/// long as the engine takes to get there, so she neither lights up nor goes black in between.
+	constexpr int64_t kHandOverMs = 1000;
+
+	/// How far it has: 0 before `since` (0: the engine was not told), 1 when it is done.
+	inline float handed_over(int64_t since, int64_t now)
+	{
+		return since <= 0 ? 0.0f : std::clamp(float(now - since) / float(kHandOverMs), 0.0f, 1.0f);
+	}
+
+	/// The message. `sun`: what the provider said, while it is fresh; null: no sun is known. `seen`: what the picture
+	/// shows, to an engine that takes the word; null: not said. The even light is then named for what it is, no reading of
+	/// the game's (`none`): the engine takes how dark it is from the picture alone.
+	inline std::string light_json(const provider::Light *sun, const Seen *seen = nullptr)
 	{
 		char s[256] = "";
 		const float over = sun ? over_horizon(sun->toward[1]) : 0.0f;
@@ -54,8 +74,13 @@ namespace light_rules
 		}
 		float even[3];
 		even_colour(sun, over, even);
-		char all[384];
-		std::snprintf(all, sizeof(all), "{\"t\":\"light\",%s\"ambient\":[%.2f,%.2f,%.2f],\"ambientSrc\":\"local\"}", s, double(even[0]), double(even[1]), double(even[2]));
+		char shows[160] = "";
+		if (seen)
+			std::snprintf(shows, sizeof(shows), ",\"seen\":{\"near\":[%.3f,%.3f,%.3f],\"all\":[%.3f,%.3f,%.3f]}", double(seen->near_her[0]), double(seen->near_her[1]),
+				double(seen->near_her[2]), double(seen->all[0]), double(seen->all[1]), double(seen->all[2]));
+		char all[544];
+		std::snprintf(all, sizeof(all), "{\"t\":\"light\",%s\"ambient\":[%.2f,%.2f,%.2f],\"ambientSrc\":\"%s\"%s}", s, double(even[0]), double(even[1]), double(even[2]),
+			seen ? "none" : "local", shows);
 		return all;
 	}
 }

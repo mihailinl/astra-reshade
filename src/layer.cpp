@@ -7,6 +7,7 @@
 #include "pretone_rules.h"
 #include "provider.h"
 #include "ring.h"
+#include "seen.h"
 #include "tone.h"
 #include "upscaler.h"
 #include "wait_rules.h"
@@ -53,6 +54,7 @@ namespace layer
 		view::Pose g_host;
 		float g_hostNear = 0.1f, g_hostFar = 0.0f;
 		float g_shadow = 0.0f;
+		std::atomic<float> g_engineDark{0.0f};
 
 		wchar_t g_name[128] = L"Local\\astra-frame", g_path[260] = L"Z:\\dev\\shm\\astra-frame";
 		bool g_named = false; // no hello yet: nothing to map
@@ -983,12 +985,19 @@ namespace layer
 				}
 			}
 			float values[frame_meta::kTexels * 4];
+			v.engine_dark = g_engineDark;
 			frame_meta::pack(v, values);
 			const double t2 = now_ms();
 			commit(runtime, cmd, next, values);
 			g_tCommit.add(now_ms() - t2);
 			g_tRun.add(now_ms() - run_began);
 			log_uploads();
+		}
+
+		void on_finish_effects(effect_runtime *runtime, command_list *cmd, resource_view, resource_view)
+		{
+			if (!over_pass() && g_active && (g_hdrPass || !g_inPicture))
+				seen::after_effects(runtime, cmd, g_passFrame);
 		}
 
 		void on_reloaded_effects(effect_runtime *runtime)
@@ -1017,12 +1026,14 @@ namespace layer
 		{
 			runtime->get_command_queue()->wait_idle(); // her textures and upload buffers may be in a frame in flight
 			destroy_layers(runtime->get_device());
+			seen::destroy(runtime->get_device());
 		}
 	}
 
 	void install()
 	{
 		reshade::register_event<reshade::addon_event::reshade_begin_effects>(on_begin_effects);
+		reshade::register_event<reshade::addon_event::reshade_finish_effects>(on_finish_effects);
 		reshade::register_event<reshade::addon_event::reshade_reloaded_effects>(on_reloaded_effects);
 		reshade::register_event<reshade::addon_event::reshade_render_technique>(on_render_technique);
 		reshade::register_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_effect_runtime);
@@ -1576,6 +1587,11 @@ namespace layer
 		g_host = host;
 		g_hostNear = near_m > 0.0f ? near_m : 0.1f;
 		g_hostFar = far_m;
+	}
+
+	void set_engine_dark(float share)
+	{
+		g_engineDark = share;
 	}
 
 	void set_shadow(float strength)

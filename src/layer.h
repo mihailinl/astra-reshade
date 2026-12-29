@@ -106,6 +106,8 @@ namespace layer
 	/// How dark her shadow on the game's ground may be (0: none) - cast from her view from the sun, which the
 	/// engine sends while a sun lights her.
 	void set_shadow(float strength);
+	/// How far her engine darkens her by the picture itself (frame_meta::kSeen): the effect does the rest.
+	void set_engine_dark(float share);
 	/// The cam.id whose picture is waited for (up to wait_ms) before compositing; 0: none.
 	void expect_frame(unsigned long long cam_id);
 	/// How long to wait for that picture (ms; 0: never, re-project the newest instead). The overlay's slider.

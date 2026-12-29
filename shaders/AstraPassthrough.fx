@@ -45,6 +45,7 @@
 #define AstraLightTex ASTRA_SIZED(AstraLight_)
 #define AstraLightBlurTex ASTRA_SIZED(AstraLightBlur_)
 #define AstraLightMeanTex ASTRA_SIZED(AstraLightMean_)
+#define AstraSeenAtTex ASTRA_SIZED(AstraSeenAt_)
 #define AstraLightWTex ASTRA_SIZED(AstraLightW_)
 #define AstraHerDepthTex ASTRA_SIZED(AstraHerDepth_)
 #define AstraHerDepthPrevTex ASTRA_SIZED(AstraHerDepthPrev_)
@@ -93,6 +94,11 @@ texture AstraLightBlurTex { Width = BUFFER_WIDTH / 32; Height = BUFFER_HEIGHT / 
 sampler sAstraLightBlur { Texture = AstraLightBlurTex; AddressU = CLAMP; AddressV = CLAMP; };
 texture AstraLightMeanTex { Width = 1; Height = 1; Format = RGBA16F; };
 sampler sAstraLightMean { Texture = AstraLightMeanTex; MinFilter = POINT; MagFilter = POINT; };
+// what the picture shows around her, for her engine (light.seen, seen.cpp reads it back): the light at 64 x 36 points of the
+// picture where she is (a: 1), and out of them two colours - around her (a: 0, she is not in the picture), the whole mean
+texture AstraSeenAtTex { Width = 64; Height = 36; Format = RGBA16F; };
+sampler sAstraSeenAt { Texture = AstraSeenAtTex; MinFilter = POINT; MagFilter = POINT; };
+texture AstraSeenTex { Width = 2; Height = 1; Format = RGBA32F; };
 #ifdef ASTRA_GAME_UI
 texture AstraGameUiTex : ASTRA_GAME_UI;
 sampler sAstraGameUi { Texture = AstraGameUiTex; AddressU = CLAMP; AddressV = CLAMP; };
@@ -149,6 +155,7 @@ static const int AstraFrameMotion = 22;
 static const int AstraFrameHerMoved = 23;
 static const int AstraFrameTouch = 24;
 static const int AstraFrameBloom = 25;
+static const int AstraFrameSeen = 26;
 #define ASTRA_FRAME(i) tex2Dfetch(sAstraFrame, int2(i, 0))
 // drawn into the game's upscaler's input (before its antialiasing): each pixel is ONE sample of the frame, at its centre
 // moved by the upscaler's jitter, and the upscaler averages the samples over frames
@@ -174,6 +181,8 @@ static const int AstraFrameBloom = 25;
 // its image (texels)
 #define AstraBloom (ASTRA_FRAME(AstraFrameBloom).x > 0.5)
 #define AstraBloomDiv ASTRA_FRAME(AstraFrameBloom).y
+// how far her engine darkens her by the picture itself (light.seen): this effect then does not
+#define AstraEngineDark ASTRA_FRAME(AstraFrameSeen).x
 #define AstraBloomSize ASTRA_FRAME(AstraFrameBloom).zw
 // she is drawn this frame
 #define AstraActive (ASTRA_FRAME(AstraFramePlanes).w > 0.5)
@@ -968,14 +977,17 @@ float night_keep(float lum, float mean)
 	return lerp(1.0, NightKeep, dark);
 }
 
-/// Her own shading stays; the game's local light darkens and tints her a little, its grade colours her, its fog too.
+/// Her own shading stays; the game's local light darkens and tints her a little (for an engine that does not do it by
+/// itself: AstraEngineDark), its grade colours her, its fog too.
 float3 relight(float3 c, float2 uv, float z)
 {
 	const float3 L = light_near(uv, z);
 	const float lum = luma(L);
 	const float gain = clamp(lum / LightReference, 0.42, max(LightGainMax, 1.0)); // the darkening is never capped
 	const float3 M = tex2Dfetch(sAstraLightMean, int2(0, 0)).rgb;
-	c = lerp(c, c * gain * light_tint(L, lum, M), LightMatch) * night_keep(lum, luma(M));
+	// (an engine that is told what the picture shows - light.seen - has drawn her so already)
+	const float3 dark = lerp(c, c * gain * light_tint(L, lum, M), LightMatch) * night_keep(lum, luma(M));
+	c = lerp(dark, c, saturate(AstraEngineDark));
 	const float3 grade = clamp(lerp(1.0, M / max(luma(M), 1e-3), 0.6), 0.6, 1.6);
 	// before a tonemapper the game's own grade colours her
 	c = lerp(c, c * grade, AstraHdr ? 0.0 : GradeMatch);
@@ -1219,6 +1231,27 @@ float4 PS_HerDepth(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 float4 PS_HerDepthKeep(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
 	return tex2Dfetch(sAstraHerDepth, int2(0, 0));
+}
+
+/// What her engine is told of the picture (light.seen): the light on her (light_near) at each point where she shows...
+float4 PS_SeenAt(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+	const float4 at = tex2Dlod(sAstraHerAt, float4(uv, 0, 0));
+	if (at.w > 0.5 && at.z > HER_DEPTH_NEAR && at.z < 1e8)
+		return float4(light_near(uv, at.z), 1.0);
+	return 0.0;
+}
+
+/// ... and their mean, beside the whole picture's.
+float4 PS_Seen(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+	if (pos.x > 1.0)
+		return float4(tex2Dfetch(sAstraLightMean, int2(0, 0)).rgb, 1.0);
+	float4 sum = 0.0;
+	for (int y = 0; y < AstraCounts.z; ++y)
+		for (int x = 0; x < AstraCounts.y; ++x)
+			sum += tex2Dfetch(sAstraSeenAt, int2(x, y));
+	return sum.a > 0.5 ? float4(sum.rgb / sum.a, 1.0) : 0.0;
 }
 
 void PS_HerAt(float4 pos : SV_Position, float2 uv : TEXCOORD, out float4 outAt : SV_Target0, out float2 outMask : SV_Target1)
@@ -1835,6 +1868,18 @@ technique AstraPassthrough < enabled = true; ui_tooltip = "Astra, drawn by her e
 		VertexShader = PostProcessVS;
 		PixelShader = PS_HerDepthKeep;
 		RenderTarget = AstraHerDepthPrevTex;
+	}
+	pass SeenAt // what the picture shows around her, for her engine
+	{
+		VertexShader = PostProcessVS;
+		PixelShader = PS_SeenAt;
+		RenderTarget = AstraSeenAtTex;
+	}
+	pass Seen
+	{
+		VertexShader = PostProcessVS;
+		PixelShader = PS_Seen;
+		RenderTarget = AstraSeenTex;
 	}
 	pass MaskSteady
 	{

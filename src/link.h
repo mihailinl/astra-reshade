@@ -52,6 +52,9 @@ namespace enginelink
 	float &size();
 	/// Show her at all (the overlay's checkbox).
 	bool &enabled();
+	/// Her engine darkens her by what the picture shows, where it can (`light.seen`); off: the effect does, as for an older
+	/// engine. ReShade.ini [ASTRA] EngineLight, for comparing the two.
+	bool &engine_light();
 
 	struct Stats
 	{
