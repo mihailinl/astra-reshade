@@ -2,10 +2,11 @@
 """docs/walk-rules.json against the runners' own walking code (AstraUE's main.lua, the REDengine games' follow.hpp and
 what each of them sets): every rule is followed, or differs here with its reason, or is said here to be missing.
 
-docs/walk-rules.json is a copy; astra-bepinex holds the source. With that repository beside this one (or in
-ASTRA_BEPINEX_DIR) the copy is compared with its main; without it that part is skipped.
+docs/walk-rules.json is a copy, and so are docs/walk-routes.json and tests/walk_routes.py (its tools/walk_routes.py);
+astra-bepinex holds the source. With that repository beside this one (or in ASTRA_BEPINEX_DIR) the copies are compared
+with its main; without it that part is skipped.
 
-    tests/walk_rules_test.py [repo root] [--write]      --write: take the source's file
+    tests/walk_rules_test.py [repo root] [--write]      --write: take the source's files
 """
 import json
 import os
@@ -15,7 +16,7 @@ import sys
 
 ARGS = [a for a in sys.argv[1:] if a != "--write"]
 HERE = ARGS[0] if ARGS else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-COPY = os.path.join(HERE, "docs", "walk-rules.json")
+COPIES = {"docs/walk-rules.json": "docs/walk-rules.json", "docs/walk-routes.json": "docs/walk-routes.json", "tests/walk_routes.py": "tools/walk_routes.py"}
 failed = 0
 
 
@@ -194,26 +195,27 @@ def compare(rules):
                 fail(f"{what} is {want} {rule['unit']}, {have:g} here: follow it, or say why not in the differences")
 
 
-def source():
-    """The source's file on astra-bepinex's main; None: that repository is not here, or has none yet."""
+def source(name):
+    """The source's file `name` on astra-bepinex's main; None: that repository is not here, or has none yet."""
     where = os.environ.get("ASTRA_BEPINEX_DIR")
     if not where:
         git = subprocess.run(["git", "-C", HERE, "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
         where = os.path.join(os.path.dirname(os.path.dirname(git.stdout.strip())), "astra-bepinex") if git.returncode == 0 else ""
     if not os.path.isdir(where):
         return None
-    shown = subprocess.run(["git", "-C", where, "show", "origin/main:docs/walk-rules.json"], capture_output=True)
+    shown = subprocess.run(["git", "-C", where, "show", "origin/main:" + name], capture_output=True)
     return shown.stdout.decode("utf-8").replace("\r\n", "\n") if shown.returncode == 0 else None
 
 
-theirs = source()
-if theirs is None:
-    print("walk rules: no astra-bepinex with the source here, the copy is not compared (ASTRA_BEPINEX_DIR)")
-elif "--write" in sys.argv:
-    with open(COPY, "w", encoding="utf-8", newline="\n") as f:
-        f.write(theirs)
-elif read("docs/walk-rules.json") != theirs:
-    fail("docs/walk-rules.json is not astra-bepinex's: tests/walk_rules_test.py --write takes it")
+for copy, name in COPIES.items():
+    theirs = source(name)
+    if theirs is None:
+        print(f"walk rules: no astra-bepinex with {name} here, {copy} is not compared (ASTRA_BEPINEX_DIR)")
+    elif "--write" in sys.argv:
+        with open(os.path.join(HERE, copy), "w", encoding="utf-8", newline="\n") as f:
+            f.write(theirs)
+    elif read(copy) != theirs:
+        fail(f"{copy} is not astra-bepinex's: tests/walk_rules_test.py --write takes it")
 found = json.loads(read("docs/walk-rules.json"))["rules"]
 compare(found)
 print(f"walk rules: {len(found)} rules, {len(RUNNERS)} games, {failed} bad")
