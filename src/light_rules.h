@@ -5,7 +5,7 @@
 // A provider here knows its sun and no more: neither the sky's colour nor a room's lamps can be read from these games.
 // Said alone, a sun makes her engine fill the rest with her light on the DESKTOP: the colour her owner set there tinted
 // her in every game, and a level with no sun lit her as the desktop does, or as the last sun left her. So the message is
-// whole (`ambientSrc`): the sun, if there is one, over an even white light. How dark the place is comes from the game's
+// whole (`ambientSrc`): the sun, if there is one, over an even light, white but for a moonlit night's. How dark the place is comes from the game's
 // own picture, in the effect (relight): it is the one measure every game gives, lamps and all.
 #include "provider_core.h"
 #include <algorithm>
@@ -25,6 +25,21 @@ namespace light_rules
 		return std::clamp((up + kHorizon) / (2.0f * kHorizon), 0.0f, 1.0f);
 	}
 
+	/// The colour of the even light, of luma 1: white, but by the moon - a weak light colder than white, where it reaches
+	/// her - the moon's own. A moonlit night is blue all over, in its shades too, and she stood cream-coloured in it.
+	inline void even_colour(const provider::Light *sun, float over, float out[3])
+	{
+		out[0] = out[1] = out[2] = kEven;
+		if (!sun || sun->color[2] <= sun->color[0])
+			return;
+		const float m = std::max({sun->color[0], sun->color[1], sun->color[2], 1e-6f});
+		const float y = std::max(0.2126f * sun->color[0] + 0.7152f * sun->color[1] + 0.0722f * sun->color[2], 1e-6f);
+		const float weak = std::clamp((0.5f - sun->intensity * m) / 0.25f, 0.0f, 1.0f); // all of it at a moon's 0.25, none by day
+		const float share = weak * over * std::clamp(sun->visible, 0.0f, 1.0f);
+		for (int i = 0; i < 3; ++i)
+			out[i] = kEven * (1.0f + share * (std::min(sun->color[i] / y, 1.5f) - 1.0f));
+	}
+
 	/// The message. `sun`: what the provider said, while it is fresh; null: no sun is known.
 	inline std::string light_json(const provider::Light *sun)
 	{
@@ -37,8 +52,10 @@ namespace light_rules
 				double(sun->toward[0]), double(sun->toward[1]), double(sun->toward[2]), double(sun->color[0] / m), double(sun->color[1] / m),
 				double(sun->color[2] / m), double(sun->intensity * m), double(sun->visible * over));
 		}
+		float even[3];
+		even_colour(sun, over, even);
 		char all[384];
-		std::snprintf(all, sizeof(all), "{\"t\":\"light\",%s\"ambient\":[%.1f,%.1f,%.1f],\"ambientSrc\":\"local\"}", s, double(kEven), double(kEven), double(kEven));
+		std::snprintf(all, sizeof(all), "{\"t\":\"light\",%s\"ambient\":[%.2f,%.2f,%.2f],\"ambientSrc\":\"local\"}", s, double(even[0]), double(even[1]), double(even[2]));
 		return all;
 	}
 }

@@ -1356,7 +1356,7 @@ static void test_feet_rules()
 /// The world's light her engine is told: always whole, so nothing of her desktop's light is left in a game.
 static void test_light_rules()
 {
-	const std::string even = "\"ambient\":[1.0,1.0,1.0],\"ambientSrc\":\"local\"}";
+	const std::string even = "\"ambient\":[1.00,1.00,1.00],\"ambientSrc\":\"local\"}";
 	CHECK(light_rules::light_json(nullptr) == "{\"t\":\"light\"," + even); // no sun known, or it went stale: no sun, not the last one
 	provider::Light l;
 	l.toward[0] = 0.0f, l.toward[1] = 0.8f, l.toward[2] = 0.6f;
@@ -1369,6 +1369,23 @@ static void test_light_rules()
 	CHECK(std::fabs(light_rules::over_horizon(0.0f) - 0.5f) < 1e-6f);
 	l.toward[1] = -0.8f;
 	CHECK(light_rules::light_json(&l) == light_rules::light_json(nullptr));
+	// by the moon the even light is the moon's, as bright as before; only where the moon reaches her, and never by day
+	provider::Light moon;
+	moon.color[0] = 0.62f, moon.color[1] = 0.72f, moon.color[2] = 1.0f;
+	moon.intensity = 0.25f, moon.visible = 1.0f;
+	float e[3];
+	light_rules::even_colour(&moon, 1.0f, e);
+	CHECK(e[2] > 1.3f && e[0] < 0.9f && std::fabs(0.2126f * e[0] + 0.7152f * e[1] + 0.0722f * e[2] - 1.0f) < 0.01f);
+	const auto white = [&e] { return e[0] == 1.0f && e[1] == 1.0f && e[2] == 1.0f; };
+	moon.visible = 0.0f;
+	light_rules::even_colour(&moon, 1.0f, e);
+	CHECK(white()); // under a roof
+	moon.visible = 1.0f, moon.intensity = 1.0f;
+	light_rules::even_colour(&moon, 1.0f, e);
+	CHECK(white()); // a cold day
+	moon.intensity = 0.25f, moon.color[2] = 0.3f;
+	light_rules::even_colour(&moon, 1.0f, e);
+	CHECK(white()); // a low, weak sun
 }
 
 /// Lines the AstraUE Lua mod really wrote (tests/astraue_tests.lua against a stub of UE4SS): every one must parse.

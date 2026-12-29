@@ -104,7 +104,7 @@ reads the game's sun (its main `DirectionalLightComponent`), sent as `astra_prov
 is asked by eight rays from points up both her sides.
 
 **Her light is one rule in every game.** Her engine is told a whole light (`src/light_rules.h`): the provider's sun while
-it is over the horizon, over an even white light, so nothing of her light on the desktop is left in a game, and a game
+it is over the horizon, over an even light (white; by a moon that reaches her, the moon's colour), so nothing of her light on the desktop is left in a game, and a game
 with no sun to read is no exception. How dark the place is, lamps and all, comes from the game's own picture: the effect
 darkens and tints her by what is around her (`Match the game's lighting`), and further in a very dark scene (`Dark night`).
 
