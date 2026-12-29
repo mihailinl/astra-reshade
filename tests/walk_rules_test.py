@@ -66,8 +66,14 @@ class Runner:
 UE = "runners/unreal/AstraUE/Scripts/main.lua"
 UE_NAMES = {
     "Follow.KeepDistance": "KEEP", "Follow.FollowStart": "FOLLOW_START", "Follow.TeleportDistance": "TELEPORT",
-    "Follow.RoamRadius": "ROAM_RADIUS", "Follower.CatchUpPerUnit": "CATCH_UP_PER_M", "Follower.WalkUpPerUnit": "WALK_UP_PER_M",
-    "Headway.TeleportAfter": "STUCK_SECONDS",
+    "Follow.RoamRadius": "ROAM_RADIUS", "Follower.CatchUpPerUnit": "CATCH_UP_PER_M",
+    "Headway.TeleportAfter": "STUCK_SECONDS", "HurryLaw.Most": "HURRY", "RoomLaw.OfFar": "SET_OF_FAR",
+    "StandLaw.PauseShortest": "STAND_MIN", "StandLaw.PauseLongest": "STAND_MAX",
+    "StandLaw.WalkUpSlowest": "WALK_UP", "StandLaw.WalkUpPerUnit": "WALK_UP_PER_M", "StandLaw.WalkUpFastest": "WALK_UP_TOP",
+    "StandLaw.WalkUpFarFastest": "WALK_UP_FAR_TOP",
+    "StandLaw.LensIn": "PICTURE_IN", "StandLaw.LensNear": "PICTURE_NEAR", "StandLaw.LensHides": "PICTURE_HIDES",
+    "StandLaw.LensClear": "PICTURE_CLEAR", "StandLaw.FramedPart": "FRAME_PART", "StandLaw.FramedLeast": "FRAME_LEAST",
+    "StandLaw.FramedMost": "FRAME_MOST", "RestLaw.Waves": "WAVE_SECONDS", "RestLaw.Face": "LENS_FACE", "RestLaw.Eyes": "LENS_EYES",
     "RestLaw.After": "AFK_AFTER", "RestLaw.Turned": "AFK_TURN", "RestLaw.Stepped": "AFK_STEP", "RestLaw.Every": "REST_EVERY",
     "RestLaw.Shortest": "REST_MIN", "RestLaw.Longest": "REST_MAX", "RestLaw.PlayFor": "PLAY_SECONDS",
     "RestLaw.VisitFor": "VISIT_SECONDS", "RestLaw.Still": "REST_STILL", "RestLaw.GetUp": "REST_UP",
@@ -96,13 +102,19 @@ def unreal(rule):
     return value / 100 if value is not None and unit.startswith("m") else value
 
 
-# ---- REDengine: metres; follow.hpp's numbers, and those a game sets itself
+# ---- REDengine: metres; the common headers' numbers, and those a game sets itself
 
 RED = "runners/redengine/common/follow.hpp"
+RED_RESTS = ("runners/redengine/common/rest.hpp", "runners/redengine/common/rest_places.hpp")
 RED_NAMES = {
     "Follow.KeepDistance": "KEEP", "Follow.FollowStart": "FOLLOW_START", "Follow.TeleportDistance": "TELEPORT",
-    "Follow.RoamRadius": "ROAM_RADIUS", "Follower.CatchUpPerUnit": "CATCH_UP_PER_M", "Follower.WalkUpPerUnit": "WALK_UP_PER_M",
-    "Headway.TeleportAfter": "STUCK_TIME",
+    "Follow.RoamRadius": "ROAM_RADIUS", "Follower.CatchUpPerUnit": "CATCH_UP_PER_M",
+    "Headway.TeleportAfter": "STUCK_TIME", "HurryLaw.Most": "HURRY", "RoomLaw.OfFar": "SIZE_OF_FAR",
+    "StandLaw.PauseShortest": "STAND_SHORTEST", "StandLaw.PauseLongest": "STAND_LONGEST",
+    "StandLaw.WalkUpSlowest": "WALK_UP", "StandLaw.WalkUpPerUnit": "WALK_UP_PER_M", "StandLaw.WalkUpFrom": "WALK_UP_NEAR",
+    "StandLaw.WalkUpFastest": "WALK_UP_TOP", "StandLaw.WalkUpFarFastest": "WALK_UP_FAR_TOP",
+    "StandLaw.FramedAfter": "WATCHES", "StandLaw.FramedPart": "PICTURE", "StandLaw.FramedLeast": "PICTURE_LEAST",
+    "StandLaw.FramedMost": "PICTURE_MOST", "RestLaw.Waves": "WAVES_FOR", "RestLaw.Far": "FAR_OFF",
 }
 # What a game's own code sets over them: its ini's key (the default there).
 RED_SETS = {
@@ -120,7 +132,11 @@ def redengine(game):
         }.get(name)
         if literal:
             return number(text, literal)
-        constants = cpp_constants(text)
+        # Her rests are in headers of their own, and a name there may be another number in follow.hpp (LENS_FAR).
+        rests = {}
+        for header in RED_RESTS:
+            rests.update(cpp_constants(read(header)))
+        constants = {**cpp_constants(text), **rests} if name.startswith("RestLaw.") else {**rests, **cpp_constants(text)}
         sets = read(game)
         if name == "GaitLaw.RunTop":
             # The fastest she ever goes: her top speed, and what she may go over it after a player who outruns her.
@@ -135,25 +151,23 @@ def redengine(game):
 
 
 # What is not here yet. A rule that has come is taken off its list, or the test fails.
-SIZE = {"HurryLaw.Most", "RoomLaw.OfFar"}  # her pace and her distances at a size the player set
-RESTS = {"RestLaw." + n for n in (
-    "After Turned Stepped RestChance OwnChance LeanChance Every Shortest Longest OwnAfter OwnEvery CameraChance VisitWaits "
-    "PlayFor VisitFor LieChance LieRoom Still GetUp GetUpLying LeaveLens LensOff LensFar LensTilt LensLow Crown LensSees "
-    "WallBack WallWithin WallFlat WallChance Far").split()}
+HELD = {"RestLaw.HeldSize", "RestLaw.HeldNear"}  # what the player holds before the lens is no wall
+CARRIED = {"RestLaw.FloorStands", "RestLaw.FloorStill"}  # a visit to the lens on a floor that carries her (a ship)
+PICTURE = {"RestLaw.LensStep", "RestLaw.LensPart", "StandLaw.ChestSitting", "StandLaw.ChestStanding"}  # how much of the picture counts, and a step farther where she has no room
 
 RUNNERS = [
     Runner("Unreal", unreal, {
         "GaitLaw.RunTop": (5.2, "many of these games' players run at 6 m/s and more; beside one who does not, she keeps to 4 (JOG). Not settled: how fast after one who runs on for long"),
-    }, SIZE),
+    }, HELD | CARRIED),
     Runner("Cyberpunk 2077", redengine("runners/redengine/cyberpunk/src/core.cpp"), {
         "GaitLaw.RunTop": (5.2, "V sprints at 6.5 m/s; beside V who does not, she keeps to 4 (Jog)"),
         "Follower.RunOff": (4.5, "V's ordinary pace is 3.5 m/s: at 2.5 she ran after his every step"),
         "Follow.RoamRadius": (4, "to be 5 with the next release: no reason for it is known"),
-    }, SIZE | RESTS),
+    }, HELD | CARRIED | PICTURE),
     Runner("The Witcher 3", redengine("runners/redengine/witcher3/src/astra_w3.cpp"), {
         "GaitLaw.RunTop": (5.2, "as in Cyberpunk 2077: Geralt sprints at 8 m/s"),
         "Follower.RunOff": (4.5, "Geralt jogs at 3.5 m/s: at 2.5 she ran after his every step"),
-    }, SIZE | RESTS),
+    }, HELD | CARRIED | PICTURE),
 ]
 
 
