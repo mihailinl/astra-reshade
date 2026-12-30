@@ -1,7 +1,7 @@
 // tests/follow_tests.cpp - her walk beside the player (runners/redengine/common/follow.hpp), played through: a slow
 // stroll about a player who stands, a walk after one who has only just set off, a trot after one who goes on, a run
 // only after one who runs, and a stop short of his personal space.
-#include "../runners/redengine/common/follow.hpp"
+#include "../runners/redengine/common/asks.hpp"
 #include "../runners/redengine/common/rest_places.hpp"
 
 #include <cstdio>
@@ -57,19 +57,23 @@ struct World
 	}
 };
 
-/// A parked car between them, asked about as core.cpp asks the game: spots four times a second, her way five times.
+/// A parked car between them, asked about as the games are asked (common/asks.hpp).
 struct Yard
 {
 	double cx = 0, cy = 0, hx = 1.0, hy = 2.35; // the car: its middle, its half sizes
-	Trail trail;
-	double spots_in = 0, way_in = 0, stuck = 0, wx = 0, wy = 0, inside = 0, touching = 0;
-	int lines = 0, most = 0; // line tests in one search
-	Way way = Way::Straight;
+	Asks asks;
+	double t = 0;
+	mutable int lines = 0;
+	int most = 0; // line tests in one frame
 
 	bool car(double x, double y, double round) const { return std::fabs(x - cx) < hx + round && std::fabs(y - cy) < hy + round; }
+	bool knows(double, double, double) const { return true; }
+	bool free(double x, double y, double, bool) const { return !car(x, y, 0.3); }
+	In in(double x, double y, double, bool walks, bool) const { return car(x, y, walks ? 0.1 : 0.3) ? In::Body : In::Nothing; }
 	/// The straight line at the height of her knees and chest: the car is 1.5 m high.
 	bool clear(double x0, double y0, double z0, double x1, double y1, double z1) const
 	{
+		++lines;
 		for (int i = 0; i <= 400; ++i)
 		{
 			const double k = i / 400.0;
@@ -78,42 +82,14 @@ struct Yard
 		}
 		return true;
 	}
-	void ask(Her &s, Player &p, double dt)
+	/// One frame of hers here.
+	void walk(Her &s, const Player &p, const Motion &m, double dt)
 	{
-		auto line = [&](double x0, double y0, double z0, double x1, double y1, double z1) { return ++lines, clear(x0, y0, z0, x1, y1, z1); };
-		trail.add(p.x, p.y, p.z, dt, line);
-		spots_in -= dt, way_in -= dt;
-		if (spots_in <= 0)
-		{
-			spots_in = 0.25;
-			double nx, ny;
-			nominal_spot(s, p, nx, ny);
-			auto is_free = [&](double x, double y) { return !car(x, y, 0.3) && clear(p.x, p.y, p.z, x, y, p.z); };
-			p.has_free_spot = !is_free(nx, ny) && free_spot_around(s, p, is_free, p.free_x, p.free_y);
-			p.her_blocked = car(s.x, s.y, s.speed > 0.2 ? 0.1 : 0.3);
-			p.has_out = p.her_blocked && way_out(s, [&](double x, double y) { return !car(x, y, 0.3); },
-				[&](double x0, double y0, double x1, double y1) { return clear(x0, y0, s.z, x1, y1, s.z); }, p.out_x, p.out_y);
-		}
-		p.way_stuck = p.her_blocked && !p.has_out &&
-			!clear(s.x, s.y, s.z, p.has_free_spot ? p.free_x : p.x, p.has_free_spot ? p.free_y : p.y, p.z);
-		p.has_way = false;
-		if (p.her_blocked)
-			return;
-		const bool on_way = std::hypot(s.goal_x - s.x, s.goal_y - s.y) > 0.3;
-		if (!on_way)
-			way = Way::Straight, stuck = 0;
-		else if (way_in <= 0)
-		{
-			way_in = 0.2;
-			lines = 0;
-			way = find_way(s.x, s.y, s.z, s.goal_x, s.goal_y, p.z, trail, line, way == Way::Around, wx, wy, p.z, wx, wy);
-			most = std::max(most, lines);
-		}
-		stuck = on_way && way == Way::None ? stuck + dt : 0;
-		if (on_way && way != Way::Straight)
-			p.has_way = true, p.way_x = way == Way::Around ? wx : s.x, p.way_y = way == Way::Around ? wy : s.y;
-		if (stuck > STUCK_TIME)
-			p.way_stuck = true, stuck = 0, way = Way::Straight;
+		Player now = p; // the game's answers are this frame's
+		t += dt, lines = 0;
+		asks.ask(s, now, dt, static_cast<uint64_t>(std::llround((t + 1) * 1000)), *this);
+		most = std::max(most, lines);
+		step(s, now, m, dt, 0);
 	}
 };
 
@@ -1019,6 +995,54 @@ static void rests(Player cp, Player w3)
 	turned(cp, w3);
 }
 
+// a mod had her and gives her back (take_over): in her stride toward him she goes on with him, any other way she comes to
+// stand where she is; and the game's own numbers for being put beside him
+static void given_back(const Player &cp)
+{
+	const double dt = 1 / 60.0;
+	for (double way : { 0.0, 180.0 }) // toward him, away
+		for (double pace : { 0.0, 1.4, 3.0 })
+		{
+			Her s;
+			Motion m;
+			Player p = cp;
+			for (int i = 0; i < 60; ++i)
+				step(s, p, m, dt);
+			p.x = 40; // meanwhile he has gone on, and she with the mod
+			const double x = 34, vx = pace * std::cos(way * PI / 180);
+			take_over(s, p, x, 0, 0, way, vx, 0);
+			const int puts = s.puffs_out;
+			double jolt = 0, was = pace, went = 0;
+			for (int i = 0; i < 180; ++i)
+			{
+				step(s, p, m, dt);
+				jolt = std::max(jolt, std::fabs(s.speed - was)), was = s.speed;
+				if (i < 60)
+					went = s.x - x;
+			}
+			CHECK(s.puffs_out == puts, "given back at %.1f m/s, %.0f deg: put elsewhere", pace, way);
+			CHECK(jolt < 0.2, "given back at %.1f m/s, %.0f deg: her pace jumped by %.2f", pace, way, jolt);
+			CHECK(way != 0 || pace == 0 || went > 0.8, "given back at %.1f m/s toward him: %.2f m in a second", pace, went);
+			CHECK(way == 0 || std::fabs(went) < 2, "given back at %.1f m/s away from him: %.2f m on", pace, went);
+		}
+	// 25 m off: put beside him where the game says 20, not where it says 60; and not for how high he is while he climbs
+	for (double teleport : { 20.0, 60.0 })
+		for (bool climbs : { false, true })
+		{
+			Her s;
+			Motion m;
+			Player p = cp;
+			p.teleport = teleport;
+			for (int i = 0; i < 60; ++i)
+				step(s, p, m, dt);
+			const int puts = s.puffs_out;
+			(climbs ? p.z : p.x) = climbs ? 12 : 25, p.off_ground = climbs;
+			for (int i = 0; i < 120; ++i)
+				step(s, p, m, dt, 0);
+			CHECK((s.puffs_out > puts) == (!climbs && teleport < 25), "%s, put beside him past %.0f m: %d times", climbs ? "he climbs 12 m" : "25 m off", teleport, s.puffs_out - puts);
+		}
+}
+
 int main()
 {
 	// the walk up to him: slow near him, a brisk walk to 6 m, faster past it, a jog at most (the same numbers as Unity's)
@@ -1261,7 +1285,7 @@ int main()
 					if (along)
 						std::swap(yard.hx, yard.hy);
 					for (double t = 0; t < 6; t += dt)
-						yard.ask(s, p, dt), step(s, p, m, dt, 0);
+						yard.walk(s, p, m, dt);
 					yard.cx = p.x, yard.cy = p.y + yard.hy + 1.2; // ...parked right before him
 					if (yard.car(s.x, s.y, 0.5))
 						continue; // on her: another test's business
@@ -1281,7 +1305,7 @@ int main()
 								p.x += dx / d * go, p.y += dy / d * go;
 						}
 						p.z = yard.car(p.x, p.y, 0) ? 1.5 : 0;
-						yard.ask(s, p, dt), step(s, p, m, dt, 0);
+						yard.walk(s, p, m, dt);
 						inside += yard.car(s.x, s.y, -0.15) ? dt : 0;
 					}
 					++runs, puffs += s.teleports - put, most = std::max(most, yard.most);
@@ -1289,7 +1313,7 @@ int main()
 					CHECK(inside < 1.0, "over %d along %d: she was in the car for %.2f s", over, along, inside);
 					CHECK(std::hypot(p.x - s.x, p.y - s.y) < 6.5, "over %d along %d: %.1f m off", over, along, std::hypot(p.x - s.x, p.y - s.y));
 				}
-	std::printf("a car between them: %d runs, put beside him %d times; a search took %d lines at most\n", runs, puffs, most);
+	std::printf("a car between them: %d runs, put beside him %d times; a frame took %d lines at most\n", runs, puffs, most);
 	CHECK(puffs == 0, "a car between them: put beside him %d times in %d runs", puffs, runs);
 	// his trail: a jump on open ground leaves it whole, a car he went over or a roof he stays on starts it over
 	for (double pace : { 1.5, 3.5 })
@@ -1314,6 +1338,7 @@ int main()
 			CHECK((fx < 1) == (what == 0), "pace %.1f, case %d: the trail begins at %.1f of %.1f m", pace, what, fx, x);
 		}
 	gathers();
+	given_back(cp);
 	sizes(cp, w3);
 	rests(cp, w3);
 	std::printf(g_fail ? "follow tests: %d bad\n" : "follow tests: ok, %d bad\n", g_fail);

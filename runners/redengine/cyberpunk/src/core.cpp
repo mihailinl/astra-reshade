@@ -40,6 +40,7 @@
 #include "../../common/astra_addon.hpp"
 #include "../../common/feet_ground.hpp"
 #include "../../common/follow.hpp"
+#include "../../common/asks.hpp"
 #include "../../common/rest_places.hpp"
 #include "../../common/health_rules.hpp"
 #include "../../common/link_facts.hpp"
@@ -595,7 +596,7 @@ astra::follow::PuffsSeen g_puffs; // her teleport's puffs the engine was told of
 double g_ground = NAN;
 ULONGLONG g_ground_at = 0;
 astra::follow::Motion g_motion;
-astra::follow::Trail g_trail; // where V walked: a way around for her
+astra::follow::Asks g_asks; // her spot, her way: what the game is asked and when
 ULONGLONG g_status_at = 0;
 // The tick's clock (seconds) last tick: the game's simulation time, else the performance counter (tick_clock).
 double g_last_clock = -1;
@@ -1070,6 +1071,54 @@ bool spot_free(IScriptable *sq, double x, double y, double z, bool use_nav)
 		return true;
 	bool ok = false;
 	return on_navmesh(x, y, z, ok) || !ok;
+}
+
+// What her walk asks the game (common/asks.hpp).
+struct GameWorld
+{
+	IScriptable *sq;
+
+	bool knows(double x, double y, double z) const
+	{
+		bool ok = false;
+		return on_navmesh(x, y, z, ok);
+	}
+	bool free(double x, double y, double z, bool by_map) const { return spot_free(sq, x, y, z, by_map); }
+	// (the navmesh ends a shoulder's width short of a wall's foot: walking along it she is not in it yet)
+	astra::follow::In in(double x, double y, double z, bool walks, bool by_map) const
+	{
+		if (car_at(sq, x, y, z, walks ? 0.1 : 0.3))
+			return astra::follow::In::Body;
+		bool ok = false;
+		return by_map && !on_navmesh(x, y, z, ok, walks ? 0.8 : 0.35) && ok ? astra::follow::In::Wall : astra::follow::In::Nothing;
+	}
+	bool clear(double x0, double y0, double z0, double x1, double y1, double z1) const
+	{
+		return line_clear(sq, x0, y0, z0, x1, y1, z1);
+	}
+};
+
+// The log's word on what the answers changed.
+void say_asks()
+{
+	using astra::follow::Note;
+	for (int i = 0; i < g_asks.noted; ++i)
+	{
+		const Note &n = g_asks.notes[i];
+		switch (n.what)
+		{
+		case Note::SpotTaken: logf("her spot (%.2f %.2f) is blocked (a car, a wall): she takes (%.2f %.2f)", n.x, n.y, n.to_x, n.to_y); break;
+		case Note::SpotFree: logf("her spot is free again"); break;
+		case Note::InBody: logf("she stands in a car at (%.2f %.2f): she steps out", n.x, n.y); break;
+		case Note::InWall: logf("she stands in a wall at (%.2f %.2f): she steps out", n.x, n.y); break;
+		case Note::OutOfIt: logf("she stands free at (%.2f %.2f)", n.x, n.y); break;
+		case Note::OutBlocked: logf("  the way out to her spot is blocked: she is put there"); break;
+		case Note::WayStraight: logf("her way: straight"); break;
+		case Note::WayAround: logf("her way to (%.2f %.2f): around, via (%.2f %.2f)", n.x, n.y, n.to_x, n.to_y); break;
+		case Note::WayNone: logf("her way to (%.2f %.2f) from (%.2f %.2f): none found", n.x, n.y, n.to_x, n.to_y); break;
+		case Note::GivenUp: logf("no way to her goal for %.0f s: she is put at her spot", astra::follow::STUCK_TIME); break;
+		}
+	}
 }
 
 // debug: what stands at (x, y) between her feet and her head - a vertical ray per collision group (any hit, static or
@@ -4018,129 +4067,23 @@ void tick()
 			logf("placed ahead %.1f m: (%.2f %.2f %.2f)", g_set.place_ahead, g_her.x, g_her.y, g_her.z);
 		}
 	}
-	static bool car_on_her = false;
-	// her spot off parked cars and walls: asked 4 times a second, the answer kept between
-	if (g_set.free_spot && g_her.placed)
+	// her spot off parked cars and walls, her way around them (common/asks.hpp)
 	{
-		static ULONGLONG at = 0;
-		static bool has = false, blocked = false, out_blocked = false, has_out = false;
-		static double fx = 0, fy = 0, ox = 0, oy = 0;
-		// put elsewhere (a teleport) since the last answer: that answer is of the place she left - asked again now. Kept,
-		// it said "blocked, no way out" at her new place for up to 250 ms, and every frame of it put her elsewhere once
-		// more (2026-12-06)
-		static int asked_at = -1;
-		if (g_her.teleports != asked_at)
-			at = 0, asked_at = g_her.teleports;
-		if (now_ms >= at)
-		{
-			at = now_ms + 250;
-			double nx, ny;
-			astra::follow::nominal_spot(g_her, p, nx, ny);
-			bool nav_ok = false;
-			const bool use_nav = on_navmesh(p.x, p.y, p.z, nav_ok);
-			// a spot V does not see (a fence, a car between) is not hers: she would stand on its other side
-			auto is_free = [&](double x, double y) {
-				return spot_free(sq, x, y, p.z, use_nav) && line_clear(sq, p.x, p.y, p.z, x, y, p.z);
-			};
-			const bool was = has;
-			has = !is_free(nx, ny) && astra::follow::free_spot_around(g_her, p, is_free, fx, fy);
-			if (has && !was)
-				logf("her spot (%.2f %.2f) is blocked (a car, a wall): she takes (%.2f %.2f)", nx, ny, fx, fy);
-			else if (!has && was)
-				logf("her spot is free again");
-			// where she stands now: a car parked on her, a wall she was put in - she steps out even while he stands. Only
-			// what is UNDER her counts: a car between him and her is her way's business (around it). Counted as "blocked"
-			// it switched the way search off and she stepped out straight through that car (seen live 2026-12-06, cp-120).
-			// Walking, she may brush past a car's side or a wall's foot (the navmesh ends a shoulder's width short of
-			// it): only the car or the wall itself counts then. Counted, each brush stopped her, and with the car between
-			// her and her spot she was put there in a puff (2026-12-24).
-			const bool was_blocked = blocked, walks = g_her.speed > 0.2;
-			const bool in_car = car_at(sq, g_her.x, g_her.y, g_her.z, walks ? 0.1 : 0.3);
-			car_on_her = in_car;
-			bool here_ok = false;
-			blocked = in_car || (use_nav && !on_navmesh(g_her.x, g_her.y, g_her.z, here_ok, walks ? 0.8 : 0.35) && here_ok);
-			if (blocked != was_blocked)
-				logf(blocked ? "she stands in a %s at (%.2f %.2f): she steps out" : "she stands free%s at (%.2f %.2f)",
-					blocked ? in_car ? "car" : "wall" : "", g_her.x, g_her.y);
-			// she steps out to the nearest free place she can walk to; there is none, and her spot is across a car or a
-			// wall: she is put there instead
-			auto free_here = [&](double x, double y) { return spot_free(sq, x, y, g_her.z, use_nav); };
-			auto clear_here = [&](double x0, double y0, double x1, double y1) {
-				return line_clear(sq, x0, y0, g_her.z, x1, y1, g_her.z);
-			};
-			has_out = blocked && astra::follow::way_out(g_her, free_here, clear_here, ox, oy);
-			const bool was_out = out_blocked;
-			out_blocked = blocked && !has_out && !line_clear(sq, g_her.x, g_her.y, g_her.z, has ? fx : nx, has ? fy : ny, p.z);
-			if (out_blocked && !was_out)
-				logf("  the way out to her spot is blocked: she is put there");
-		}
-		p.has_free_spot = has, p.free_x = fx, p.free_y = fy;
-		p.her_blocked = blocked;
-		p.has_out = has_out, p.out_x = ox, p.out_y = oy;
-		if (out_blocked)
-			p.way_stuck = true;
-	}
-	// her way to her goal (where step() headed her last frame): straight if clear, else around - V's trail, a corner.
-	// None: she waits where she is, and after STUCK_TIME of it she is put at her spot, never walked through a car
-	g_trail.add(p.x, p.y, p.z, dt, [&](double x0, double y0, double z0, double x1, double y1, double z1) {
-		return line_clear(sq, x0, y0, z0, x1, y1, z1);
-	});
-	if (g_set.paths && g_her.placed && !p.her_blocked)
-	{
-		static ULONGLONG at = 0, stuck_since = 0;
-		static astra::follow::Way way = astra::follow::Way::Straight, said = astra::follow::Way::Straight;
-		static double wx = 0, wy = 0, gx = 0, gy = 0;
+		LARGE_INTEGER q0, q1, qf;
+		QueryPerformanceCounter(&q0);
+		g_asks.spots = g_set.free_spot != 0, g_asks.ways = g_set.paths != 0;
+		g_asks.ask(g_her, p, dt, now_ms, GameWorld{ sq });
+		QueryPerformanceCounter(&q1);
+		QueryPerformanceFrequency(&qf);
+		say_asks();
 		static double worst_ms = 0;
 		static ULONGLONG worst_said = 0;
-		const bool on_way = std::hypot(g_her.goal_x - g_her.x, g_her.goal_y - g_her.y) > 0.3;
-		if (!on_way)
-			way = astra::follow::Way::Straight, stuck_since = 0;
-		else if (now_ms >= at || std::hypot(g_her.goal_x - gx, g_her.goal_y - gy) > 1.0)
-		{
-			at = now_ms + 200;
-			gx = g_her.goal_x, gy = g_her.goal_y;
-			LARGE_INTEGER q0, q1, qf;
-			QueryPerformanceCounter(&q0);
-			auto clear = [&](double x0, double y0, double z0, double x1, double y1, double z1) {
-				return line_clear(sq, x0, y0, z0, x1, y1, z1);
-			};
-			const bool keep = way == astra::follow::Way::Around;
-			way = astra::follow::find_way(g_her.x, g_her.y, g_her.z, gx, gy, p.z, g_trail, clear, keep, wx, wy, p.z, wx, wy);
-			QueryPerformanceCounter(&q1);
-			QueryPerformanceFrequency(&qf);
+		if (g_asks.asked)
 			worst_ms = std::max(worst_ms, double(q1.QuadPart - q0.QuadPart) * 1000.0 / double(qf.QuadPart));
-			if (way != said)
-			{
-				said = way;
-				if (way == astra::follow::Way::Around)
-					logf("her way to (%.2f %.2f): around, via (%.2f %.2f)", gx, gy, wx, wy);
-				else
-					logf(way == astra::follow::Way::Straight ? "her way: straight" : "her way to (%.2f %.2f) from (%.2f %.2f): none found", gx, gy,
-						g_her.x, g_her.y);
-			}
-			if (way == astra::follow::Way::None)
-			{
-				if (!stuck_since)
-					stuck_since = now_ms;
-			}
-			else
-				stuck_since = 0;
-		}
-		if (on_way && way == astra::follow::Way::Around)
-			p.has_way = true, p.way_x = wx, p.way_y = wy;
-		else if (on_way && way == astra::follow::Way::None)
-			p.has_way = true, p.way_x = g_her.x, p.way_y = g_her.y;
-		if (stuck_since && now_ms - stuck_since > astra::follow::STUCK_TIME * 1000)
-		{
-			p.way_stuck = true;
-			stuck_since = 0;
-			way = astra::follow::Way::Straight;
-			logf("no way to her goal for %.0f s: she is put at her spot", astra::follow::STUCK_TIME);
-		}
 		if (now_ms >= worst_said && worst_ms > 0)
 		{
 			worst_said = now_ms + 10000;
-			logf("  her way: the slowest search of the last 10 s took %.2f ms", worst_ms);
+			logf("  her spot and way: the slowest search of the last 10 s took %.2f ms", worst_ms);
 			worst_ms = 0;
 		}
 	}
@@ -4154,7 +4097,7 @@ void tick()
 		p.half_wide = g_set.fov_horizontal ? fov * g_set.fov_scale / 2 :
 			std::atan(std::tan(p.half_tall * astra::follow::PI / 180.0) * picture_aspect(now_ms)) * 180.0 / astra::follow::PI;
 		p.rest_now = !(g_facts.ok[0] && g_facts.value[0] == kInCombat) && !(g_facts.ok[1] && g_facts.value[1] == 1) && !scene && !popup && !photo &&
-			!car_on_her && g_pet.phase == Pet::Phase::None;
+			!g_asks.in_body && g_pet.phase == Pet::Phase::None;
 		static ULONGLONG asked_at = 0;
 		static bool takes = false, waves = false;
 		if (now_ms >= asked_at && g_her.rest.away_for + 1 >= g_her.rest.after())

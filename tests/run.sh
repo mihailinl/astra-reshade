@@ -20,7 +20,7 @@
 #      it placed beside the game's exe against its digest at each Play;
 #  10. the REDengine providers' sun (runners/redengine/common/sun.hpp): The Witcher 3's marks measured from Geralt's
 #      shadow, Cyberpunk's astronomical path; the world's rate (common/world_rate.hpp), V's health as raw facts
-#      (common/health_rules.hpp), her walk beside the player (common/follow.hpp), what she does while
+#      (common/health_rules.hpp), her walk beside the player (common/follow.hpp, asks.hpp), what she does while
 #      he is away (common/rest.hpp, rest_places.hpp), the ground under her feet (common/feet_ground.hpp) and when Cyberpunk's prompt
 #      «[F] Погладить» shows (common/pet_prompt.hpp), her walk under V's palm (common/pet_approach.hpp), the parts of his clip
 #      (common/pet_clip.hpp) - native C++;
@@ -85,6 +85,12 @@ fi
 $CXX -std=c++20 -O2 -Wall -Wextra "$HERE/tests/walk_routes.cpp" -o "$OUT/walk_routes"
 "$OUT/walk_routes" cyberpunk "$OUT/routes.txt" "$OUT/walk_cyberpunk.txt"
 python3 "$HERE/tests/walk_routes.py" "Cyberpunk 2077" "$OUT/walk_cyberpunk.txt"
+# ...the same through the library other games load (behaviour/astra_behaviour.h): the same walk to the last digit, and
+# within the limits when the game answers three frames late
+"$OUT/walk_routes" cyberpunk "$OUT/routes.txt" "$OUT/walk_library.txt" 10 library
+cmp "$OUT/walk_cyberpunk.txt" "$OUT/walk_library.txt"
+"$OUT/walk_routes" cyberpunk "$OUT/routes.txt" "$OUT/walk_library.txt" 10 library 3
+python3 "$HERE/tests/walk_routes.py" "Cyberpunk 2077" "$OUT/walk_library.txt"
 "$OUT/walk_routes" witcher3 "$OUT/routes.txt" "$OUT/walk_witcher3.txt"
 python3 "$HERE/tests/walk_routes.py" "The Witcher 3" "$OUT/walk_witcher3.txt"
 "$HERE/tools/fxcheck.sh"

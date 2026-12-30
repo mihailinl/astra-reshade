@@ -6,6 +6,8 @@ a runner with walking code of its own carries copies of both and a program that 
     tools/walk_routes.py --plain routes.txt      the routes as such a program reads them
     tools/walk_routes.py <runner> trace.txt      judge what it wrote; --show: every number
     tools/walk_routes.py --unity [--show]        all of it for the stock follower (needs the .NET 8 SDK)
+    tools/walk_routes.py --unity <library>       ...for the shared walk moved by Unity's own casts (astra-reshade's
+                                                 behaviour/astra_behaviour.h, built)
 
 routes.txt:  `route`, then its `go seconds vx vy` (the player's way, m/s: x ahead, y to the right) and
              `wall x0 y0 x1 y1` (m, 3 m tall)
@@ -16,6 +18,7 @@ import collections
 import json
 import math
 import os
+import shutil
 import statistics
 import subprocess
 import sys
@@ -104,13 +107,16 @@ def judge(runner, trace, show):
     return bad
 
 
-def unity(show):
+def unity(show, library=None):
     project = os.path.join(HERE, "tests", "WalkRoutes")
     subprocess.run(["dotnet", "build", project, "-c", "Release", "--nologo", "-v", "q"], check=True, stdout=None if show else subprocess.DEVNULL)
     with tempfile.TemporaryDirectory() as d:
         way, trace = os.path.join(d, "routes.txt"), os.path.join(d, "trace.txt")
         plain(way)
-        subprocess.run(["dotnet", os.path.join(project, "bin", "Release", "net8.0", "WalkRoutes.dll"), way, trace], check=True)
+        built = os.path.join(project, "bin", "Release", "net8.0")
+        if library:
+            shutil.copy(library, built)
+        subprocess.run(["dotnet", os.path.join(built, "WalkRoutes.dll"), way, trace] + (["10", "core"] if library else []), check=True)
         return judge("Unity", trace, show)
 
 
@@ -121,6 +127,8 @@ if __name__ == "__main__":
         plain(args[1])
     elif args == ["--unity"]:
         sys.exit(1 if unity(show) else 0)
+    elif args[:1] == ["--unity"] and len(args) == 2:
+        sys.exit(1 if unity(show, args[1]) else 0)
     elif len(args) == 2:
         sys.exit(1 if judge(args[0], args[1], show) else 0)
     else:
