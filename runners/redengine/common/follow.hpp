@@ -34,6 +34,7 @@ constexpr double FLOORS_APART = 8.0;  // ...or this far up or down wherever he i
 constexpr double WALKING = 0.8;       // he counts as going somewhere above this pace (m/s)...
 constexpr double WALKING_FOR = 0.35;  // ...held this long (a step aside or a turn on the spot is not a walk)
 constexpr double SAMPLE_EVERY = 0.15; // his pace from where he was at least this long ago, never frame to frame
+constexpr double STROLL_ENDS = 0.5;   // held up this long on a stroll (Headway): it ends
 constexpr double STUCK_TIME = 2.0;    // no way to her goal for this long (Player::way_stuck): she is put at her goal
 constexpr double GAP_MAX = 0.25, JUMP_SPEED = 40.0; // a caller's Motion: a hitch or a jump starts its measure over
 // Her GAIT: how a person speeds up, slows down and turns - the same in every game (Unity's Follower.cs, AstraUE's
@@ -163,6 +164,46 @@ enum class Mode
 	Roam,   // strolling to a spot near him
 };
 
+/// Held up: over the last seconds she meant to go, how far did her steps get her of the way they meant? (Unity's Headway;
+/// a game that never stops her says she went all the way, and she never is.)
+struct Headway
+{
+	static constexpr double SHARE = 0.25;  // less than this of the way she stepped is no headway...
+	static constexpr double MEANING = 0.3; // m/s: ...as long as she wants to go this fast (below it she arrives or stands)
+	static constexpr double LEAST = 0.1;   // m/s: stepping less, she turned on the spot
+	static constexpr double LEAN = 0.5;    // m/s: up against something she leans into it at this and builds up no more
+	static constexpr double BUCKET = 0.05; // s
+	static constexpr int KEPT = 48;        // buckets: 2.4 s
+	double span[KEPT] = {}, meant[KEPT] = {}, made[KEPT] = {};
+	int newest = 0, n = 0;
+	bool open = false;
+
+	void reset() { n = 0, open = false; }
+	/// One frame: she wanted to go at `want`, stepped (sx, sy), went (x, y).
+	void add(double dt, double want, double sx, double sy, double x, double y, double metre)
+	{
+		if (want < MEANING * metre)
+			return reset();
+		if (!open)
+			newest = (newest + 1) % KEPT, span[newest] = meant[newest] = made[newest] = 0, n = std::min(n + 1, KEPT), open = true;
+		const double len = std::hypot(sx, sy);
+		span[newest] += dt, meant[newest] += len;
+		if (len > 1e-9)
+			made[newest] += (x * sx + y * sy) / len;
+		open = span[newest] < BUCKET;
+	}
+	bool held_up(double over, double metre) const
+	{
+		double t = 0, far = 0, got = 0;
+		for (int i = 0; i < n && t < over; ++i)
+		{
+			const int k = (newest + KEPT - i) % KEPT;
+			t += span[k], far += meant[k], got += made[k];
+		}
+		return t >= over && far > LEAST * metre * t && got < SHARE * far;
+	}
+};
+
 /// Her state, owned by the caller, kept between frames.
 struct Her
 {
@@ -212,6 +253,7 @@ struct Her
 	bool held = false; // she stands where she was put to gather (Gather): no walk of hers until her engine is done
 	bool let_go = false; // ...and it is, this frame: he walks on already, so she comes along at once
 	rest::State rest;    // what she does while he is away
+	Headway headway;
 };
 
 /// His trail: where he walked, a point every TRAIL_STEP metres, the newest TRAIL_MAX of them. He got through there, so
@@ -824,6 +866,7 @@ inline void place(Her &s, const Player &p, double x, double y, double z)
 	s.x = x, s.y = y, s.z = z;
 	s.yaw = std::atan2(p.y - y, p.x - x) * 180.0 / PI;
 	s.placed = true;
+	s.headway.reset();
 	s.goal_x = x, s.goal_y = y;
 	s.look_x = p.x, s.look_y = p.y;
 	begin_idle(s, false);
@@ -1286,7 +1329,11 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	// game found - or a stroll just ends. Not while her arrival settles (PUFF_DONE): what the game says of a blocked
 	// spot then may still be of the place she left - read so, it put her elsewhere again 2-4 times in half a second,
 	// each in a puff of its own, and each new puff out cut the one before short (Cyberpunk, 2026-12-06)
-	if (p.way_stuck && !felt_way && s.done_left <= 0)
+	const double metre = std::min(1.0, p.pace_by);
+	const bool held = s.headway.held_up(STUCK_TIME, metre);
+	if (s.mode == Mode::Roam && s.headway.held_up(STROLL_ENDS, metre))
+		s.roam_left = std::min(s.roam_left, 0.0);
+	if ((p.way_stuck || (held && s.mode == Mode::Follow)) && !felt_way && s.done_left <= 0)
 	{
 		if (s.mode == Mode::Roam && !her_blocked)
 			begin_idle(s, false), s.rest.off_map = true;
@@ -1315,6 +1362,7 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	{
 		s.rest.drop();
 		s.mode = Mode::Follow;
+		s.headway.reset();
 		pick_trip(s, p);
 	}
 	s.let_go = false;
@@ -1540,7 +1588,11 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 inline void moved(Her &s, const Player &p, const Want &w, double x, double y, double dt)
 {
 	const double wx = w.vx, wy = w.vy, flat = std::hypot(p.x - s.x, p.y - s.y);
+	s.headway.add(dt, std::hypot(wx, wy), w.x, w.y, x, y, std::min(1.0, p.pace_by));
 	s.x += x, s.y += y;
+	// up against something her stride is what it lets through and a lean: no speed builds up into a wall
+	if (const double step = std::hypot(w.x, w.y), went = std::hypot(x, y); step > Headway::LEAN * dt && went < 0.1 * step)
+		s.speed = std::min(s.speed, went / dt + Headway::LEAN), s.acc = std::min(s.acc, 0.0);
 	// her speed is her gait's (a way point reached mid-frame shortens the step, not her stride)
 	s.vx = x / dt, s.vy = y / dt;
 	if (w.resting)

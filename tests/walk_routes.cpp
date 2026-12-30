@@ -1,7 +1,9 @@
 // tests/walk_routes.cpp - walks the REDengine games' follow brain (runners/redengine/common/follow.hpp) along the routes
 // tests/walk_routes.py --plain wrote, with no game, and says where she was twenty times a second: "route seed t player-x
 // player-y her-x her-y puts". tests/walk_routes.py judges it. The walls are asked about as the games ask theirs.
-//   walk_routes <cyberpunk|witcher3> <routes.txt> <trace.txt> [seeds]
+//   walk_routes <cyberpunk|witcher3> <routes.txt> <trace.txt> [seeds] [library [frames]]
+// library: Cyberpunk's walk through the C face (behaviour/astra_behaviour.h), its answers that many frames late.
+#include "../behaviour/astra_behaviour.cpp"
 #include "../runners/redengine/common/asks.hpp"
 #include "../runners/redengine/common/rest_places.hpp"
 
@@ -66,12 +68,60 @@ struct Walls
 	}
 };
 
+/// The same walk through the library: asked, answered (`late` frames later), moved.
+struct Library
+{
+	astra_behaviour *b = nullptr;
+	int late = 0, wait = 0;
+	std::vector<astra_behaviour_question> out;
+
+	void walk(const Player &p, uint32_t chance, double dt, double clock, const Walls &walls, Her &s)
+	{
+		if (!b)
+		{
+			astra_behaviour_game g{};
+			g.top_speed = p.max_speed, g.over = p.over, g.run_off = p.run_off, g.calm = p.calm, g.jog = p.jog, g.roam_radius = p.roam_radius;
+			g.chance = chance;
+			b = astra_behaviour_new(&g);
+		}
+		const astra_behaviour_facts f{ dt, clock, p.x, p.y, p.z, p.yaw, 0, 1, 1, 1, 0 };
+		while (true)
+		{
+			if (!out.empty() && wait-- > 0)
+				break;
+			for (const astra_behaviour_question &q : out)
+			{
+				const astra_behaviour_answer_t a{ q.number, q.what == ASTRA_ASK_KNOWN ? walls.knows(q.x, q.y, q.z)
+					: q.what == ASTRA_ASK_FREE ? walls.free(q.x, q.y, q.z, q.by_map)
+					: q.what == ASTRA_ASK_IN ? static_cast<int>(walls.in(q.x, q.y, q.z, q.walks, q.by_map))
+					: walls.clear(q.x, q.y, q.z, q.to_x, q.to_y, q.to_z) };
+				astra_behaviour_answer(b, &a, 1);
+			}
+			out.resize(16);
+			out.resize(static_cast<size_t>(astra_behaviour_ask(b, &f, out.data(), 16)));
+			wait = late;
+			if (out.empty())
+				break;
+		}
+		astra_behaviour_question none;
+		astra_behaviour_ask(b, &f, &none, 0); // (a frame spent waiting has its facts too)
+		astra_behaviour_want w;
+		astra_behaviour_think(b, &w);
+		const astra_behaviour_went went{ w.x + w.step_x, w.y + w.step_y, 0 };
+		astra_behaviour_her h;
+		astra_behaviour_moved(b, &went, &h);
+		s.x = h.x, s.y = h.y, s.puffs_in = h.appeared;
+	}
+	~Library() { astra_behaviour_free(b); }
+};
+
 int main(int argc, char **argv)
 {
 	if (argc < 4)
 		return 2;
 	const bool witcher = !std::strcmp(argv[1], "witcher3");
 	const int seeds = argc > 4 ? std::atoi(argv[4]) : 10;
+	const bool library = argc > 5;
 	std::vector<Route> routes;
 	std::ifstream in(argv[2]);
 	for (std::string text; std::getline(in, text);)
@@ -107,6 +157,8 @@ int main(int argc, char **argv)
 			Asks asks;
 			if (witcher) // its script looks every third frame
 				asks.spot_every = asks.way_every = 45;
+			Library lib;
+			lib.late = argc > 6 ? std::atoi(argv[6]) : 0;
 			double t = -1; // a second to appear in, before the route
 			auto walk = [&](double vx, double vy)
 			{
@@ -115,6 +167,8 @@ int main(int argc, char **argv)
 					p.yaw = std::atan2(vy, vx) * 180 / PI;
 				if (witcher) // his camera, behind him
 					p.lens_x = p.x - 2.8 * std::cos(p.yaw * PI / 180), p.lens_y = p.y - 2.8 * std::sin(p.yaw * PI / 180);
+				if (library)
+					return lib.walk(p, static_cast<uint32_t>(seed) * 2654435761u, dt, t + 2, walls, s);
 				Player now = p; // the game's answers are this frame's
 				asks.ask(s, now, dt, static_cast<uint64_t>(std::llround((t + 2) * 1000)), walls);
 				step(s, now, m, dt, 0);

@@ -69,7 +69,21 @@ struct Asks
 			ask_way(s, p, now_ms, clear);
 	}
 
+	/// The last answers again, for a frame in which the game still looks: none of a place she has been put away from.
+	void tell(const Her &s, Player &p) const
+	{
+		if (spots && put != placings(s))
+			return;
+		if (spots)
+			tell_spot(p);
+		if (ways && s.placed && !p.her_blocked)
+			tell_way(s, p);
+	}
+
 private:
+	static int placings(const Her &s) { return s.teleports + s.puffs_out + s.puffs_in; }
+	static bool on_way(const Her &s) { return std::hypot(s.goal_x - s.x, s.goal_y - s.y) > 0.3; }
+
 	uint64_t spot_at = 0, way_at = 0, stuck_since = 0;
 	int put = -1; // how often she had vanished and been put elsewhere when her spot was asked about
 	bool taken = false, blocked = false, has_out = false, out_blocked = false;
@@ -88,7 +102,7 @@ private:
 		// put elsewhere since the last answer: that answer is of the place she left - asked again now. Kept, it said
 		// "blocked, no way out" at her new place, and every frame of it put her elsewhere once more. Vanishing, she is
 		// asked for where she will appear
-		if (const int now = s.teleports + s.puffs_out + s.puffs_in; now != put)
+		if (const int now = placings(s); now != put)
 			spot_at = 0, put = now;
 		if (now_ms >= spot_at)
 		{
@@ -121,6 +135,11 @@ private:
 			if (out_blocked && !was_out)
 				note(Note::OutBlocked);
 		}
+		tell_spot(p);
+	}
+
+	void tell_spot(Player &p) const
+	{
 		p.has_free_spot = taken, p.free_x = free_x, p.free_y = free_y;
 		p.her_blocked = blocked;
 		p.has_out = has_out, p.out_x = out_x, p.out_y = out_y;
@@ -132,8 +151,7 @@ private:
 	/// None: she waits where she is, and after STUCK_TIME of it she is put at her spot, never walked through a car.
 	template <class Clear> void ask_way(const Her &s, Player &p, uint64_t now_ms, Clear clear)
 	{
-		const bool on_way = std::hypot(s.goal_x - s.x, s.goal_y - s.y) > 0.3;
-		if (!on_way)
+		if (!on_way(s))
 			way = Way::Straight, stuck_since = 0;
 		else if (now_ms >= way_at || std::hypot(s.goal_x - to_x, s.goal_y - to_y) > WAY_MOVED)
 		{
@@ -153,10 +171,7 @@ private:
 			else if (!stuck_since)
 				stuck_since = now_ms;
 		}
-		if (on_way && way == Way::Around)
-			p.has_way = true, p.way_x = way_x, p.way_y = way_y;
-		else if (on_way && way == Way::None)
-			p.has_way = true, p.way_x = s.x, p.way_y = s.y;
+		tell_way(s, p);
 		if (stuck_since && now_ms - stuck_since > STUCK_TIME * 1000)
 		{
 			p.way_stuck = true;
@@ -164,6 +179,14 @@ private:
 			way = Way::Straight;
 			note(Note::GivenUp);
 		}
+	}
+
+	void tell_way(const Her &s, Player &p) const
+	{
+		if (way == Way::Straight || !on_way(s))
+			return;
+		p.has_way = true;
+		p.way_x = way == Way::Around ? way_x : s.x, p.way_y = way == Way::Around ? way_y : s.y;
 	}
 };
 } // namespace astra::follow
