@@ -207,8 +207,11 @@ inline Light light_toward(const double toward_sun[3], double given, double clear
 		l.moon = true;
 		for (double &c : l.toward)
 			c = -c;
-		l.color[0] = 0.62f, l.color[1] = 0.72f, l.color[2] = 1.0f;
-		l.intensity = static_cast<float>(0.25 * std::clamp(clear, 0.0, 1.0));
+		// Blue by its want of RED, as the nights of these games are: under a moon of (0.62, 0.72, 1) her white jacket was
+		// shown (102, 95, 101), pink beside a white-haired head at (66, 75, 74) and a road at (88, 122, 134).
+		l.color[0] = 0.36f, l.color[1] = 0.70f, l.color[2] = 1.0f;
+		// a cloudy night is blue still; one a city's lamps light (`moon_shadow` off) has nothing of the moon
+		l.intensity = moon_shadow ? static_cast<float>(0.25 * std::clamp(clear, 0.2, 1.0)) : 0.0f;
 		l.visible = moon_shadow ? static_cast<float>(std::clamp(clear, 0.0, 1.0)) : 0.0f;
 	}
 	else

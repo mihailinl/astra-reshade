@@ -27,8 +27,10 @@ namespace light_rules
 		return std::clamp((up + kHorizon) / (2.0f * kHorizon), 0.0f, 1.0f);
 	}
 
-	/// The colour of the even light, of luma 1: white, but by the moon - a weak light colder than white, where it reaches
-	/// her - the moon's own. A moonlit night is blue all over, in its shades too, and she stood cream-coloured in it.
+	/// The colour of the even light, of luma 1: white, but by the moon - a weak light colder than white - the moon's own. A
+	/// moonlit night is blue all over, in its shades too, and she stood cream-coloured in it: so a tree between her and the
+	/// moon (`visible`) changes nothing here. Where the moon does not light the place at all, under a roof or among a
+	/// city's lamps, its provider says no intensity.
 	inline void even_colour(const provider::Light *sun, float over, float out[3])
 	{
 		out[0] = out[1] = out[2] = kEven;
@@ -37,7 +39,7 @@ namespace light_rules
 		const float m = std::max({sun->color[0], sun->color[1], sun->color[2], 1e-6f});
 		const float y = std::max(0.2126f * sun->color[0] + 0.7152f * sun->color[1] + 0.0722f * sun->color[2], 1e-6f);
 		const float weak = std::clamp((0.5f - sun->intensity * m) / 0.25f, 0.0f, 1.0f); // all of it at a moon's 0.25, none by day
-		const float share = weak * over * std::clamp(sun->visible, 0.0f, 1.0f);
+		const float share = weak * over * std::clamp(sun->intensity * m / 0.05f, 0.0f, 1.0f);
 		for (int i = 0; i < 3; ++i)
 			out[i] = kEven * (1.0f + share * (std::min(sun->color[i] / y, 1.5f) - 1.0f));
 	}

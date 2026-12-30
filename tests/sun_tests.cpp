@@ -51,6 +51,9 @@ int main()
 		// 22:30 and 25:30 (= 1:30) both lie in the wrap from 21:00 to 0:00 and on to 3:00
 		const Light a = light_at(Path{}, m, 22.5, 1.0, 1.0, true), b = light_at(Path{}, m, 25.5, 1.0, 1.0, true);
 		expect(a.moon && b.moon, "the night is the moon's");
+		expect(a.color[0] < 0.6f * a.color[1] && a.color[1] < a.color[2], "its light wants red, and is not violet");
+		expect(light_at(Path{}, m, 22.5, 0.0, 1.0, true).intensity > 0.0f, "a cloudy night is the moon's still");
+		expect(light_at(Path{}, m, 22.5, 1.0, 1.0, false).intensity == 0.0f, "a city's night is not");
 		// 20:20: between 19:41 (light 1) and 21:00 (light 0): a fading shadow
 		const Light c = light_at(Path{}, m, 20.33, 1.0, 1.0, true);
 		expect(!c.moon && c.visible > 0.3 && c.visible < 0.7, "the evening fades her shadow");
