@@ -9,8 +9,9 @@
  *   astra_behaviour_think(b, &want)               the step she wants
  *   astra_behaviour_moved(b, &went, &her)         where it took her: past the walls, on the ground
  * A game that cannot answer at once calls think and moved all the same, answers some frames later and asks again: till all
- * the answers are in she lives by the last ones (and does not come at all before the first). Answers a second late are
- * asked for anew. `most`: how many questions the game takes at a time. */
+ * the answers are in she lives by the last ones, and she appears nowhere it has not answered about (half a second is the
+ * most she waits). Answers a second late are asked for anew. `most`: how many questions the game takes at a time, 32 at
+ * most. An answer of -1: not looked yet, ask again. */
 #ifndef ASTRA_BEHAVIOUR_H
 #define ASTRA_BEHAVIOUR_H
 #include <stdint.h>

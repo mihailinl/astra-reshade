@@ -69,19 +69,23 @@ struct Asks
 			ask_way(s, p, now_ms, clear);
 	}
 
-	/// The last answers again, for a frame in which the game still looks: none of a place she has been put away from.
-	void tell(const Her &s, Player &p) const
+	/// The last answers again, for a frame in which the game still looks (late.hpp). False: there are none of the place she
+	/// is at, or appears at.
+	bool tell(const Her &s, Player &p) const
 	{
 		if (spots && put != placings(s))
-			return;
+			return false;
 		if (spots)
 			tell_spot(p);
 		if (ways && s.placed && !p.her_blocked)
 			tell_way(s, p);
+		return true;
 	}
 
-private:
+	/// How often she has gone from where she was: what was looked at before is of another place.
 	static int placings(const Her &s) { return s.teleports + s.puffs_out + s.puffs_in; }
+
+private:
 	static bool on_way(const Her &s) { return std::hypot(s.goal_x - s.x, s.goal_y - s.y) > 0.3; }
 
 	uint64_t spot_at = 0, way_at = 0, stuck_since = 0;

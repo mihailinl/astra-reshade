@@ -1,8 +1,9 @@
 // tests/walk_routes.cpp - walks the REDengine games' follow brain (runners/redengine/common/follow.hpp) along the routes
 // tests/walk_routes.py --plain wrote, with no game, and says where she was twenty times a second: "route seed t player-x
 // player-y her-x her-y puts". tests/walk_routes.py judges it. The walls are asked about as the games ask theirs.
-//   walk_routes <cyberpunk|witcher3> <routes.txt> <trace.txt> [seeds] [library [frames]]
-// library: Cyberpunk's walk through the C face (behaviour/astra_behaviour.h), its answers that many frames late.
+//   walk_routes <cyberpunk|witcher3> <routes.txt> <trace.txt> [seeds] [library|game [frames]]
+// library: Cyberpunk's walk through the C face (behaviour/astra_behaviour.h). frames: how many its answers come late (The
+// Witcher 3's script: 2, a tick to answer and a picture to hear it).
 #include "../behaviour/astra_behaviour.cpp"
 #include "../runners/redengine/common/asks.hpp"
 #include "../runners/redengine/common/rest_places.hpp"
@@ -115,13 +116,43 @@ struct Library
 	~Library() { astra_behaviour_free(b); }
 };
 
+/// The Witcher 3's: the plugin writes down up to MOST questions, the script answers them on a tick of its own.
+struct Script
+{
+	static inline int MOST = 24;
+	Late looks;
+	int wait = 0;
+	std::vector<Question> out;
+
+	Script()
+	{
+		looks.maps = looks.stands_in = false;
+		looks.asks.spot_every = looks.asks.way_every = 45;
+	}
+	void ask(const Her &s, Player &p, double dt, double clock, int late, const Walls &walls)
+	{
+		looks.begin(s, p, dt, clock);
+		if (!out.empty() && wait-- > 0)
+			return;
+		for (const Question &q : out)
+			looks.answer(q.number, q.what == Question::Free ? walls.free(q.at[0], q.at[1], q.at[2], true)
+				: walls.clear(q.at[0], q.at[1], q.at[2], q.at[3], q.at[4], q.at[5]));
+		out.resize(static_cast<size_t>(MOST));
+		out.resize(static_cast<size_t>(looks.ask(s, p, out.data(), MOST)));
+		wait = late - 1;
+	}
+};
+
 int main(int argc, char **argv)
 {
 	if (argc < 4)
 		return 2;
 	const bool witcher = !std::strcmp(argv[1], "witcher3");
 	const int seeds = argc > 4 ? std::atoi(argv[4]) : 10;
-	const bool library = argc > 5;
+	const bool library = argc > 5 && !std::strcmp(argv[5], "library");
+	const int late = argc > 6 ? std::atoi(argv[6]) : witcher ? 2 : 0;
+	if (argc > 7)
+		Script::MOST = std::atoi(argv[7]);
 	std::vector<Route> routes;
 	std::ifstream in(argv[2]);
 	for (std::string text; std::getline(in, text);)
@@ -155,10 +186,9 @@ int main(int argc, char **argv)
 			Motion m;
 			const Walls walls{ routes[r].walls, witcher };
 			Asks asks;
-			if (witcher) // its script looks every third frame
-				asks.spot_every = asks.way_every = 45;
 			Library lib;
-			lib.late = argc > 6 ? std::atoi(argv[6]) : 0;
+			lib.late = late;
+			Script script;
 			double t = -1; // a second to appear in, before the route
 			auto walk = [&](double vx, double vy)
 			{
@@ -170,7 +200,10 @@ int main(int argc, char **argv)
 				if (library)
 					return lib.walk(p, static_cast<uint32_t>(seed) * 2654435761u, dt, t + 2, walls, s);
 				Player now = p; // the game's answers are this frame's
-				asks.ask(s, now, dt, static_cast<uint64_t>(std::llround((t + 2) * 1000)), walls);
+				if (witcher)
+					script.ask(s, now, dt, t + 2, late, walls);
+				else
+					asks.ask(s, now, dt, static_cast<uint64_t>(std::llround((t + 2) * 1000)), walls);
 				step(s, now, m, dt, 0);
 			};
 			while (t < 0)

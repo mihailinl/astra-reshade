@@ -35,6 +35,7 @@ constexpr double WALKING = 0.8;       // he counts as going somewhere above this
 constexpr double WALKING_FOR = 0.35;  // ...held this long (a step aside or a turn on the spot is not a walk)
 constexpr double SAMPLE_EVERY = 0.15; // his pace from where he was at least this long ago, never frame to frame
 constexpr double STROLL_ENDS = 0.5;   // held up this long on a stroll (Headway): it ends
+constexpr double LOOKS_MOST = 0.5;    // s: she appears no later than this after she would have, seen or not (Player::looking)
 constexpr double STUCK_TIME = 2.0;    // no way to her goal for this long (Player::way_stuck): she is put at her goal
 constexpr double GAP_MAX = 0.25, JUMP_SPEED = 40.0; // a caller's Motion: a hitch or a jump starts its measure over
 // Her GAIT: how a person speeds up, slows down and turns - the same in every game (Unity's Follower.cs, AstraUE's
@@ -91,6 +92,7 @@ constexpr double LENS_FAR = 5.0;      // m: put beside him as he ran (her set ma
 constexpr double LENS_IN = 35;        // degrees off the camera's line to him: a stroll ends within it, in a 16:9 picture whole
 constexpr double LENS_NEAR = 2.0;     // m: ...and no nearer the camera than this
 constexpr double LENS_HIDES = 0.7;    // m to either side of the camera's line through him: past him he covers her there
+constexpr double ROUND_STEP = 1.0, ROUND_LOOK = 0.25; // m, s: round him the game is asked about this much of her way, and has this long to say
 constexpr double LENS_SETTLE = 0.2;   // s: ...once the game has said whether that place is free
 constexpr double PI = 3.14159265358979323846;
 
@@ -141,6 +143,7 @@ struct Player
 	double over = 1.25; // he outruns her top speed: she may go this much past it, to stay with him (1: never past it)
 	// the game's word that her goal (nominal_spot) is blocked - a fence, a wall, a parked car - and where the nearest
 	// free one is: she heads there instead
+	bool looking = false; // the game has not said yet whether she can appear there (late.hpp): she waits, LOOKS_MOST at most
 	bool has_free_spot = false;
 	double free_x = 0, free_y = 0;
 	// the game's word that where she stands NOW is blocked (inside a parked car, a wall): she leaves for a free spot
@@ -244,12 +247,16 @@ struct Her
 	// the one she changes clothes in, where she vanishes and where she appears.
 	int puffs_out = 0, puffs_in = 0, puffs_done = 0;
 	double vanish_left = 0, done_left = 0; // > 0: under way
+	double looked = 0; // how long she has waited for the game's word on where she appears
 	bool tele_appear = false;              // put at the appear spot, worked out again at the moment she is put
 	double tele_x = 0, tele_y = 0, tele_z = 0;
 	bool put_running = false; // the last time she was put beside him he ran
 	// Follow, he stands: the place at his side she goes to instead of stopping at the camera, kept while he stands there
 	bool beside = false;
 	double beside_x = 0, beside_y = 0, beside_him_x = 0, beside_him_y = 0, beside_for = 0;
+	int round_by = 0;           // which side she goes round him (0: she does not), for how long, and whether the first was closed
+	double round_for = 0;
+	bool round_turned = false;
 	bool held = false; // she stands where she was put to gather (Gather): no walk of hers until her engine is done
 	bool let_go = false; // ...and it is, this frame: he walks on already, so she comes along at once
 	rest::State rest;    // what she does while he is away
@@ -880,7 +887,7 @@ inline void place(Her &s, const Player &p, double x, double y, double z)
 inline void put(Her &s, const Player &p, double x, double y, double z)
 {
 	place(s, p, x, y, z);
-	s.vanish_left = 0;
+	s.vanish_left = s.looked = 0;
 	s.puffs_in++, s.done_left = PUFF_DONE;
 }
 
@@ -1214,8 +1221,14 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	const double gz = std::isnan(ground) ? p.z : ground;
 	double nx, ny;
 	nominal_spot(s, p, nx, ny);
+	const bool wait = p.looking && s.looked < LOOKS_MOST;
 	if (!s.placed)
 	{
+		if (wait)
+		{
+			s.looked += dt;
+			return {};
+		}
 		s.side = 1;
 		if (p.has_free_spot)
 			nx = p.free_x, ny = p.free_y;
@@ -1228,8 +1241,16 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	{
 		// vanishing in her puff: she stands in it, then is put where she goes
 		s.vx = s.vy = s.speed = 0;
-		if ((s.vanish_left -= dt) > 0)
+		if (s.vanish_left > dt)
+		{
+			s.vanish_left -= dt;
 			return {};
+		}
+		if (wait && s.tele_appear)
+		{
+			s.looked += dt;
+			return {};
+		}
 		double x = s.tele_x, y = s.tele_y, z = s.tele_z;
 		if (s.tele_appear)
 		{
@@ -1423,7 +1444,22 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 					double turned = std::remainder(std::atan2(dy, dx) - to_him, 2 * PI);
 					const double round = flat > p.keep + 0.1 ? std::asin((p.keep + 0.1) / flat) : PI / 2;
 					if (std::fabs(turned) < round)
-						turned = turned < 0 ? -round : round;
+					{
+						// round him, the shorter side first; a wall there (the game is asked about the step round him, not the
+						// line through him): the other
+						if (!s.round_by)
+							s.round_by = turned < 0 ? -1 : 1, s.round_for = 0, s.round_turned = false;
+						s.round_for += dt;
+						if (p.has_way && !s.round_turned && s.round_for > ROUND_LOOK)
+							s.round_by = -s.round_by, s.round_for = 0, s.round_turned = true;
+						if (s.round_turned && s.round_for <= ROUND_LOOK)
+							sp = 0;
+						turned = s.round_by * round;
+						gx = s.x + std::cos(to_him + turned) * std::min(left, ROUND_STEP);
+						gy = s.y + std::sin(to_him + turned) * std::min(left, ROUND_STEP);
+					}
+					else
+						s.round_by = 0;
 					wx = std::cos(to_him + turned) * sp, wy = std::sin(to_him + turned) * sp;
 				}
 			}

@@ -16,6 +16,7 @@
 #include "../../common/early.hpp"
 #include "../../common/feet_ground.hpp"
 #include "../../common/follow.hpp"
+#include "../../common/late.hpp"
 #include "../../common/rest_places.hpp"
 #include "../../common/health_rules.hpp"
 #include "../../common/link_facts.hpp"
@@ -40,11 +41,13 @@ void on_present(void *);
 
 namespace
 {
-constexpr int kLen = 292;
+constexpr int kLen = 487;
 // The marker's last value names the array's layout: a script from before her feet ([64..85]) wrote 64 floats ending
 // with -2718.75 - read as 96 floats its frame number never matched, so she never came and nothing said why; it is told apart, and
-// so are the one of 128 before the kept records ([96..199]) and the one of 200 before her size ([200]) and the one of 201 before the lines of her rests ([201..291]).
-constexpr float kMarker[4] = { 1234.5f, -8765.25f, 31337.0f, -2717.75f };
+// so are the one of 128 before the kept records ([96..199]) and the one of 200 before her size ([200]) and the one of 201 before the lines of her rests ([201..291])
+// and the one of 292 before the questions of her walk ([292..486]).
+constexpr float kMarker[4] = { 1234.5f, -8765.25f, 31337.0f, -2717.5f };
+constexpr float kMarker292[4] = { 1234.5f, -8765.25f, 31337.0f, -2717.75f };
 constexpr float kMarker201[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.0f };
 constexpr float kMarker200[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.25f };
 constexpr float kMarker128[4] = { 1234.5f, -8765.25f, 31337.0f, -2718.5f };
@@ -64,10 +67,6 @@ enum Slot
 	kHer = 28,
 	kGround = 31,
 	kCamComp = 33, // the camera component: nearPlane (enum), custom near, fov
-	kSpot = 36,    // her nominal spot (written by us)
-	kSpotAnswer = 38, // the spot the answer is about, free?, the nearest free spot, found?
-	kGoal = 44,       // her goal, 1 if she is on her way there (written by us)
-	kWayAnswer = 47,  // the goal the answer is about, 0 straight / 1 around / 2 no way, the next point of the way around
 	kClock = 52,      // the game's clock (hours), how clear the sky is
 	kSunDir = 54,     // toward the sun or the moon, then how high her chest is, 0: there is none (written by us)
 	kInSun = 58,      // 1 if nothing stands between her chest and it, 1 if answered
@@ -84,12 +83,16 @@ enum Slot
 	kGoals = 89,
 	kLinkOk = 90,
 	kSeqEnd = 95,    // [96..199]: the last four records, the next tick's among them (early.hpp)
-	kWider = 200,    // how much farther off Geralt she stands for her size, 1 or more (written by us)
 	kLines = 201,    // straight lines asked about (written by us; common/rest_places.hpp): how many, then per line what for,
 	                 // its begin, its end; [258] the question's number, last
 	kLinesN = 258,
 	kLinesAnswer = 259, // per line: 1 if it meets something, where; [291] the number of the question answered, last
 	kLinesAnswerN = 291,
+	kWalk = 292,     // the questions of her walk (written by us; common/late.hpp): how many, then per question what for, from
+	                 // where, to where; [461] their number, last
+	kWalkN = 461,
+	kWalkAnswer = 462, // per question: 1 yes, 0 no, -1 not looked yet; [486] the number of the questions answered, last
+	kWalkAnswerN = 486,
 };
 enum Flag
 {
@@ -300,7 +303,7 @@ std::vector<float *> scan()
 	uint32_t m0;
 	std::memcpy(&m0, &kMarker[0], 4);
 	std::vector<float *> hits;
-	size_t older = 0; // arrays of a script from before her feet (kMarker64 .. kMarker201)
+	size_t older = 0; // arrays of a script from before her feet (kMarker64 .. kMarker292)
 	SYSTEM_INFO si;
 	GetSystemInfo(&si);
 	auto *a = static_cast<uint8_t *>(si.lpMinimumApplicationAddress);
@@ -334,7 +337,7 @@ std::vector<float *> scan()
 						continue;
 					if (has_marker(at) && (hits.empty() || hits.back() != at))
 						hits.push_back(at);
-					else if (has_marker(at, kMarker64) || has_marker(at, kMarker128) || has_marker(at, kMarker200) || has_marker(at, kMarker201))
+					else if (has_marker(at, kMarker64) || has_marker(at, kMarker128) || has_marker(at, kMarker200) || has_marker(at, kMarker201) || has_marker(at, kMarker292))
 						older++;
 				}
 				if (n < kChunk)
@@ -438,6 +441,8 @@ void scanner()
 
 // ---- the frame (the present thread) ----
 astra::follow::Her g_her;
+astra::follow::Late g_looks;
+bool g_spot_free = true;
 astra::follow::Sized g_size;      // her size as the player set it in Astra
 astra::follow::Gather g_gather;   // where her star flies as she comes back to a body
 float g_asked = 0;                // the number of the last question about a place there
@@ -600,6 +605,60 @@ void send_feet_ground(float *b, const float s[kLen], ULONGLONG now_ms)
 		g_addon.ground, [](const char *fmt, auto... a) { logf(fmt, a...); });
 }
 
+/// What her walk has to know of her spot and her way (common/late.hpp): the script looks on its next tick, a picture or two
+/// later the answers are here.
+void walk_look(float *b, const float s[kLen], astra::follow::Player &p, double dt, double t)
+{
+	constexpr int kMost = 24;
+	static astra::follow::Question out[kMost];
+	static int open = 0;
+	static float number = 0;
+	static double since = 0;
+	astra::follow::Late &l = g_looks;
+	l.begin(g_her, p, dt, t);
+	if (open && s[kWalkAnswerN] == number)
+	{
+		for (int i = 0; i < open; ++i)
+			l.answer(out[i].number, static_cast<int>(std::lround(s[kWalkAnswer + i])));
+		open = 0;
+	}
+	else if (open && t - since > 1)
+		open = 0; // the script started over (a load)
+	if (open)
+		return;
+	open = l.ask(g_her, p, out, kMost);
+	for (int i = 0; i < l.asks.noted; ++i)
+	{
+		using astra::follow::Note;
+		const Note &n = l.asks.notes[i];
+		switch (n.what)
+		{
+		case Note::SpotTaken: logf("her spot (%.2f %.2f) is not free: (%.2f %.2f) instead", n.x, n.y, n.to_x, n.to_y); break;
+		case Note::SpotFree: logf("her spot is free"); break;
+		case Note::WayStraight: logf("her way: straight"); break;
+		case Note::WayAround: logf("her way: around, via (%.2f %.2f)", n.to_x, n.to_y); break;
+		case Note::WayNone: logf("her way: none found to (%.2f %.2f) from (%.2f %.2f)", n.x, n.y, n.to_x, n.to_y); break;
+		case Note::GivenUp: logf("no way to her goal (%.2f %.2f) from (%.2f %.2f) for %.0f s: she is put at her spot", g_her.goal_x, g_her.goal_y, g_her.x, g_her.y, astra::follow::STUCK_TIME); break;
+		default: break;
+		}
+	}
+	l.asks.noted = 0;
+	if (!open)
+		return;
+	float q[1 + 7 * kMost] = {};
+	q[0] = static_cast<float>(open);
+	for (int i = 0; i < open; ++i)
+	{
+		q[1 + 7 * i] = static_cast<float>(out[i].what);
+		for (int k = 0; k < 6; ++k)
+			q[2 + 7 * i + k] = static_cast<float>(out[i].at[k]);
+	}
+	number = number < 1e6f ? number + 1 : 1;
+	since = t;
+	safe_write(b + kWalk, q, sizeof q);
+	safe_write(b + kWalkN, &number, sizeof number); // last: the script answers a number it has not answered
+}
+
 /// A rest of hers is due: a place for it. The script casts kLinesMost lines a tick and answers by the next Present.
 void rest_look(float *b, const float s[kLen], const astra::follow::Player &p, double t)
 {
@@ -751,7 +810,7 @@ void frame()
 				s[kCamPos], s[kCamPos + 1], s[kCamPos + 2], s[kCamFwd], s[kCamFwd + 1], s[kCamFwd + 2], s[kFov], s[kProbe],
 				s[kProbe + 1], s[kProbe + 2], s[kPos], s[kPos + 1], s[kPos + 2], flags, s[kSeq], stalled ? " (stalled)" : "",
 				g_her.x, g_her.y, g_her.z, g_ground, s[kNavZ] > -9999.0f ? s[kNavZ] : NAN, s[kCamComp], s[kCamComp + 1], s[kCamComp + 2],
-				s[kSpotAnswer + 2] > 0.5f ? "free" : s[kSpotAnswer + 5] > 0.5f ? "blocked, moved to a free one" : "blocked, none free near");
+				g_spot_free ? "free" : "blocked, moved to a free one");
 		}
 	}
 	{
@@ -772,7 +831,7 @@ void frame()
 		g_her.rest.away_for = 0; // a menu, a load, a talk: somebody is there
 		return show(false);
 	}
-	show(true);
+	show(g_her.placed);
 
 	LARGE_INTEGER qf, qc;
 	QueryPerformanceFrequency(&qf);
@@ -820,52 +879,12 @@ void frame()
 			logf("placed ahead %.1f m: (%.2f %.2f)", g_set.place_ahead, g_her.x, g_her.y);
 		}
 	}
-	// her spot: the game's word on whether it is free (a fence, a wall), about the spot we wrote last frame
-	double nx, ny;
-	astra::follow::nominal_spot(g_her, p, nx, ny);
-	// (the script searches every 3rd frame: at a run he is ~0.5 m further on than the spot it answered about)
-	if (g_set.free_spot && s[kSpotAnswer + 2] < 0.5f && s[kSpotAnswer + 5] > 0.5f &&
-		std::hypot(s[kSpotAnswer] - nx, s[kSpotAnswer + 1] - ny) < 1.0)
-	{
-		p.has_free_spot = true;
-		p.free_x = s[kSpotAnswer + 3], p.free_y = s[kSpotAnswer + 4];
-	}
-	// her way: the script's answer about the goal we wrote (the straight way clear, a way around, none). None: she
-	// waits where she is - and after STUCK_TIME of it she is put at her spot, never walked through a fence
-	static double stuck_since = -1;
-	static int way_said = -1;
-	const bool on_way = std::hypot(g_her.goal_x - g_her.x, g_her.goal_y - g_her.y) > 0.3;
-	if (g_set.paths && g_her.placed && on_way &&
-		std::hypot(s[kWayAnswer] - g_her.goal_x, s[kWayAnswer + 1] - g_her.goal_y) < 1.0)
-	{
-		const int status = static_cast<int>(s[kWayAnswer + 2] + 0.5f);
-		if (status == 1)
-			p.has_way = true, p.way_x = s[kWayAnswer + 3], p.way_y = s[kWayAnswer + 4];
-		else if (status == 2)
-			p.has_way = true, p.way_x = g_her.x, p.way_y = g_her.y;
-		if (status == 2)
-		{
-			if (stuck_since < 0)
-				stuck_since = t;
-			else if (t - stuck_since > astra::follow::STUCK_TIME)
-			{
-				p.way_stuck = true;
-				stuck_since = -1;
-				logf("no way to her goal (%.2f %.2f) from (%.2f %.2f) for %.0f s: she is put at her spot", g_her.goal_x,
-					g_her.goal_y, g_her.x, g_her.y, astra::follow::STUCK_TIME);
-			}
-		}
-		else
-			stuck_since = -1;
-		if (status != way_said)
-		{
-			way_said = status;
-			logf(status == 0 ? "her way: straight" : status == 1 ? "her way: around, via (%.2f %.2f)" : "her way: none found",
-				s[kWayAnswer + 3], s[kWayAnswer + 4]);
-		}
-	}
-	else
-		stuck_since = -1;
+	// her spot and her way: the game's word
+	g_looks.maps = g_looks.stands_in = false; // it does not say which places its navmesh knows, nor what she stands in
+	g_looks.asks.spots = g_set.free_spot != 0, g_looks.asks.ways = g_set.paths != 0;
+	g_looks.asks.spot_every = g_looks.asks.way_every = 45; // ms: cheap for a script that looks once a tick
+	walk_look(b, s, p, dt, t);
+	g_spot_free = !p.has_free_spot;
 	// a new add-on counts its gatherings from 1 again
 	static HMODULE gathers_of = nullptr;
 	if (gathers_of != g_addon.mod)
@@ -897,6 +916,9 @@ void frame()
 	}
 	if (!cut && (g_set.follow || !g_her.placed))
 		astra::follow::step(g_her, p, g_motion, dt, g_ground);
+	if (!g_her.placed)
+		return; // she comes once the game has said where she can
+	show(true);
 	astra::rest::raise_rests(g_her.rest, [](const char *token) {
 		if (g_addon.cue)
 			g_addon.cue("trigger", token);
@@ -908,15 +930,6 @@ void frame()
 			g_addon.cue("trigger", token);
 		logf("her teleport: %s at (%.2f %.2f %.2f)", token, g_her.x, g_her.y, g_her.z);
 	});
-	{
-		const float v[2] = { static_cast<float>(nx), static_cast<float>(ny) };
-		const float wider = static_cast<float>(p.wider);
-		safe_write(b + kWider, &wider, sizeof wider);
-		safe_write(b + kSpot, v, sizeof v);
-		const bool going = g_set.paths && std::hypot(g_her.goal_x - g_her.x, g_her.goal_y - g_her.y) > 0.3;
-		const float w[3] = { static_cast<float>(g_her.goal_x), static_cast<float>(g_her.goal_y), going ? 1.0f : 0.0f };
-		safe_write(b + kGoal, w, sizeof w);
-	}
 	write_her(b, static_cast<float>(g_her.x), static_cast<float>(g_her.y), static_cast<float>(g_her.z));
 	send_feet_ground(b, s, now_ms);
 
