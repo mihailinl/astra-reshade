@@ -17,6 +17,8 @@ namespace astra::follow
 {
 constexpr uint64_t SPOT_EVERY = 250; // ms: her spot, and what she stands in, four times a second...
 constexpr uint64_t WAY_EVERY = 200;  // ...her way five times (a game that answers cheaply may be asked more often)...
+constexpr double ROUND_TIME = 5.0;   // s: ...he stands, and on her way round she comes no nearer him for this long: put too...
+constexpr double ROUND_FAR = 5.0;    // m: ...unless she is about with him already
 constexpr double WAY_MOVED = 1.0;    // m: ...and at once when she heads somewhere else
 
 /// What she stands in.
@@ -88,7 +90,9 @@ struct Asks
 private:
 	static bool on_way(const Her &s) { return std::hypot(s.goal_x - s.x, s.goal_y - s.y) > 0.3; }
 
-	uint64_t spot_at = 0, way_at = 0, stuck_since = 0;
+	uint64_t spot_at = 0, way_at = 0, stuck_since = 0, onward_at = 0;
+	int laid = 0;         // his trail, and how near she came, when she last got on
+	double nearest = 0;
 	int put = -1; // how often she had vanished and been put elsewhere when her spot was asked about
 	bool taken = false, blocked = false, has_out = false, out_blocked = false;
 	double free_x = 0, free_y = 0, out_x = 0, out_y = 0;
@@ -180,11 +184,15 @@ private:
 			else if (!stuck_since)
 				stuck_since = now_ms;
 		}
+		// where he jumped she sees no more of his trail but what is behind her: she walked to and fro on it for good
+		const double off = std::hypot(p.x - s.x, p.y - s.y);
+		if (way != Way::Around || off < ROUND_FAR || trail.laid != laid || off < nearest - 0.3)
+			onward_at = now_ms, laid = trail.laid, nearest = off;
 		tell_way(s, p);
-		if (stuck_since && now_ms - stuck_since > STUCK_TIME * 1000)
+		if ((stuck_since && now_ms - stuck_since > STUCK_TIME * 1000) || now_ms - onward_at > ROUND_TIME * 1000)
 		{
 			p.way_stuck = true;
-			stuck_since = 0;
+			stuck_since = 0, onward_at = now_ms;
 			way = Way::Straight;
 			note(Note::GivenUp);
 		}

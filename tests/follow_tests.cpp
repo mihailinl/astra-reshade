@@ -2,6 +2,7 @@
 // stroll about a player who stands, a walk after one who has only just set off, a trot after one who goes on, a run
 // only after one who runs, and a stop short of his personal space.
 #include "../runners/redengine/common/asks.hpp"
+#include "../runners/redengine/common/floor_line.hpp"
 #include "../runners/redengine/common/rest_places.hpp"
 
 #include <cstdio>
@@ -1043,6 +1044,85 @@ static void given_back(const Player &cp)
 		}
 }
 
+/// The highest floor at (x, y) between two heights, in a world given by its height at each x.
+template <class Height> static double look(Height height, double x, double top, double bottom)
+{
+	const double z = height(x);
+	return z <= top && z >= bottom ? z : NAN;
+}
+
+static void floors()
+{
+	const auto goes_on = [](auto height, double x0, double x1) {
+		return floor_goes_on(x0, 0, height(x0), x1, 0, [&](double x, double, double top, double bottom) { return look(height, x, top, bottom); });
+	};
+	CHECK(goes_on([](double) { return 0.0; }, 0, 20), "level ground is a way");
+	CHECK(goes_on([](double x) { return -0.5 * x; }, 0, 20), "...a slope down");
+	CHECK(goes_on([](double x) { return 0.2 * std::floor(x / 0.25); }, 0, 8), "...a steep stair up");
+	CHECK(goes_on([](double x) { return -0.2 * std::floor(x / 0.25); }, 0, 8), "...and down");
+	CHECK(goes_on([](double x) { return x > 3 ? -0.9 : 0.0; }, 0, 8), "...a high kerb down");
+	CHECK(goes_on([](double x) { return x > 3 && x < 3.3 ? NAN : 0.0; }, 0, 8), "...a crack");
+	CHECK(!goes_on([](double x) { return x > 3 ? -2.0 : 0.0; }, 0, 8), "no way over a drop of two metres");
+	CHECK(!goes_on([](double x) { return x > 3 ? NAN : 0.0; }, 0, 8), "...nor over an edge with nothing under it");
+	CHECK(!goes_on([](double x) { return x > 3 && x < 4.5 ? NAN : 0.0; }, 0, 8), "...nor over a gap");
+	CHECK(!goes_on([](double x) { return x > 3 ? NAN : 0.0; }, 0, 3.2), "...nor to a place just past the edge");
+	CHECK(goes_on([](double) { return NAN; }, 0, 8), "no floor known under her: as if nobody had asked");
+
+	// he runs along a roof, jumps over a gap (0) or walks off its edge onto a street 4 m down (1), or there is neither (2):
+	// she stops before it and is put near him
+	for (int what = 0; what < 3; ++what)
+		for (double pace : { 1.5, 3.4, 6.0 })
+		{
+			if (what == 0 && pace < 3)
+				continue; // no jump over 3 m at a walk
+			const auto ground = [&](double x) { return what == 0 && x > 10 && x < 13 ? NAN : what == 1 && x > 10 ? -4.0 : 0.0; };
+			struct World
+			{
+				const decltype(ground) &height;
+				double floor(double x, double top, double bottom) const { return look(height, x, top, bottom); }
+				bool knows(double, double, double) const { return false; }
+				bool free(double, double, double, bool) const { return true; }
+				In in(double, double, double, bool, bool) const { return In::Nothing; }
+				bool clear(double x0, double y0, double z0, double x1, double y1, double) const
+				{
+					return floor_goes_on(x0, y0, z0, x1, y1, [&](double x, double, double top, double bottom) { return floor(x, top, bottom); });
+				}
+			} world{ ground };
+			Her s;
+			Asks asks;
+			Motion motion;
+			Player p;
+			double over = 0, x = 0, z = 0, high = NAN;
+			int slid = 0;
+			const double dt = 1 / 60.0;
+			for (double t = 0; t < 25; t += dt)
+			{
+				x = std::min(20.0, x + pace * dt);
+				const double g = ground(x);
+				z = std::isnan(g) ? 1.0 * std::sin(PI * (x - 10) / 3) : std::max(g, z - 6 * dt);
+				p = {}; // each frame's own answers
+				p.x = x, p.y = 0, p.z = z;
+				motion.sample(p.x, p.y, t);
+				asks.ask(s, p, dt, static_cast<uint64_t>(t * 1000) + 1, world);
+				if (const double h = world.floor(s.x, std::max(s.z, z) + 1, std::min(s.z, z) - 3); s.placed && !std::isnan(h))
+					high = h;
+				const double was = s.x;
+				const int puts = Asks::placings(s);
+				step(s, p, dt, high, [&](double dx, double dy) {
+					return at_edge(s.x, s.y, s.z, dx, dy, [&](double at, double, double top, double bottom) { return world.floor(at, top, bottom); });
+				});
+				if (s.placed && s.vanish_left <= 0 && std::isnan(ground(s.x)))
+					over += dt;
+				slid += what == 1 && puts == Asks::placings(s) && was <= 10 && s.x > 10;
+			}
+			const double off = std::hypot(s.x - p.x, s.y - p.y);
+			CHECK(over < 0.05, "case %d, pace %.1f: she was over the gap for %.2f s", what, pace, over);
+			CHECK(slid == 0, "case %d, pace %.1f: she walked over the edge %d times", what, pace, slid);
+			CHECK(off < ROUND_FAR, "case %d, pace %.1f: she ended %.1f m from him", what, pace, off);
+			CHECK(what < 2 || s.teleports == 0, "pace %.1f, level ground: she was put near him %d times", pace, s.teleports);
+		}
+}
+
 int main()
 {
 	// the walk up to him: slow near him, a brisk walk to 6 m, faster past it, a jog at most (the same numbers as Unity's)
@@ -1338,6 +1418,7 @@ int main()
 			CHECK((fx < 1) == (what == 0), "pace %.1f, case %d: the trail begins at %.1f of %.1f m", pace, what, fx, x);
 		}
 	gathers();
+	floors();
 	given_back(cp);
 	sizes(cp, w3);
 	rests(cp, w3);

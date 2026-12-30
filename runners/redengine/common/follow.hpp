@@ -278,6 +278,7 @@ struct Trail
 	static constexpr double LEVEL = 0.5;   // m: ...on the ground he left, or a step off it
 	double x[MAX] = {}, y[MAX] = {}, z[MAX] = {};
 	int n = 0, head = 0; // head: where the next point goes
+	int laid = 0;        // how many he has left in all
 	bool off = false;    // he is off the ground
 	double still = 0, was_x = 0, was_y = 0, was_z = 0;
 
@@ -309,7 +310,7 @@ struct Trail
 		}
 		was_x = px, was_y = py, was_z = pz;
 		x[head] = px, y[head] = py, z[head] = pz;
-		head = (head + 1) % MAX;
+		head = (head + 1) % MAX, ++laid;
 		n = std::min(n + 1, MAX);
 	}
 	/// The i-th point back from the newest (0: the newest).
@@ -1708,14 +1709,21 @@ inline void moved(Her &s, const Player &p, const Want &w, double x, double y, do
 }
 
 /// Both, for a game with nothing to sweep her against: she goes as far as she wants, on the ground it knows under her.
-inline void step(Her &s, const Player &p, const Motion &, double dt, double ground = NAN)
+/// `stops(x, y)`: her step (x, y) of this frame would take her over an edge: she stays where she is.
+template <class Stops> inline void step(Her &s, const Player &p, double dt, double ground, Stops stops)
 {
 	dt = std::min(dt, 0.1);
 	const Want w = think(s, p, dt, ground);
 	if (!w.moves)
 		return;
-	moved(s, p, w, w.x, w.y, dt);
+	const bool stopped = stops(w.x, w.y);
+	moved(s, p, w, stopped ? 0 : w.x, stopped ? 0 : w.y, dt);
 	s.z += ((std::isnan(ground) ? p.z : ground) - s.z) * std::min(1.0, dt * 8);
+}
+
+inline void step(Her &s, const Player &p, const Motion &, double dt, double ground = NAN)
+{
+	step(s, p, dt, ground, [](double, double) { return false; });
 }
 
 // ---- her size as the player set it (astra_provider_size): 0.5 to 2 ----
