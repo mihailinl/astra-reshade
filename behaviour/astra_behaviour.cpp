@@ -12,7 +12,8 @@ struct astra_behaviour
 	Late looks;
 	Want want;
 	// this frame
-	bool begun = false;
+	bool begun = false, given = false;
+	astra_behaviour_stride here = {};
 	double dt = 0, ground = NAN;
 	Player now; // with the answers in it
 };
@@ -28,7 +29,7 @@ astra_behaviour *astra_behaviour_new(const astra_behaviour_game *g)
 			to = v;
 	};
 	set(p.keep, g->keep), set(p.follow_start, g->follow_start), set(p.roam_radius, g->roam_radius), set(p.max_speed, g->top_speed);
-	set(p.run_off, g->run_off), set(p.calm, g->calm), set(p.jog, g->jog), set(p.over, g->over);
+	set(p.run_off, g->run_off), set(p.calm, g->calm), set(p.jog, g->jog), set(p.over, g->over), set(p.teleport, g->teleport);
 	set(p.back, g->behind), set(p.side, g->aside);
 	if (g->spot_every_ms)
 		b->looks.asks.spot_every = g->spot_every_ms;
@@ -41,6 +42,8 @@ astra_behaviour *astra_behaviour_new(const astra_behaviour_game *g)
 
 void astra_behaviour_free(astra_behaviour *b) { delete b; }
 
+void astra_behaviour_here(astra_behaviour *b, const astra_behaviour_stride *s) { b->here = *s, b->given = true, b->begun = false; }
+
 int32_t astra_behaviour_ask(astra_behaviour *b, const astra_behaviour_facts *f, astra_behaviour_question *q, int32_t most)
 {
 	if (!b->begun)
@@ -48,7 +51,9 @@ int32_t astra_behaviour_ask(astra_behaviour *b, const astra_behaviour_facts *f, 
 		b->begun = true;
 		b->dt = f->dt, b->ground = f->ground;
 		b->now = b->usual;
-		b->now.x = f->x, b->now.y = f->y, b->now.z = f->z, b->now.yaw = f->yaw;
+		b->now.x = f->x, b->now.y = f->y, b->now.z = f->z, b->now.yaw = f->yaw, b->now.off_ground = f->off_ground != 0;
+		if (b->given)
+			take_over(b->s, b->now, b->here.x, b->here.y, b->here.z, b->here.yaw, b->here.vx, b->here.vy), b->given = false;
 		b->size.fit(b->now, b->s, f->own_size, f->size, f->seen != 0, f->dt);
 		b->looks.begin(b->s, b->now, f->dt, f->clock);
 	}

@@ -122,6 +122,8 @@ struct Player
 	double back = -2.90, side = 1.64; // in a first-person view
 	// the brain's numbers (an ini may change them)
 	double keep = KEEP, follow_start = FOLLOW_START, roam_radius = ROAM_RADIUS, max_speed = MAX_SPEED;
+	double teleport = TELEPORT; // further off than this she is put beside him
+	bool off_ground = false;    // he jumps, falls or hangs on something: how high he is says nothing of a floor yet
 	double run_off = RUN_OFF; // m/s: his pace above it is running off (above the game's ordinary pace of his)
 	// > 0: he has only just set off, at no run, and is still within calm_far: she comes along no faster than this (m/s),
 	// a walk; a trot once he has gone on for calm_for seconds, or is further off (0: at his pace at once)
@@ -891,6 +893,32 @@ inline void put(Her &s, const Player &p, double x, double y, double z)
 	s.puffs_in++, s.done_left = PUFF_DONE;
 }
 
+/// Somebody else had her (a game's mod walked her, sat her, climbed with her) and gives her back: she is at (x, y, z) in
+/// the stride (vx, vy). Walking his way she goes on with him; walking away or standing she comes to stand where she is.
+/// What she knew of his pace, of her way and of being held up is of another time.
+inline void take_over(Her &s, const Player &p, double x, double y, double z, double yaw, double vx, double vy)
+{
+	if (!s.placed || std::hypot(x - s.x, y - s.y) > 0.5 || std::fabs(z - s.z) > 0.5)
+		s.teleports++; // (what the game said of her place was said of another)
+	s.placed = true;
+	s.x = x, s.y = y, s.z = z, s.yaw = yaw;
+	s.vx = vx, s.vy = vy, s.speed = std::hypot(vx, vy), s.acc = 0;
+	s.heading = s.speed > 0.05 ? std::atan2(vy, vx) : yaw * PI / 180.0;
+	s.goal_x = x, s.goal_y = y;
+	s.has_sample = false, s.walking = s.floor_apart = 0;
+	s.headway.reset();
+	s.held = s.let_go = s.bracing = s.beside = s.put_running = s.trotting = false;
+	s.tele_appear = true; // (taken while she vanished: she appears beside him as he is now)
+	if (s.speed > WALKING && vx * (p.x - x) + vy * (p.y - y) > 0)
+	{
+		s.rest.drop();
+		s.mode = Mode::Follow;
+		pick_trip(s, p);
+	}
+	else if (s.mode != Mode::Idle)
+		begin_idle(s, false);
+}
+
 /// A teleport begins: she stops and vanishes in a puff where she stands; VANISH later she is put at (x, y, z) - or, with
 /// `appear`, at the appear spot beside him as he is then.
 inline void begin_teleport(Her &s, bool appear, double x, double y, double z)
@@ -1300,7 +1328,7 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	const double tx = p.x - s.x, ty = p.y - s.y, flat = std::hypot(tx, ty);
 	// too far, a floor apart: beside him again
 	const double up = std::fabs(p.z - s.z);
-	s.floor_apart = up > FLOOR_APART && flat < up ? s.floor_apart + dt : 0;
+	s.floor_apart = up > FLOOR_APART && flat < up && !p.off_ground ? s.floor_apart + dt : 0;
 	// (the ground under her may still be the one she left for the frames the game takes to answer: read so on a slope, it
 	// put her a second time 0.13 s after the first)
 	const bool sunk = std::fabs(gz - s.z) > FLOOR_APART && s.done_left <= 0;
@@ -1309,7 +1337,7 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	// anew from the moment she is put: not while her arrival settles)
 	if (!ran && flat < LENS_FAR * p.wider && s.done_left <= 0)
 		s.put_running = false;
-	if (flat > TELEPORT || sunk || up > FLOORS_APART || s.floor_apart > FLOOR_FOR)
+	if (flat > p.teleport || sunk || up > (p.off_ground ? std::max(p.teleport, FLOORS_APART) : FLOORS_APART) || s.floor_apart > FLOOR_FOR)
 	{
 		s.put_running = ran;
 		begin_teleport(s, true, 0, 0, 0);
@@ -1729,7 +1757,7 @@ struct Sized
 		const double run = p.max_speed * own * pace_at(now); // (jog is her pace beside him, not the run she catches up at)
 		const double trot = p.jog > 0 ? p.jog * own : p.max_speed * own; // at her usual size
 		catch_up(p, s, run, trot * pace_at(now), dt);
-		const double wide = wider_at(now, p.follow_start, TELEPORT);
+		const double wide = wider_at(now, p.follow_start, p.teleport);
 		if (p.roam_radius > 0)
 			p.roam_radius += p.keep * (wide - 1); // as wide a ground to stroll on as ever
 		p.keep *= wide, p.follow_start *= wide, p.back *= wide, p.side *= wide;
@@ -1753,7 +1781,7 @@ private:
 		if (now < 1 && s.placed && run > 0)
 		{
 			const double most = std::min(HURRY, 1 / now), apart = std::hypot(p.x - s.x, p.y - s.y);
-			if (apart > std::min(2 * p.follow_start, TELEPORT / 2))
+			if (apart > std::min(2 * p.follow_start, p.teleport / 2))
 				after = true;
 			else if (!(apart > p.follow_start))
 				after = false;

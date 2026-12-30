@@ -995,6 +995,54 @@ static void rests(Player cp, Player w3)
 	turned(cp, w3);
 }
 
+// a mod had her and gives her back (take_over): in her stride toward him she goes on with him, any other way she comes to
+// stand where she is; and the game's own numbers for being put beside him
+static void given_back(const Player &cp)
+{
+	const double dt = 1 / 60.0;
+	for (double way : { 0.0, 180.0 }) // toward him, away
+		for (double pace : { 0.0, 1.4, 3.0 })
+		{
+			Her s;
+			Motion m;
+			Player p = cp;
+			for (int i = 0; i < 60; ++i)
+				step(s, p, m, dt);
+			p.x = 40; // meanwhile he has gone on, and she with the mod
+			const double x = 34, vx = pace * std::cos(way * PI / 180);
+			take_over(s, p, x, 0, 0, way, vx, 0);
+			const int puts = s.puffs_out;
+			double jolt = 0, was = pace, went = 0;
+			for (int i = 0; i < 180; ++i)
+			{
+				step(s, p, m, dt);
+				jolt = std::max(jolt, std::fabs(s.speed - was)), was = s.speed;
+				if (i < 60)
+					went = s.x - x;
+			}
+			CHECK(s.puffs_out == puts, "given back at %.1f m/s, %.0f deg: put elsewhere", pace, way);
+			CHECK(jolt < 0.2, "given back at %.1f m/s, %.0f deg: her pace jumped by %.2f", pace, way, jolt);
+			CHECK(way != 0 || pace == 0 || went > 0.8, "given back at %.1f m/s toward him: %.2f m in a second", pace, went);
+			CHECK(way == 0 || std::fabs(went) < 2, "given back at %.1f m/s away from him: %.2f m on", pace, went);
+		}
+	// 25 m off: put beside him where the game says 20, not where it says 60; and not for how high he is while he climbs
+	for (double teleport : { 20.0, 60.0 })
+		for (bool climbs : { false, true })
+		{
+			Her s;
+			Motion m;
+			Player p = cp;
+			p.teleport = teleport;
+			for (int i = 0; i < 60; ++i)
+				step(s, p, m, dt);
+			const int puts = s.puffs_out;
+			(climbs ? p.z : p.x) = climbs ? 12 : 25, p.off_ground = climbs;
+			for (int i = 0; i < 120; ++i)
+				step(s, p, m, dt, 0);
+			CHECK((s.puffs_out > puts) == (!climbs && teleport < 25), "%s, put beside him past %.0f m: %d times", climbs ? "he climbs 12 m" : "25 m off", teleport, s.puffs_out - puts);
+		}
+}
+
 int main()
 {
 	// the walk up to him: slow near him, a brisk walk to 6 m, faster past it, a jog at most (the same numbers as Unity's)
@@ -1290,6 +1338,7 @@ int main()
 			CHECK((fx < 1) == (what == 0), "pace %.1f, case %d: the trail begins at %.1f of %.1f m", pace, what, fx, x);
 		}
 	gathers();
+	given_back(cp);
 	sizes(cp, w3);
 	rests(cp, w3);
 	std::printf(g_fail ? "follow tests: %d bad\n" : "follow tests: ok, %d bad\n", g_fail);

@@ -34,6 +34,7 @@ typedef struct astra_behaviour astra_behaviour;
 typedef struct
 {
 	double keep, follow_start, roam_radius, top_speed, run_off, calm, jog, over;
+	double teleport; /* further off than this she is put beside the player */
 	double behind, aside; /* where she appears: this far behind the player (negative: ahead), this far aside */
 	uint32_t spot_every_ms, way_every_ms;
 	uint32_t chance; /* seeds her chances; 0: the usual */
@@ -47,7 +48,8 @@ typedef struct
 	double ground;       /* the height under her; NaN: not known */
 	double size;         /* as the player set it, 1: usual */
 	double own_size;     /* her usual size in this game */
-	int32_t seen, pad;   /* she is on the screen */
+	int32_t seen;        /* she is on the screen */
+	int32_t off_ground;  /* the player jumps, falls or climbs: how high they are says nothing of a floor yet */
 } astra_behaviour_facts;
 
 enum
@@ -85,6 +87,11 @@ typedef struct
 
 typedef struct
 {
+	double x, y, z, yaw, vx, vy; /* where she is, the way she faces, her stride */
+} astra_behaviour_stride;
+
+typedef struct
+{
 	double x, y, z, yaw, vx, vy, speed;
 	int32_t placed, mode; /* 0 stands, 1 comes along, 2 strolls */
 	int32_t vanished, appeared, settled; /* how often so far: teleport_out, teleport_in, teleport_done */
@@ -94,6 +101,9 @@ typedef struct
 ASTRA_BEHAVIOUR_API int32_t astra_behaviour_version(void);
 ASTRA_BEHAVIOUR_API astra_behaviour *astra_behaviour_new(const astra_behaviour_game *game);
 ASTRA_BEHAVIOUR_API void astra_behaviour_free(astra_behaviour *b);
+/* The game had her itself for a while (walked her, sat her down) and gives her back; also the first time, when it has put
+ * her in the world itself. Before the frame's first ask. */
+ASTRA_BEHAVIOUR_API void astra_behaviour_here(astra_behaviour *b, const astra_behaviour_stride *s);
 ASTRA_BEHAVIOUR_API int32_t astra_behaviour_ask(astra_behaviour *b, const astra_behaviour_facts *facts, astra_behaviour_question *q, int32_t most);
 ASTRA_BEHAVIOUR_API void astra_behaviour_answer(astra_behaviour *b, const astra_behaviour_answer_t *a, int32_t n);
 ASTRA_BEHAVIOUR_API void astra_behaviour_think(astra_behaviour *b, astra_behaviour_want *want);
