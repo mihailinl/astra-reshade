@@ -765,7 +765,7 @@ inline bool rest_due(Her &s, const Player &p, double dt)
 
 /// One frame at her place: she steps into it and turns, is down, gets up. `leave`: he went off, or looks elsewhere;
 /// `at_once`: he runs. Back while she knocks at his lens, he is waved to first (her engine's `player_back`).
-inline void rest_frame(Her &s, const Player &p, double dt, bool leave, bool at_once)
+inline void rest_frame(Her &s, const Player &p, double dt, bool leave, bool at_once, double &mx, double &my)
 {
 	rest::State &r = s.rest;
 	const bool at_lens = r.to.kind == rest::Kind::Camera;
@@ -773,7 +773,7 @@ inline void rest_frame(Her &s, const Player &p, double dt, bool leave, bool at_o
 	const bool too_far = std::hypot(p.x - s.x, p.y - s.y) > p.follow_start; // (she comes along, waving or not)
 	const bool waves = back && p.waves && p.rest_now && !leave && !too_far;
 	leave = leave || !p.rest_now || back;
-	double mx = 0, my = 0;
+	mx = my = 0;
 	r.left -= dt;
 	if (r.phase == rest::Phase::Back)
 	{
@@ -811,10 +811,8 @@ inline void rest_frame(Her &s, const Player &p, double dt, bool leave, bool at_o
 	}
 	else if (r.waving && std::hypot(p.eye_x - s.x, p.eye_y - s.y) > 0.35)
 		s.yaw = turn(s.yaw, std::atan2(p.eye_y - s.y, p.eye_x - s.x) * 180.0 / PI, rest::TURN_BACK * dt); // to his eyes
-	s.x += mx, s.y += my;
-	s.vx = mx / dt, s.vy = my / dt, s.speed = std::hypot(s.vx, s.vy);
+	s.speed = std::hypot(mx / dt, my / dt);
 	s.acc = 0, s.heading = s.yaw * PI / 180.0;
-	s.goal_x = s.x, s.goal_y = s.y;
 	s.bracing = s.turning = false;
 }
 
@@ -1153,13 +1151,22 @@ inline void halt_short(double &speed, double &acc, double closing, double room, 
 	halt_step(speed, acc, dt);
 }
 
-/// One frame of the follow brain. `ground`: the height under her (NaN: the player's). `m` is the caller's own measure of
-/// his motion: the brain samples his pace itself (Unity's FollowBrain: over SAMPLE_EVERY, never frame to frame).
-inline void step(Her &s, const Player &p, const Motion &m, double dt, double ground = NAN)
+/// What she wants of one frame: the brain says it (think), the game moves her its own way - sweeps her past what stands
+/// there, stops her at an edge - and says how far she got (moved).
+struct Want
 {
-	(void)m;
+	bool moves = false;   // false: she vanished, was put or has nothing to do with her feet this frame - no moved() either
+	double x = 0, y = 0;  // her step, m
+	double vx = 0, vy = 0; // the velocity she is after: which way she turns before she sets off
+	bool resting = false; // at her place of rest: she faces as the rest has it
+};
+
+/// One frame of the follow brain, up to her step. `ground`: the height under her (NaN: the player's). It samples his
+/// pace itself (Unity's FollowBrain: over SAMPLE_EVERY, never frame to frame).
+inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
+{
 	if (dt <= 0)
-		return;
+		return {};
 	dt = std::min(dt, 0.1);
 	const double gz = std::isnan(ground) ? p.z : ground;
 	double nx, ny;
@@ -1171,7 +1178,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			nx = p.free_x, ny = p.free_y;
 		put(s, p, nx, ny, p.z);
 		s.has_sample = false;
-		return;
+		return {};
 	}
 	count_puffs(s, dt);
 	if (s.vanish_left > 0)
@@ -1179,7 +1186,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 		// vanishing in her puff: she stands in it, then is put where she goes
 		s.vx = s.vy = s.speed = 0;
 		if ((s.vanish_left -= dt) > 0)
-			return;
+			return {};
 		double x = s.tele_x, y = s.tele_y, z = s.tele_z;
 		if (s.tele_appear)
 		{
@@ -1190,7 +1197,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 		}
 		put(s, p, x, y, z);
 		s.has_sample = false;
-		return;
+		return {};
 	}
 
 	// his pace, from where he was at least SAMPLE_EVERY ago (a body's centimetre jitter is no walk); a jump of his (a
@@ -1242,7 +1249,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	{
 		s.put_running = ran;
 		begin_teleport(s, true, 0, 0, 0);
-		return;
+		return {};
 	}
 	s.rest.watch(dt, v <= WALKING && p.rest_now, p.view, p.tilt, p.x, p.y);
 	const bool going_away = s.walking > WALKING_FOR && (s.pvx * tx + s.pvy * ty) > 0;
@@ -1254,9 +1261,10 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 		s.rest.drop();
 	if (s.rest.resting())
 	{
-		rest_frame(s, p, dt, runs_off || flat > (going_away ? p.follow_start : leash) || out_of_picture(s, p), runs_off);
-		s.z += (gz - s.z) * std::min(1.0, dt * 8);
-		return;
+		Want w;
+		w.moves = w.resting = true;
+		rest_frame(s, p, dt, runs_off || flat > (going_away ? p.follow_start : leash) || out_of_picture(s, p), runs_off, w.x, w.y);
+		return w;
 	}
 	if (s.rest.phase == rest::Phase::Walk && (!p.rest_now || (s.rest.visiting() && !s.rest.away())))
 		begin_idle(s, false); // something goes on; or he is back, and she was on her way into his face
@@ -1289,7 +1297,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 				begin_teleport(s, false, p.free_x, p.free_y, p.z);
 			else
 				begin_teleport(s, her_blocked, nx, ny, p.z);
-			return;
+			return {};
 		}
 	}
 
@@ -1356,7 +1364,7 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 					{
 						s.put_running = false;
 						begin_teleport(s, false, gx, gy, p.z);
-						return;
+						return {};
 					}
 				}
 				else
@@ -1525,10 +1533,21 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			s.speed = std::hypot(mx, my) / dt, s.acc = std::min(s.acc, 0.0);
 		}
 	}
-	s.x += mx, s.y += my;
-	s.z += (gz - s.z) * std::min(1.0, dt * 8);
+	return { true, mx, my, wx, wy };
+}
+
+/// ...and the rest of it: she went (x, y) of the step she wanted.
+inline void moved(Her &s, const Player &p, const Want &w, double x, double y, double dt)
+{
+	const double wx = w.vx, wy = w.vy, flat = std::hypot(p.x - s.x, p.y - s.y);
+	s.x += x, s.y += y;
 	// her speed is her gait's (a way point reached mid-frame shortens the step, not her stride)
-	s.vx = mx / dt, s.vy = my / dt;
+	s.vx = x / dt, s.vy = y / dt;
+	if (w.resting)
+	{
+		s.goal_x = s.x, s.goal_y = s.y;
+		return;
+	}
 
 	// facing: where she goes; standing, she turns to him - from a little way off once he is well to her side, close by
 	// (he came up to her) to his face almost at once - and then all the way round, toward his smoothed position (turning
@@ -1558,6 +1577,17 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 	s.since_turned = s.turning ? 0 : s.since_turned + dt;
 	if (std::hypot(fx, fy) > 1e-2 && (moving || setting_off || s.turning))
 		s.yaw = turn(s.yaw, std::atan2(fy, fx) * 180.0 / PI, (near_him ? 200.0 : 270.0) * dt);
+}
+
+/// Both, for a game with nothing to sweep her against: she goes as far as she wants, on the ground it knows under her.
+inline void step(Her &s, const Player &p, const Motion &, double dt, double ground = NAN)
+{
+	dt = std::min(dt, 0.1);
+	const Want w = think(s, p, dt, ground);
+	if (!w.moves)
+		return;
+	moved(s, p, w, w.x, w.y, dt);
+	s.z += ((std::isnan(ground) ? p.z : ground) - s.z) * std::min(1.0, dt * 8);
 }
 
 // ---- her size as the player set it (astra_provider_size): 0.5 to 2 ----

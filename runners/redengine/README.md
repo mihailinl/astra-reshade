@@ -2,6 +2,8 @@
 
 Both are **providers** of the add-on's API (`include/astra_provider.h`): they hand `astra.addon64` the game's camera
 and the player at every Present, and the follow brain they share (`common/follow.hpp`) walks her beside the player.
+What that brain asks the game about her spot and her way, and how often, is shared too (`common/asks.hpp`): the game only
+answers.
 
 The follow brain is the Unity foundation's companion (astra-bepinex `Follower.cs`, PEAK 2026-12-02) with one GAIT in
 every game (2026-12-06): while he stands she stays where she is however he looks round, now and then strolls to a spot
