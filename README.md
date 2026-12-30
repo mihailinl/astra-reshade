@@ -106,7 +106,10 @@ is asked by eight rays from points up both her sides.
 **Her light is one rule in every game.** Her engine is told a whole light (`src/light_rules.h`): the provider's sun while
 it is over the horizon, over an even light (white; by a moon that reaches her, the moon's colour), so nothing of her light on the desktop is left in a game, and a game
 with no sun to read is no exception. How dark the place is, lamps and all, comes from the game's own picture: the effect
-darkens and tints her by what is around her (`Match the game's lighting`), and further in a very dark scene (`Dark night`).
+measures what it shows around her and over all, the add-on reports it, and her engine decides what that does to her light,
+by one rule for every game (`light.seen`). An engine from before the word is not told; for it the effect darkens and tints
+her itself, as it did (`Match the game's lighting`, and further in a very dark scene, `Dark night`). `EngineLight=0` under
+`[ASTRA]` in ReShade.ini keeps the effect's way, for comparing the two.
 
 "Down" is the player's own: in a game whose player stands on a planet (his up more than 2 degrees off the world's +Z,
 as in Astroneer) AstraUE works in a frame of his up, set at his feet and set again as he walks round the planet; her

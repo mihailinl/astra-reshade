@@ -6,6 +6,7 @@
 #include "hello_rules.h"
 #include "layer.h"
 #include "light_rules.h"
+#include "seen.h"
 #include "log.h"
 #include "outbox.h"
 #include "pipe.h"
@@ -48,7 +49,7 @@ namespace enginelink
 		std::string g_token;
 		int g_generation = -1;
 		bool g_answered = false; // the engine's hello came for this connection
-		bool g_capsLight = false, g_capsCues = false, g_capsTime = false, g_capsGround = false, g_capsTouch = false, g_capsRebase = false, g_capsStance = false, g_capsCut = false;
+		bool g_capsLight = false, g_capsSeen = false, g_capsCues = false, g_capsTime = false, g_capsGround = false, g_capsTouch = false, g_capsRebase = false, g_capsStance = false, g_capsCut = false;
 		// the revision of the bone list (her feet) the last hello reply streams: 0 - none, or no reply on this connection yet
 		std::atomic<int> g_bonesRev{0};
 		// the world's time scale this connection's engine was told (NaN: its own rate - what a new connection starts at)
@@ -75,6 +76,10 @@ namespace enginelink
 		bool g_camSaid = false;              // this connection has sent a camera (her engine takes cues only after one)
 		cue_rules::Gate g_cues;              // the provider's cues: when they go, and the state she plays said again
 		ULONGLONG g_nextLight = 0;
+		bool g_seenTold = false; // this connection's engine is told what the picture shows
+		float g_seenOver = 0;    // how far the darkening is over to it (light_rules::handed_over), as of g_seenAt
+		int64_t g_seenAt = 0;
+		bool g_lightSaid = false; // this connection has had a light: what the picture shows is on her at once with the first
 		int g_delay = camera_pace::kDefaultTargetAgeMs; // the MANUAL pin (ReShade.ini "CameraDelayMs"), used when auto is off
 		bool g_delayAuto = true;                       // measure camera_delay instead of asking the user to guess it (ReShade.ini "CameraDelayAuto")
 		camera_pace::PushPace g_pace;
@@ -84,6 +89,7 @@ namespace enginelink
 		ULONGLONG g_nextDelayLog = 0;           // throttled: the measured delay (ms) and the picked camera's age
 		float g_size = 1.0f;
 		bool g_enabled = true;
+		bool g_engineLight = true;
 		Stats g_stats{};
 		std::mutex g_eventLock;
 		std::string g_event;
@@ -247,6 +253,7 @@ namespace enginelink
 			const size_t caps = m.find("\"caps\":[");
 			const std::string list = caps == std::string::npos ? std::string() : m.substr(caps, m.find(']', caps) - caps);
 			g_capsLight = list.find("\"light\"") != std::string::npos;
+			g_capsSeen = list.find("\"light.seen\"") != std::string::npos;
 			g_capsCues = list.find("\"cues\"") != std::string::npos;
 			g_capsTime = list.find("\"time\"") != std::string::npos;
 			g_capsGround = list.find("\"ground\"") != std::string::npos;
@@ -391,6 +398,11 @@ namespace enginelink
 		return g_enabled;
 	}
 
+	bool &engine_light()
+	{
+		return g_engineLight;
+	}
+
 	void frame(int bw, int bh)
 	{
 		provider::State &ps = provider::state();
@@ -498,7 +510,10 @@ namespace enginelink
 			g_answered = false;
 			g_engineSize = 1.0f;
 			g_sizeHold.connected(now);
-			g_capsLight = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = g_capsRebase = g_capsStance = g_capsCut = false;
+			g_seenTold = g_lightSaid = false;
+			g_seenOver = 0;
+			g_seenAt = now;
+			g_capsLight = g_capsSeen = g_capsCues = g_capsTime = g_capsGround = g_capsTouch = g_capsRebase = g_capsStance = g_capsCut = false;
 			g_epochKnown = false;
 			g_cutsKnown = false;
 			provider::state().set_gather(nullptr, 0, now);
@@ -608,8 +623,19 @@ namespace enginelink
 		if (g_capsLight && GetTickCount64() >= g_nextLight)
 		{
 			g_nextLight = GetTickCount64() + kLightEveryMs;
-			sendf("%s", light_rules::light_json(have_light ? &light : nullptr).c_str());
+			light_rules::Seen shows;
+			const bool tell = g_capsSeen && g_engineLight && seen::latest(shows);
+			sendf("%s", light_rules::light_json(have_light ? &light : nullptr, tell ? &shows : nullptr).c_str());
+			if (tell && !g_seenTold)
+				logf("link: her engine darkens her by what the picture shows (%.2f around her, %.2f in all)", double(shows.near_her[1]), double(shows.all[1]));
+			if (tell && !g_lightSaid)
+				g_seenOver = 1;
+			g_seenTold = tell;
+			g_lightSaid = true;
 		}
+		g_seenOver = light_rules::handed_over(g_seenOver, g_seenTold, now - g_seenAt);
+		g_seenAt = now;
+		layer::set_engine_dark(g_seenOver);
 		const float sun_up = have_light ? std::clamp(light.toward[1] * 5.0f, 0.0f, 1.0f) : 0.0f;
 		layer::set_shadow(have_light ? sun_up * light.visible : 0.0f);
 

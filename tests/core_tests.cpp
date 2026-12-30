@@ -1386,6 +1386,23 @@ static void test_light_rules()
 	moon.intensity = 0.25f, moon.color[2] = 0.3f;
 	light_rules::even_colour(&moon, 1.0f, e);
 	CHECK(white()); // a low, weak sun
+
+	// what the picture shows, to an engine that takes the word: the even light is then no reading of the game's (`none`).
+	// Without it the message is, letter for letter, what an older engine always got
+	light_rules::Seen seen;
+	seen.near_her[0] = 0.05f, seen.near_her[1] = 0.1f, seen.near_her[2] = 0.15f, seen.all[0] = seen.all[1] = seen.all[2] = 0.2f;
+	CHECK(light_rules::light_json(nullptr, &seen) ==
+		"{\"t\":\"light\",\"ambient\":[1.00,1.00,1.00],\"ambientSrc\":\"none\",\"seen\":{\"near\":[0.050,0.100,0.150],\"all\":[0.200,0.200,0.200]}}");
+	l.toward[1] = 0.8f;
+	const std::string with_sun = light_rules::light_json(&l, &seen);
+	CHECK(with_sun.find("\"sun\"") != std::string::npos && with_sun.back() == '}' && with_sun.find("\"all\":[0.200,0.200,0.200]}}") != std::string::npos);
+	// one of the two darkens her, never both and never neither: the effect all of it until the engine is told, over to the
+	// engine in its second and back in the same
+	const int64_t half = light_rules::kHandOverMs / 2;
+	CHECK(light_rules::handed_over(0, false, 5000) == 0.0f && light_rules::handed_over(0, true, 0) == 0.0f);
+	CHECK(light_rules::handed_over(0, true, half) == 0.5f && light_rules::handed_over(0.5f, true, 2 * half) == 1.0f);
+	CHECK(light_rules::handed_over(1, false, half) == 0.5f && light_rules::handed_over(0.5f, false, half) == 0.0f);
+	CHECK(light_rules::handed_over(0.5f, true, -5000) == 0.5f);
 }
 
 /// Lines the AstraUE Lua mod really wrote (tests/astraue_tests.lua against a stub of UE4SS): every one must parse.
@@ -3488,7 +3505,7 @@ static void test_frame_meta()
 		{"SunParams", frame_meta::kSunParams}, {"DepthScale", frame_meta::kDepthScale}, {"Jitter", frame_meta::kJitter},
 		{"JitterPrev", frame_meta::kJitterPrev}, {"Input", frame_meta::kInput}, {"PrevClip0", frame_meta::kPrevClip0},
 		{"PrevClip1", frame_meta::kPrevClip1}, {"PrevClip2", frame_meta::kPrevClip2}, {"PrevClip3", frame_meta::kPrevClip3},
-		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}, {"Touch", frame_meta::kTouch}, {"Bloom", frame_meta::kBloom}};
+		{"Motion", frame_meta::kMotion}, {"HerMoved", frame_meta::kHerMoved}, {"Touch", frame_meta::kTouch}, {"Bloom", frame_meta::kBloom}, {"Seen", frame_meta::kSeen}};
 	for (const auto &x : texels)
 	{
 		std::smatch m;
@@ -3512,7 +3529,7 @@ static void test_frame_meta()
 		{"AstraPrevClip0", "PrevClip0", ""}, {"AstraPrevClip1", "PrevClip1", ""}, {"AstraPrevClip2", "PrevClip2", ""},
 		{"AstraPrevClip3", "PrevClip3", ""}, {"AstraMvecScale", "Motion", "xy"}, {"AstraMotionKnown", "Motion", "z"},
 		{"AstraCameraMotion", "Motion", "w"}, {"AstraHerMoved", "HerMoved", "xyz"}, {"AstraHerMovedKnown", "HerMoved", "w"},
-		{"AstraTouch", "Touch", ""}, {"AstraBloom", "Bloom", "x"}, {"AstraBloomDiv", "Bloom", "y"}, {"AstraBloomSize", "Bloom", "zw"}};
+		{"AstraTouch", "Touch", ""}, {"AstraBloom", "Bloom", "x"}, {"AstraBloomDiv", "Bloom", "y"}, {"AstraBloomSize", "Bloom", "zw"}, {"AstraEngineDark", "Seen", "x"}};
 	for (const auto &r : reads)
 	{
 		const std::string want = std::string(R"(#define )") + r.macro + R"(\s+\(?ASTRA_FRAME\(AstraFrame)" + r.texel + R"(\))" +

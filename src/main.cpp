@@ -135,6 +135,7 @@ namespace
 		bool on = enginelink::enabled();
 		reshade::get_config_value(nullptr, "ASTRA", "Enabled", on);
 		enginelink::enabled() = on;
+		reshade::get_config_value(nullptr, "ASTRA", "EngineLight", enginelink::engine_light());
 		// [tone] of the -AstraConfig ini (the launcher's, per game) first; ReShade.ini's overlay value over it
 		float exposure = g_settings.tone_exposure;
 		reshade::get_config_value(nullptr, "ASTRA", "ToneExposure", exposure);
