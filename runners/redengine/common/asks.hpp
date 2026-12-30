@@ -94,6 +94,10 @@ private:
 	double free_x = 0, free_y = 0, out_x = 0, out_y = 0;
 	Way way = Way::Straight, told = Way::Straight;
 	double way_x = 0, way_y = 0, to_x = 0, to_y = 0; // the point she goes by, and the goal it leads to
+	bool has_open = false; // she had a way from (open_x, open_y), and has walked no farther than BACK from there
+	double open_x = 0, open_y = 0;
+	int open_put = -1;
+	static constexpr double BACK = 2.5; // m: at a run she is this far on before a late answer comes
 
 	void note(Note::What what, double x = 0, double y = 0, double x1 = 0, double y1 = 0)
 	{
@@ -152,7 +156,8 @@ private:
 	}
 
 	/// Her way to her goal (where step() headed her last frame): straight if clear, else around - his trail, a corner.
-	/// None: she waits where she is, and after STUCK_TIME of it she is put at her spot, never walked through a car.
+	/// None: she steps back to where she had one (tell_way) or waits, and after STUCK_TIME of it she is put at her spot,
+	/// never walked through a car.
 	template <class Clear> void ask_way(const Her &s, Player &p, uint64_t now_ms, Clear clear)
 	{
 		if (!on_way(s))
@@ -171,7 +176,7 @@ private:
 					note(way == Way::None ? Note::WayNone : Note::WayStraight, to_x, to_y, s.x, s.y);
 			}
 			if (way != Way::None)
-				stuck_since = 0;
+				stuck_since = 0, has_open = true, open_x = s.x, open_y = s.y, open_put = placings(s);
 			else if (!stuck_since)
 				stuck_since = now_ms;
 		}
@@ -189,8 +194,12 @@ private:
 	{
 		if (way == Way::Straight || !on_way(s))
 			return;
-		p.has_way = true;
+		p.has_way = true, p.way_back = false;
 		p.way_x = way == Way::Around ? way_x : s.x, p.way_y = way == Way::Around ? way_y : s.y;
+		// none: a step nearer a fence than a game's lines are wide, and every line from there is closed, whichever way it
+		// goes. She steps back to where she still had a way; she has just come from there, so nothing is asked about it
+		if (way == Way::None && has_open && open_put == placings(s) && std::hypot(open_x - s.x, open_y - s.y) < BACK)
+			p.way_back = true, p.way_x = open_x, p.way_y = open_y;
 	}
 };
 } // namespace astra::follow

@@ -156,6 +156,7 @@ struct Player
 	// fence, a wall, a car - and the point she heads for instead (a point of his trail, a corner around it): find_way
 	bool has_way = false;
 	double way_x = 0, way_y = 0;
+	bool way_back = false; // it leads back the way she came: she stops at once, and coasts no farther into what is there
 	// ...or that no way there was found for STUCK_TIME: she is put at her goal (as a game's companions are) rather than
 	// walking through it; a stroll just ends
 	bool way_stuck = false;
@@ -1597,11 +1598,10 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 		if (d > 1e-3)
 			wx = dx / d * w, wy = dy / d * w, reach = d;
 		else
-		{
-			// no way: she stops where she stands and waits, at once - no coasting on into what blocks her
-			wx = wy = 0, reach = 0;
+			wx = wy = 0, reach = 0; // no way: she waits where she stands
+		// ...at once, or before she turns back: no coasting on into what blocks her
+		if (d <= 1e-3 || (p.way_back && std::cos(s.heading) * dx + std::sin(s.heading) * dy < 0))
 			s.speed = 0, s.acc = 0;
-		}
 	}
 
 	// coming along, she nears him no faster than she can stop short of him should he stand
