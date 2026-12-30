@@ -233,6 +233,7 @@ M.STUCK_SECONDS, M.STUCK_DISTANCE = 2.0, 300.0 -- (2 s as in every game) ported 
                                  -- (s.stuck_blocked_seen - never raw distance alone: an open-field sprint at her top
                                  -- speed plateaus the gap the SAME WAY a genuine wedge does, and sweep == nil never
                                  -- reads as stuck at all): she is put near him in her puff (follow.hpp's way_stuck)
+M.HEADWAY_SHARE = 0.25          -- ...unless her steps get her at least this share of the way she means them to
 M.STUCK_IMPROVE = 30.0          -- "progress" (astra.cpp:495): the distance to her goal must shrink by more than
                                  -- this to count - a noise floor, not a literal zero
 M.STUCK_GIVEUP = 1.5            -- a stroll, or a walk up to where he stands that a wall keeps her from, just ENDS
@@ -2796,7 +2797,11 @@ function M.follow(s, p, dt, now, ground, sweep, nav)
             if s.collide_blocked then s.stuck_blocked_seen = true end
             if s.stuck_blocked_seen then
                 s.stuck_giveup = s.stuck_giveup + dt
-                if to_goal > M.STUCK_DISTANCE then s.stuck_time = s.stuck_time + dt end
+                -- held up is no headway (astra-bepinex's HeadwayLaw), not far from her place: beside a wall that place
+                -- can be behind it while she walks along at his pace
+                local w = hypot(wx, wy)
+                local gets_on = w > 1 and s.vx * wx + s.vy * wy >= M.HEADWAY_SHARE * w * w
+                if to_goal > M.STUCK_DISTANCE and not gets_on then s.stuck_time = s.stuck_time + dt end
             end
         end
         if s.mode == "follow" and s.stuck_time > M.STUCK_SECONDS then
