@@ -472,7 +472,7 @@ inline double stop_at(const Her &s) { return s.trip_dist + 0.5; }
 /// asks the game whether the spot is free asks about this one. Standing about, it is where she stands.
 inline void nominal_spot(const Her &s, const Player &p, double &x, double &y)
 {
-	if (!s.placed)
+	if (!s.placed || (s.vanish_left > 0 && s.tele_appear))
 	{
 		appear_spot(s, p, x, y);
 		return;
@@ -1182,7 +1182,12 @@ inline void step(Her &s, const Player &p, const Motion &m, double dt, double gro
 			return;
 		double x = s.tele_x, y = s.tele_y, z = s.tele_z;
 		if (s.tele_appear)
+		{
+			// (a wall there: she appeared behind it, and was put beside him once more 2 s later)
 			appear_spot(s, p, x, y), z = p.z;
+			if (p.has_free_spot)
+				x = p.free_x, y = p.free_y;
+		}
 		put(s, p, x, y, z);
 		s.has_sample = false;
 		return;

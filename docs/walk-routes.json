@@ -60,12 +60,8 @@
     {"runner": "Unreal", "route": "a wall begins on the right", "what": "puts", "keeps": [0, 3], "why": "the same"},
     {"runner": "Cyberpunk 2077", "route": "a wall begins on the left", "what": "far", "keeps": [null, 13], "why": "she stops before the wall's end until a free place beside the player is found, and is left behind meanwhile"},
     {"runner": "Cyberpunk 2077", "route": "a wall begins on the left", "what": "in_wall", "keeps": [0, 40], "why": "the way is asked about with thin rays a few times a second, and her steps are not swept: she cuts through the wall's end"},
-    {"runner": "The Witcher 3", "route": "a wall begins on the left", "what": "far", "keeps": [null, 13], "why": "she stops before the wall's end until a free place beside the player is found, and is left behind meanwhile"},
-    {"runner": "The Witcher 3", "route": "a wall begins on the left", "what": "in_wall", "keeps": [0, 40], "why": "the way is asked about with thin rays a few times a second, and her steps are not swept: she cuts through the wall's end"},
-    {"runner": "The Witcher 3", "route": "a wall on the left", "what": "close", "keeps": [0.8, null], "why": "the place she goes on to out of the camera's way (Her::beside) is not asked about: beside a wall it is in it, and she comes back out toward the player"},
-    {"runner": "The Witcher 3", "route": "a wall on the left", "what": "in_wall", "keeps": [0, 40], "why": "the same place"},
-    {"runner": "The Witcher 3", "route": "down a corridor", "what": "close", "keeps": [0.8, null], "why": "the same place"},
-    {"runner": "The Witcher 3", "route": "down a corridor", "what": "in_wall", "keeps": [0, 40], "why": "the same place"},
-    {"runner": "The Witcher 3", "route": "a wall begins on the left", "what": "close", "keeps": [0.8, null], "why": "the same place"}
+    {"runner": "The Witcher 3", "route": "a wall on the left", "what": "puts", "keeps": [0, 1], "why": "he stops by a wall and the place at his side is in it: she walks up to the edge of what the game counts as clear, a hair past it, and from there no way is clear to it - after 2 s she is put near them"},
+    {"runner": "The Witcher 3", "route": "down a corridor", "what": "puts", "keeps": [0, 1], "why": "the same"},
+    {"runner": "The Witcher 3", "route": "a wall begins on the left", "what": "puts", "keeps": [0, 1], "why": "the same"}
   ]
 }

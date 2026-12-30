@@ -2,7 +2,7 @@
 // tests/walk_routes.py --plain wrote, with no game, and says where she was twenty times a second: "route seed t player-x
 // player-y her-x her-y puts". tests/walk_routes.py judges it. The walls are asked about as the games ask theirs.
 //   walk_routes <cyberpunk|witcher3> <routes.txt> <trace.txt> [seeds]
-#include "../runners/redengine/common/follow.hpp"
+#include "../runners/redengine/common/asks.hpp"
 #include "../runners/redengine/common/rest_places.hpp"
 
 #include <cstdio>
@@ -25,27 +25,29 @@ struct Route
 	std::vector<Wall> walls;
 };
 
-/// What the game answers about the walls: free spots four times a second, her way five times (core.cpp's pace).
+/// What the game answers about the walls (common/asks.hpp asks): it knows every place, and she fits 0.3 m off a wall.
 struct Walls
 {
 	const std::vector<Wall> &all;
-	Trail trail;
-	double spots_in = 0, way_in = 0, stuck = 0, wx = 0, wy = 0;
-	Way way = Way::Straight;
+	bool script; // The Witcher 3's: its lines are as wide as she is, and it does not say what she stands in
 
-	bool in(double x, double y, double round) const
+	bool inside(double x, double y, double round) const
 	{
 		for (const Wall &w : all)
 			if (x > w.x0 - round && x < w.x1 + round && y > w.y0 - round && y < w.y1 + round)
 				return true;
 		return false;
 	}
-	bool clear(double x0, double y0, double x1, double y1) const
+	bool knows(double, double, double) const { return true; }
+	bool free(double x, double y, double, bool) const { return !inside(x, y, 0.3); }
+	In in(double x, double y, double, bool walks, bool) const { return !script && inside(x, y, walks ? 0.1 : 0.3) ? In::Wall : In::Nothing; }
+	bool clear(double x0, double y0, double, double x1, double y1, double) const
 	{
+		const double round = script ? 0.3 : 0;
 		for (const Wall &w : all)
 		{
 			double t0 = 0, t1 = 1;
-			const double sides[2][4] = { { x0, x1 - x0, w.x0, w.x1 }, { y0, y1 - y0, w.y0, w.y1 } };
+			const double sides[2][4] = { { x0, x1 - x0, w.x0 - round, w.x1 + round }, { y0, y1 - y0, w.y0 - round, w.y1 + round } };
 			for (const auto &[from, d, lo, hi] : sides)
 			{
 				if (d == 0)
@@ -61,40 +63,6 @@ struct Walls
 				return false;
 		}
 		return true;
-	}
-	void ask(Her &s, Player &p, double dt)
-	{
-		auto line = [&](double x0, double y0, double, double x1, double y1, double) { return clear(x0, y0, x1, y1); };
-		trail.add(p.x, p.y, p.z, dt, line);
-		spots_in -= dt, way_in -= dt;
-		if (spots_in <= 0)
-		{
-			spots_in = 0.25;
-			double nx, ny;
-			nominal_spot(s, p, nx, ny);
-			auto is_free = [&](double x, double y) { return !in(x, y, 0.3) && clear(p.x, p.y, x, y); };
-			p.has_free_spot = !is_free(nx, ny) && free_spot_around(s, p, is_free, p.free_x, p.free_y);
-			p.her_blocked = in(s.x, s.y, s.speed > 0.2 ? 0.1 : 0.3);
-			p.has_out = p.her_blocked && way_out(s, [&](double x, double y) { return !in(x, y, 0.3); },
-				[&](double x0, double y0, double x1, double y1) { return clear(x0, y0, x1, y1); }, p.out_x, p.out_y);
-		}
-		p.way_stuck = p.her_blocked && !p.has_out && !clear(s.x, s.y, p.has_free_spot ? p.free_x : p.x, p.has_free_spot ? p.free_y : p.y);
-		p.has_way = false;
-		if (p.her_blocked)
-			return;
-		const bool on_way = std::hypot(s.goal_x - s.x, s.goal_y - s.y) > 0.3;
-		if (!on_way)
-			way = Way::Straight, stuck = 0;
-		else if (way_in <= 0)
-		{
-			way_in = 0.2;
-			way = find_way(s.x, s.y, s.z, s.goal_x, s.goal_y, p.z, trail, line, way == Way::Around, wx, wy, p.z, wx, wy);
-		}
-		stuck = on_way && way == Way::None ? stuck + dt : 0;
-		if (on_way && way != Way::Straight)
-			p.has_way = true, p.way_x = way == Way::Around ? wx : s.x, p.way_y = way == Way::Around ? wy : s.y;
-		if (stuck > STUCK_TIME)
-			p.way_stuck = true, stuck = 0, way = Way::Straight;
 	}
 };
 
@@ -135,7 +103,10 @@ int main(int argc, char **argv)
 			p.roam_radius = witcher ? 5 : 4;
 			p.has_lens = witcher;
 			Motion m;
-			Walls walls{ routes[r].walls, {} };
+			const Walls walls{ routes[r].walls, witcher };
+			Asks asks;
+			if (witcher) // its script looks every third frame
+				asks.spot_every = asks.way_every = 45;
 			double t = -1; // a second to appear in, before the route
 			auto walk = [&](double vx, double vy)
 			{
@@ -144,9 +115,9 @@ int main(int argc, char **argv)
 					p.yaw = std::atan2(vy, vx) * 180 / PI;
 				if (witcher) // his camera, behind him
 					p.lens_x = p.x - 2.8 * std::cos(p.yaw * PI / 180), p.lens_y = p.y - 2.8 * std::sin(p.yaw * PI / 180);
-				if (!routes[r].walls.empty())
-					walls.ask(s, p, dt);
-				step(s, p, m, dt, 0);
+				Player now = p; // the game's answers are this frame's
+				asks.ask(s, now, dt, static_cast<uint64_t>(std::llround((t + 2) * 1000)), walls);
+				step(s, now, m, dt, 0);
 			};
 			while (t < 0)
 				walk(0, 0);

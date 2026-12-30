@@ -16,7 +16,7 @@
 namespace astra::follow
 {
 constexpr uint64_t SPOT_EVERY = 250; // ms: her spot, and what she stands in, four times a second...
-constexpr uint64_t WAY_EVERY = 200;  // ...her way five times...
+constexpr uint64_t WAY_EVERY = 200;  // ...her way five times (a game that answers cheaply may be asked more often)...
 constexpr double WAY_MOVED = 1.0;    // m: ...and at once when she heads somewhere else
 
 /// What she stands in.
@@ -50,6 +50,7 @@ struct Note
 struct Asks
 {
 	bool spots = true, ways = true; // which of them are asked at all
+	uint64_t spot_every = SPOT_EVERY, way_every = WAY_EVERY;
 	Trail trail;                    // where he walked: a way around for her
 	bool in_body = false;           // a car stands on her
 	Note notes[8] = {};             // this frame's
@@ -60,7 +61,7 @@ struct Asks
 	template <class Game> void ask(const Her &s, Player &p, double dt, uint64_t now_ms, const Game &game)
 	{
 		noted = 0, asked = false;
-		if (spots && s.placed)
+		if (spots)
 			ask_spot(s, p, now_ms, game);
 		auto clear = [&](double x0, double y0, double z0, double x1, double y1, double z1) { return game.clear(x0, y0, z0, x1, y1, z1); };
 		trail.add(p.x, p.y, p.z, dt, clear);
@@ -70,7 +71,7 @@ struct Asks
 
 private:
 	uint64_t spot_at = 0, way_at = 0, stuck_since = 0;
-	int put = -1; // how often she had been put elsewhere when her spot was asked about
+	int put = -1; // how often she had vanished and been put elsewhere when her spot was asked about
 	bool taken = false, blocked = false, has_out = false, out_blocked = false;
 	double free_x = 0, free_y = 0, out_x = 0, out_y = 0;
 	Way way = Way::Straight, told = Way::Straight;
@@ -85,12 +86,13 @@ private:
 	template <class Game> void ask_spot(const Her &s, Player &p, uint64_t now_ms, const Game &game)
 	{
 		// put elsewhere since the last answer: that answer is of the place she left - asked again now. Kept, it said
-		// "blocked, no way out" at her new place, and every frame of it put her elsewhere once more
-		if (s.teleports != put)
-			spot_at = 0, put = s.teleports;
+		// "blocked, no way out" at her new place, and every frame of it put her elsewhere once more. Vanishing, she is
+		// asked for where she will appear
+		if (const int now = s.teleports + s.puffs_out + s.puffs_in; now != put)
+			spot_at = 0, put = now;
 		if (now_ms >= spot_at)
 		{
-			spot_at = now_ms + SPOT_EVERY, asked = true;
+			spot_at = now_ms + spot_every, asked = true;
 			double nx, ny;
 			nominal_spot(s, p, nx, ny);
 			const bool by_map = game.knows(p.x, p.y, p.z);
@@ -105,7 +107,7 @@ private:
 			// it switched the way search off and she stepped out straight through that car. Walking, she may brush past a
 			// car's side or a wall's foot: counted, each brush stopped her, and with the car between her and her spot she
 			// was put there in a puff
-			const In in = game.in(s.x, s.y, s.z, s.speed > 0.2, by_map);
+			const In in = s.placed ? game.in(s.x, s.y, s.z, s.speed > 0.2, by_map) : In::Nothing;
 			in_body = in == In::Body;
 			if ((in != In::Nothing) != blocked)
 				note(in == In::Body ? Note::InBody : in == In::Wall ? Note::InWall : Note::OutOfIt, s.x, s.y);
@@ -135,7 +137,7 @@ private:
 			way = Way::Straight, stuck_since = 0;
 		else if (now_ms >= way_at || std::hypot(s.goal_x - to_x, s.goal_y - to_y) > WAY_MOVED)
 		{
-			way_at = now_ms + WAY_EVERY, asked = true;
+			way_at = now_ms + way_every, asked = true;
 			to_x = s.goal_x, to_y = s.goal_y;
 			way = find_way(s.x, s.y, s.z, to_x, to_y, p.z, trail, clear, way == Way::Around, way_x, way_y, p.z, way_x, way_y);
 			if (way != told)
