@@ -54,6 +54,7 @@ constexpr double SEE_TAU = 0.2;   // s: his position as she walks with him - led
                                   // wobbled 27 °/s rms beside a walker in the model, follow_sim)
 constexpr double RUN_OFF = 2.5;   // m/s: he runs off - she comes along at once, not only once he is follow_start away
 constexpr double SPEED_TAU = 0.6; // s: the speed she wants is closed over about this long
+constexpr double WAY_BRAKE = 14.0; // m/s²: ...and before a way point her arc would miss: round a gate's post, not through it
 constexpr double LATERAL = 4.0;   // m/s²: a turn at speed is an arc - her heading turns at most LATERAL / speed...
 constexpr double TURN_MAX = 4.0;  // rad/s: ...and at most this (from a stand, she turns on the spot)
 constexpr double PACE_TAU = 0.35; // s: his pace as she paces him - the SAMPLE_EVERY steps eased in (a step every
@@ -1591,17 +1592,28 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	// the straight way is blocked (a fence, a car): she heads for the game's way point instead, as fast as she wanted
 	// to go, never past it (no way found: the point is where she stands, and she waits)
 	double reach = 1e9;
-	if (p.has_way && !felt_way && (wx != 0 || wy != 0))
+	if (p.has_way && !felt_way)
 	{
 		const double dx = p.way_x - s.x, dy = p.way_y - s.y, d = std::hypot(dx, dy);
-		const double w = std::hypot(wx, wy);
-		if (d > 1e-3)
-			wx = dx / d * w, wy = dy / d * w, reach = d;
-		else
-			wx = wy = 0, reach = 0; // no way: she waits where she stands
-		// ...at once, or before she turns back: no coasting on into what blocks her
-		if (d <= 1e-3 || (p.way_back && std::cos(s.heading) * dx + std::sin(s.heading) * dy < 0))
+		const double ahead = std::cos(s.heading) * dx + std::sin(s.heading) * dy;
+		if (const double w = std::hypot(wx, wy); w > 0)
+		{
+			if (d > 1e-3)
+				wx = dx / d * w, wy = dy / d * w, reach = d;
+			else
+				wx = wy = 0, reach = 0; // no way: she waits where she stands
+		}
+		// ...at once, or before she turns back: no coasting on into what blocks her, halting beside him neither
+		if (d <= 1e-3 || (p.way_back && ahead < 0))
 			s.speed = 0, s.acc = 0;
+		else
+		{
+			// a point inside the circle she turns in at this speed (a little wider than that: she is not on it yet): she
+			// brakes, or her arc goes through what it leads round
+			const double aside = std::sqrt(std::max(0.0, d * d - ahead * ahead)), across = 2 * s.speed * s.speed / LATERAL;
+			if ((ahead < 0 ? 1.6 : 0.6) * d * d < across * aside)
+				s.speed = std::max(0.0, s.speed - WAY_BRAKE * dt), s.acc = std::min(s.acc, 0.0);
+		}
 	}
 
 	// coming along, she nears him no faster than she can stop short of him should he stand

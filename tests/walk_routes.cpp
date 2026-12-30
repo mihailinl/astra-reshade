@@ -186,6 +186,7 @@ int main(int argc, char **argv)
 			Motion m;
 			const Walls walls{ routes[r].walls, witcher };
 			Asks asks;
+			asks.way_every = 100; // Cyberpunk's own
 			Library lib;
 			lib.late = late;
 			Script script;

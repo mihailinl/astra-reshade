@@ -596,7 +596,12 @@ astra::follow::PuffsSeen g_puffs; // her teleport's puffs the engine was told of
 double g_ground = NAN;
 ULONGLONG g_ground_at = 0;
 astra::follow::Motion g_motion;
-astra::follow::Asks g_asks; // her spot, her way: what the game is asked and when
+astra::follow::Asks g_asks = [] // her spot, her way: what the game is asked and when
+{
+	astra::follow::Asks a;
+	a.way_every = 100; // ms: a search takes 0.1 ms here, and at a run 200 is most of a metre
+	return a;
+}();
 ULONGLONG g_status_at = 0;
 // The tick's clock (seconds) last tick: the game's simulation time, else the performance counter (tick_clock).
 double g_last_clock = -1;
