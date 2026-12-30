@@ -1123,6 +1123,88 @@ static void floors()
 		}
 }
 
+/// The nearest two lines come to each other, m (0: they cross).
+static double apart(const double (&a)[4], const double (&b)[4])
+{
+	const auto side = [](const double (&l)[4], double x, double y) { return (l[2] - l[0]) * (y - l[1]) - (l[3] - l[1]) * (x - l[0]); };
+	if (side(a, b[0], b[1]) * side(a, b[2], b[3]) < 0 && side(b, a[0], a[1]) * side(b, a[2], a[3]) < 0)
+		return 0;
+	const auto off = [](const double (&l)[4], double x, double y) {
+		const double dx = l[2] - l[0], dy = l[3] - l[1], d = dx * dx + dy * dy;
+		const double k = d < 1e-12 ? 0 : std::clamp(((x - l[0]) * dx + (y - l[1]) * dy) / d, 0.0, 1.0);
+		return std::hypot(x - l[0] - dx * k, y - l[1] - dy * k);
+	};
+	return std::min({ off(a, b[0], b[1]), off(a, b[2], b[3]), off(b, a[0], a[1]), off(b, a[2], a[3]) });
+}
+
+/// A gate in a long fence, and the player gone through it at a slant and standing 9 m on. A game's line is as wide as she
+/// is: from where she turns the way just passes the gate's post, and a hand's breadth off that line it does not. `lens`: the
+/// game is filmed from behind him.
+static void gates(bool lens)
+{
+	int walks = 0, wide = 0, out = 0;
+	double longest = 0;
+	for (double gap : { 0.7, 0.8, 1.0, 1.2, 1.6 })
+		for (double slant : { -65, -50, -35, -20, 0, 20, 35, 50, 65 })
+			for (double pace : { 1.5, 3.4, 5.5 })
+				for (double beside : { -0.6, 0.0, 0.6 })
+				{
+					struct World
+					{
+						double fence[2][4];
+						bool knows(double, double, double) const { return true; }
+						bool clear(double x0, double y0, double, double x1, double y1, double) const
+						{
+							const double way[4] = { x0, y0, x1, y1 };
+							return apart(way, fence[0]) >= 0.3 && apart(way, fence[1]) >= 0.3;
+						}
+						bool free(double x, double y, double z, bool) const { return clear(x, y, z, x, y, z); }
+						In in(double, double, double, bool, bool) const { return In::Nothing; }
+					} world{ { { 0, gap / 2, 0, 60 }, { 0, -gap / 2, 0, -60 } } };
+					const double c = std::cos(slant * PI / 180), n = std::sin(slant * PI / 180);
+					// he goes through the middle of the gate, at right angles for the last metre each side of it
+					const double way[5][2] = { { -1 - 12 * c, -12 * n - beside }, { -1, 0 }, { 1, 0 }, { 1 + 9 * c, 9 * n }, { 1 + 9 * c, 9 * n } };
+					Her s;
+					Asks asks;
+					Motion motion;
+					Player p;
+					double x = way[0][0], y = way[0][1], left = 0;
+					const double dt = 1 / 60.0;
+					int to = 1, puts = 0;
+					for (double t = 0; t < 40; t += dt)
+					{
+						if (to < 4 && t > 2)
+						{
+							const double dx = way[to][0] - x, dy = way[to][1] - y, d = std::hypot(dx, dy), go = std::min(d, pace * dt);
+							if (d > 1e-9)
+								x += dx / d * go, y += dy / d * go;
+							if (d <= pace * dt)
+								++to;
+						}
+						p = {};
+						p.x = x, p.y = y;
+						if (lens) // his camera, behind him: she goes round to his side
+						{
+							const int leg = std::min(to, 3);
+							const double lx = way[leg][0] - way[leg - 1][0], ly = way[leg][1] - way[leg - 1][1], l = std::hypot(lx, ly);
+							p.has_lens = true, p.lens_x = x - 2.8 * lx / l, p.lens_y = y - 2.8 * ly / l;
+						}
+						motion.sample(p.x, p.y, t);
+						asks.ask(s, p, dt, static_cast<uint64_t>(t * 1000) + 1, world);
+						step(s, p, motion, dt, 0);
+						if (to < 4)
+							puts = s.teleports;
+						else if (std::hypot(s.x - x, s.y - y) > ROUND_FAR)
+							left += dt;
+					}
+					++walks, wide += gap >= 1, longest = std::max(longest, left), out += gap >= 1 && s.teleports > puts;
+				}
+	std::printf("he went on through a gate%s: %d walks, longest left behind it %.1f s; a metre wide or more: put near him in %d of %d\n", lens ? ", filmed from behind" : "", walks, longest, out, wide);
+	CHECK(longest < 10, "through a gate: left behind it for %.1f s", longest);
+	// (a narrower one leaves her a hand's breadth: there she may be put near him instead)
+	CHECK(out <= wide / 50, "through a gate a metre wide or more: put near him in %d of %d walks", out, wide);
+}
+
 int main()
 {
 	// the walk up to him: slow near him, a brisk walk to 6 m, faster past it, a jog at most (the same numbers as Unity's)
@@ -1419,6 +1501,8 @@ int main()
 		}
 	gathers();
 	floors();
+	gates(false);
+	gates(true);
 	given_back(cp);
 	sizes(cp, w3);
 	rests(cp, w3);

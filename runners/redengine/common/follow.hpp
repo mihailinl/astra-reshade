@@ -329,6 +329,8 @@ enum class Way
 	None,     // no way around was found
 };
 
+constexpr double ON_TRAIL = 0.5; // m: this near a point of his trail she is on it
+
 /// Her way from (hx, hy, hz) to her goal (gx, gy, gz), for a game that can only say whether ONE straight line is clear
 /// (`clear(x0, y0, z0, x1, y1, z1)`: a navmesh line test, rays at her knees and chest). The newest point of his trail
 /// she sees, and if none, a corner around: a point 2, 4 or 6 m from her, ±25° ... ±135° off the straight way, that sees both her
@@ -348,9 +350,18 @@ inline Way find_way(double hx, double hy, double hz, double gx, double gy, doubl
 		return Way::Around;
 	}
 	// his trail, newest first (the newest she sees is the furthest along); every other point, past the ones she is on.
-	// A share of the budget: a full trail none of which she sees must leave the corners theirs
-	int of_trail = budget / 4;
-	for (int i = 0; i < trail.n && of_trail > 0; i += 2)
+	// A share of the budget: a full trail none of which she sees must leave the corners theirs.
+	// On his trail herself she goes on along it: the next points one by one (at a gate's post the second one was hidden,
+	// and she went back to one behind her, to and fro), and the ones he left before it are behind her
+	int of_trail = budget / 4, on = trail.n;
+	for (int i = trail.n - 1; i >= 0; --i)
+	{
+		double tx, ty, tz;
+		trail.at(i, tx, ty, tz);
+		if (std::hypot(tx - hx, ty - hy) < ON_TRAIL && std::fabs(tz - hz) < 1)
+			on = i;
+	}
+	for (int i = 0; i < on && of_trail > 0; i += on - i <= 4 ? 1 : 2)
 	{
 		double tx, ty, tz;
 		trail.at(i, tx, ty, tz);
@@ -1486,8 +1497,10 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 						if (s.round_turned && s.round_for <= ROUND_LOOK)
 							sp = 0;
 						turned = s.round_by * round;
-						gx = s.x + std::cos(to_him + turned) * std::min(left, ROUND_STEP);
-						gy = s.y + std::sin(to_him + turned) * std::min(left, ROUND_STEP);
+						// up to his side: a step ahead of her only, she never saw the fence between him and her
+						const double step = std::min(left, std::max(ROUND_STEP, flat * std::cos(round)));
+						gx = s.x + std::cos(to_him + turned) * step;
+						gy = s.y + std::sin(to_him + turned) * step;
 					}
 					else
 						s.round_by = 0;

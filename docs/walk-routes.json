@@ -67,7 +67,6 @@
     {"runner": "The library, 3 frames late", "route": "a wall begins on the left", "what": "in_wall", "keeps": [0, 40], "why": "the way is asked about with thin rays, and her steps are not swept in this test: she cuts through the wall's end"},
     {"runner": "The library, 3 frames late", "route": "through a gate at a slant", "what": "far", "keeps": [null, 10], "why": "she turns round at the gate, a stop and a start"},
     {"runner": "The Witcher 3", "route": "a wall begins on the left", "what": "far", "keeps": [null, 9], "why": "the game answers two pictures late: she stops before the wall's end until the way round it is known, and is left behind meanwhile"},
-    {"runner": "Cyberpunk 2077", "route": "through a gate at a slant", "what": "back", "keeps": [null, 7], "why": "the same"},
     {"runner": "Cyberpunk 2077", "route": "through a gate at a slant", "what": "in_wall", "keeps": [0, 20], "why": "thin rays pass a post closer than she is wide, and her steps are not swept: one walk in thirty brushes it"},
     {"runner": "The Witcher 3", "route": "through a gate at a slant", "what": "far", "keeps": [null, 10], "why": "she turns round at the gate, a stop and a start"},
     {"runner": "The Witcher 3", "route": "through a gate at a slant", "what": "back", "keeps": [null, 100], "why": "the player stands 5 to 6 m behind the fence: near enough for her to stay where she stopped, outside; one walk in five"}
