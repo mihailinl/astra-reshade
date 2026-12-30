@@ -194,13 +194,13 @@ struct Headway
 	}
 	bool held_up(double over, double metre) const
 	{
-		double t = 0, far = 0, got = 0;
+		double t = 0, stepped = 0, got = 0;
 		for (int i = 0; i < n && t < over; ++i)
 		{
 			const int k = (newest + KEPT - i) % KEPT;
-			t += span[k], far += meant[k], got += made[k];
+			t += span[k], stepped += meant[k], got += made[k];
 		}
-		return t >= over && far > LEAST * metre * t && got < SHARE * far;
+		return t >= over && stepped > LEAST * metre * t && got < SHARE * stepped;
 	}
 };
 
