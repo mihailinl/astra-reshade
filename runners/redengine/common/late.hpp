@@ -111,7 +111,7 @@ struct Late
 				if (says != NOT_YET)
 				{
 					if (moved_ms)
-						back(x, y);
+						moved.back(x, y);
 					known.push_back({ out[i], says, x, y, left });
 				}
 				out.erase(out.begin() + static_cast<ptrdiff_t>(i));
@@ -129,11 +129,6 @@ private:
 	Carry moved; // where the floor has gone since the search began
 	uint64_t moved_ms = 0;
 
-	void back(double &x, double &y) const
-	{
-		const double ax = x - moved.ox - moved.dx, ay = y - moved.oy - moved.dy;
-		x = moved.ox + ax * moved.c + ay * moved.sn, y = moved.oy - ax * moved.sn + ay * moved.c;
-	}
 	bool open = false, today = false, first = false; // today: the search began this frame
 	Asks was;
 	Her her_then;

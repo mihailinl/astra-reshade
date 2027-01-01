@@ -1218,8 +1218,15 @@ struct FromTheGame
 	double longer = 0;    // ...and how much longer it says it is
 	bool wall = true, room = true;
 	double most_apart = 0;
-	int through = 0;
+	int through = 0, rests = 0;
 	std::vector<astra_behaviour_question> out;
+	// her rests: the room they are in, and the floor under it when it goes (Carry: from where it stood)
+	Room rest_room;
+	Carry floor;
+	bool sees_lines = true;
+	int lines = 0, most_lines = 0;
+	std::vector<int> said;
+	std::vector<astra_behaviour_answer_t> met;
 
 	FromTheGame(uint32_t waits, int frames_late, uint32_t seed) : late(frames_late)
 	{
@@ -1236,15 +1243,28 @@ struct FromTheGame
 		return !wall || (x0 < 5) == (x1 < 5) || y0 + (y1 - y0) * (5 - x0) / (x1 - x0) > 6;
 	}
 	double apart() const { return std::hypot(her.x - f.x, her.y - f.y); }
+	astra_behaviour_answer_t line(const astra_behaviour_question &q) const
+	{
+		if (!sees_lines)
+			return { q.number, -1, 0, 0, 0, 0 };
+		rest::Ray r{ static_cast<rest::Ray::What>(q.line), q.x, q.y, q.z, q.to_x, q.to_y, q.to_z };
+		floor.back(r.ax, r.ay), floor.back(r.bx, r.by);
+		rest::Hit h = rest_room.meet(r);
+		floor.point(h.x, h.y);
+		return { q.number, h.hit, h.x, h.y, 0, h.z };
+	}
 	void frame()
 	{
-		f.clock += f.dt;
+		f.clock += f.dt, lines = 0;
 		while (out.empty() || wait-- <= 0)
 		{
-			for (const auto &q : out)
+			for (size_t i = 0; i < out.size(); ++i)
 			{
-				astra_behaviour_answer_t a{ q.number, 1, 0, 0, 0 };
-				if (q.what == ASTRA_ASK_FREE)
+				const auto &q = out[i];
+				astra_behaviour_answer_t a{ q.number, 1, 0, 0, 0, 0 };
+				if (q.what == ASTRA_ASK_LINE)
+					a = met[i];
+				else if (q.what == ASTRA_ASK_FREE)
 					a.says = room;
 				else if (q.what == ASTRA_ASK_IN)
 					a.says = 0;
@@ -1260,6 +1280,9 @@ struct FromTheGame
 			}
 			out.resize(16);
 			out.resize(static_cast<size_t>(astra_behaviour_ask(b, &f, out.data(), 16)));
+			met.clear();
+			for (const auto &q : out)
+				met.push_back(q.what == ASTRA_ASK_LINE ? line(q) : astra_behaviour_answer_t{}), lines += q.what == ASTRA_ASK_LINE;
 			wait = late;
 			if (out.empty())
 				break;
@@ -1271,6 +1294,10 @@ struct FromTheGame
 		const astra_behaviour_went went{ w.x + w.step_x, w.y + w.step_y, w.z };
 		through += !w.put && w.moves && !clear(w.x, w.y, went.x, went.y);
 		astra_behaviour_moved(b, &went, &her);
+		for (int k : her.said)
+			if (k)
+				said.push_back(k);
+		rests = w.rests, most_lines = std::max(most_lines, lines);
 		if (her.placed)
 			most_apart = std::max(most_apart, apart());
 	}
@@ -1280,6 +1307,120 @@ struct FromTheGame
 			frame();
 	}
 };
+
+/// Her rests through the C face: every kind of them, the game answering her lines at once, some frames late or never.
+static void rests_from_the_game()
+{
+	// he looks along +x with his own eyes; a wall to her left, and a floor that ends to her right
+	auto away = [](FromTheGame &g, int only) {
+		g.wall = false;
+		g.rest_room.boxes.push_back({ -20, 4, 20, 4.3, 3 });
+		g.f.rests = g.f.waves = 1, g.f.has_eye = 2, g.f.eye_z = 1.6, g.f.half_tall = 30, g.f.half_wide = 45, g.f.haste = 10, g.f.only = only;
+	};
+	auto until = [](FromTheGame &g, double seconds) { // ...she says something
+		for (double t = 0; t < seconds && g.said.empty(); t += g.f.dt)
+			g.frame();
+		return g.said.empty() ? 0 : g.said.back();
+	};
+	for (int late : { 0, 1, 5 })
+		for (uint32_t seed = 1; seed <= 6; ++seed)
+		{
+			for (int only = ASTRA_REST_FLOOR; only <= ASTRA_REST_PLAY; ++only)
+			{ // she takes it, and he walks off
+				FromTheGame g(0, late, seed);
+				away(g, only);
+				const int took = until(g, 150);
+				CHECK(took == only && g.most_lines <= ASTRA_LINES_MOST && (only == ASTRA_REST_PLAY || g.rests == 2), "late %d: wanted %d, she took %d; %d lines in a frame", late, only, took, g.most_lines);
+				if (only == ASTRA_REST_WALL || only == ASTRA_REST_LEAN)
+					CHECK(std::fabs(g.her.y - (4 - 0.36)) < 0.02 && std::fabs(wrap180(g.her.yaw + 90)) < 1, "late %d: her back to the wall: %.2f m off it, yaw %.0f", late, 4 - g.her.y, g.her.yaw);
+				g.said.clear();
+				g.run(1);
+				const double x = g.her.x, y = g.her.y;
+				for (double t = 0; t < 8; t += g.f.dt)
+				{
+					g.f.x -= 1.4 * g.f.dt, g.f.eye_x = g.f.x;
+					g.frame();
+				}
+				const int up = only == ASTRA_REST_CAMERA ? ASTRA_REST_BACK : ASTRA_REST_END;
+				CHECK(only == ASTRA_REST_PLAY ? g.said.empty() : g.said == std::vector<int>{ up }, "late %d, %d: he walked off, and she said %zu, the first %d", late, only, g.said.size(), g.said.empty() ? 0 : g.said[0]);
+				CHECK(std::hypot(g.her.x - x, g.her.y - y) > 2 && g.her.appeared == 1, "late %d, %d: she did not come along", late, only);
+			}
+			{ // the game does not look: she strolls
+				FromTheGame g(0, late, seed);
+				away(g, ASTRA_REST_FLOOR);
+				g.sees_lines = false;
+				int strolls = 0, was = 0;
+				for (double t = 0; t < 90; t += g.f.dt)
+					g.frame(), strolls += g.her.mode == 2 && was != 2, was = g.her.mode;
+				CHECK(g.said.empty() && strolls > 1, "late %d: no answers: she said %zu, %d strolls", late, g.said.size(), strolls);
+			}
+			{ // a mod takes her as she sits and gives her back, still: she stands, and says nothing of it; later she sits again
+				FromTheGame g(0, late, seed);
+				away(g, ASTRA_REST_FLOOR);
+				until(g, 150);
+				g.run(1), g.said.clear();
+				const astra_behaviour_stride s{ g.her.x, g.her.y, g.her.z, g.her.yaw, 0, 0 };
+				astra_behaviour_here(g.b, &s);
+				g.frame();
+				CHECK(g.said.empty() && !g.rests && std::hypot(g.her.x - s.x, g.her.y - s.y) < 0.05, "late %d: taken as she sat: she said %zu", late, g.said.size());
+				g.run(1.5);
+				CHECK(std::hypot(g.her.x - s.x, g.her.y - s.y) < 0.05, "late %d: taken as she sat, she walked off before she was up", late);
+				CHECK(until(g, 150) == ASTRA_REST_FLOOR, "late %d: she never sat again", late);
+				// ...and a fight begins: up
+				g.said.clear(), g.f.busy = 1;
+				g.run(0.1);
+				CHECK(g.said == std::vector<int>{ ASTRA_REST_END }, "late %d: she sat through a fight", late);
+			}
+			{ // gone from the world as she warms up, and back: no end of it is said
+				FromTheGame g(0, late, seed);
+				away(g, ASTRA_REST_PLAY);
+				until(g, 150);
+				g.said.clear();
+				astra_behaviour_gone(g.b);
+				g.run(2), g.f.busy = 1, g.run(1);
+				CHECK(g.said.empty() && g.her.placed, "late %d: gone as she warmed up: she said %zu", late, g.said.size());
+			}
+			for (double size : { 0.5, 1.5 })
+			{ // of another size, her own back is at the wall
+				FromTheGame g(0, late, seed);
+				away(g, ASTRA_REST_WALL);
+				g.f.size = size;
+				CHECK(until(g, 150) == ASTRA_REST_WALL && std::fabs(4 - g.her.y - 0.36 * size) < 0.03, "late %d: of size %.1f she sat %.2f m off the wall", late, size, 4 - g.her.y);
+			}
+			for (int only : { ASTRA_REST_WALL, ASTRA_REST_FLOOR })
+			{ // on a floor that goes and turns with both of them
+				FromTheGame g(0, late, seed);
+				away(g, only);
+				g.run(1);
+				for (double t = 0; t < 150 && g.said.empty(); t += g.f.dt)
+				{
+					const double turn = 9 * g.f.dt;
+					const Carry step(g.f.x, g.f.y, 5 * g.f.dt, 1 * g.f.dt, 0, turn);
+					double x = g.her.x, y = g.her.y;
+					step.point(x, y), step.point(g.f.x, g.f.y);
+					g.floor = g.floor.then(step);
+					g.f.yaw += turn, g.f.view += turn, g.f.eye_x = g.f.x, g.f.eye_y = g.f.y;
+					g.f.carried = 2, g.f.floor_x = x - g.her.x, g.f.floor_y = y - g.her.y, g.f.floor_yaw = turn;
+					g.frame();
+				}
+				double x = g.her.x, y = g.her.y;
+				g.floor.back(x, y);
+				CHECK(!g.said.empty() && g.said[0] == only && g.her.appeared == 1, "late %d: on a floor that goes: she took %d", late, g.said.empty() ? 0 : g.said[0]);
+				CHECK(only == ASTRA_REST_FLOOR || std::fabs(y - (4 - 0.36)) < 0.03, "late %d: ...%.2f m off its wall", late, 4 - y);
+			}
+			{ // a drop near him, and what hides half the floor from him: neither at the edge nor behind it
+				FromTheGame g(0, late, seed);
+				away(g, ASTRA_REST_FLOOR);
+				g.rest_room.pit_x = 4;
+				g.rest_room.boxes.push_back({ 2.6, -3, 2.7, 0.2, 2 });
+				if (until(g, 150))
+				{
+					const rest::Ray r{ rest::Ray::Body, 0, 0, 1.6, g.her.x, g.her.y, 0.6 };
+					CHECK(g.her.x < 4 - 0.38 && !g.rest_room.meet(r).hit, "late %d: she sat at %.2f %.2f", late, g.her.x, g.her.y);
+				}
+			}
+		}
+}
 
 static void from_the_game()
 {
@@ -1681,6 +1822,7 @@ int main()
 	sizes(cp, w3);
 	rests(cp, w3);
 	from_the_game();
+	rests_from_the_game();
 	std::printf(g_fail ? "follow tests: %d bad\n" : "follow tests: ok, %d bad\n", g_fail);
 	return g_fail ? 1 : 0;
 }

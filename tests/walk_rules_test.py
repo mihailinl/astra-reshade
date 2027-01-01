@@ -154,7 +154,7 @@ def redengine(game):
 # What is not here yet. A rule that has come is taken off its list, or the test fails.
 HELD = {"RestLaw.HeldSize", "RestLaw.HeldNear"}  # what the player holds before the lens is no wall
 CARRIED = {"RestLaw.FloorStands", "RestLaw.FloorStill"}  # a visit to the lens on a floor that carries her (a ship)
-PICTURE = {"RestLaw.LensStep", "RestLaw.LensPart", "StandLaw.ChestSitting", "StandLaw.ChestStanding"}  # how much of the picture counts, and a step farther where she has no room
+PICTURE = {"RestLaw.LensPart", "StandLaw.ChestSitting", "StandLaw.ChestStanding"}  # how much of the picture counts
 
 RUNNERS = [
     Runner("Unreal", unreal, {
