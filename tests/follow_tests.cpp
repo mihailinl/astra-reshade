@@ -1363,11 +1363,29 @@ static void rests_from_the_game()
 				astra_behaviour_here(g.b, &s);
 				g.frame();
 				CHECK(g.said.empty() && !g.rests && std::hypot(g.her.x - s.x, g.her.y - s.y) < 0.05, "late %d: taken as she sat: she said %zu", late, g.said.size());
+				g.run(1.5);
+				CHECK(std::hypot(g.her.x - s.x, g.her.y - s.y) < 0.05, "late %d: taken as she sat, she walked off before she was up", late);
 				CHECK(until(g, 150) == ASTRA_REST_FLOOR, "late %d: she never sat again", late);
 				// ...and a fight begins: up
 				g.said.clear(), g.f.busy = 1;
 				g.run(0.1);
 				CHECK(g.said == std::vector<int>{ ASTRA_REST_END }, "late %d: she sat through a fight", late);
+			}
+			{ // gone from the world as she warms up, and back: no end of it is said
+				FromTheGame g(0, late, seed);
+				away(g, ASTRA_REST_PLAY);
+				until(g, 150);
+				g.said.clear();
+				astra_behaviour_gone(g.b);
+				g.run(2), g.f.busy = 1, g.run(1);
+				CHECK(g.said.empty() && g.her.placed, "late %d: gone as she warmed up: she said %zu", late, g.said.size());
+			}
+			for (double size : { 0.5, 1.5 })
+			{ // of another size, her own back is at the wall
+				FromTheGame g(0, late, seed);
+				away(g, ASTRA_REST_WALL);
+				g.f.size = size;
+				CHECK(until(g, 150) == ASTRA_REST_WALL && std::fabs(4 - g.her.y - 0.36 * size) < 0.03, "late %d: of size %.1f she sat %.2f m off the wall", late, size, 4 - g.her.y);
 			}
 			for (int only : { ASTRA_REST_WALL, ASTRA_REST_FLOOR })
 			{ // on a floor that goes and turns with both of them

@@ -329,7 +329,8 @@ private:
 			// into the wall, square to it
 			const double c = std::cos(slope), sn = std::sin(slope), ix = w.ux * c - w.uy * sn, iy = w.ux * sn + w.uy * c;
 			const double wx = bx + w.ux * (d1 + d2) / 2, wy = by + w.uy * (d1 + d2) / 2;
-			const double x = wx - ix * WALL_BACK * k, y = wy - iy * WALL_BACK * k;
+			// (small she stands nearer: it is her own back)
+			const double back_off = WALL_BACK * him_.her_scale, x = wx - ix * back_off, y = wy - iy * back_off;
 			if (std::hypot(x - him_.x, y - him_.y) > FAR_OFF * him_.wider || !clear_of_him(x, y) || !follow::in_picture(him_, x, y))
 				continue;
 			Ray back[9];

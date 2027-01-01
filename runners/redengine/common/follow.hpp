@@ -1007,20 +1007,21 @@ inline void take_over(Her &s, const Player &p, double x, double y, double z, dou
 	s.headway.reset();
 	s.held = s.let_go = s.bracing = s.beside = s.put_running = s.trotting = false;
 	s.tele_appear = true; // (taken while she vanished: she appears beside him as he is now)
+	const bool rested = s.rest.resting() || s.rest.playing > 0;
 	s.rest.drop(), s.rest.playing = 0; // (she sat: who had her has stood her up)
 	if (s.speed > WALKING && vx * (p.x - x) + vy * (p.y - y) > 0)
 	{
 		s.mode = Mode::Follow;
 		pick_trip(s, p);
 	}
-	else if (s.mode != Mode::Idle)
+	else if (s.mode != Mode::Idle || rested) // (her body is getting up still: no stroll right away)
 		begin_idle(s, false);
 }
 
 /// She is not in the world (he is in another level, the first time): she comes as soon as there is room for her.
 inline void arrive_anew(Her &s)
 {
-	s.rest.drop();
+	s.rest.drop(), s.rest.playing = 0;
 	s.placed = false, s.arrives = true;
 	s.teleports++; // (what the game said of her place was said of another)
 	s.waited = s.floorless = s.looked = 0;
