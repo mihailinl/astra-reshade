@@ -100,7 +100,7 @@ struct Library
 				const astra_behaviour_answer_t a{ q.number, q.what == ASTRA_ASK_KNOWN ? walls.knows(q.x, q.y, q.z)
 					: q.what == ASTRA_ASK_FREE ? walls.free(q.x, q.y, q.z, q.by_map)
 					: q.what == ASTRA_ASK_IN ? static_cast<int>(walls.in(q.x, q.y, q.z, q.walks, q.by_map))
-					: walls.clear(q.x, q.y, q.z, q.to_x, q.to_y, q.to_z), 0, 0, 0 };
+					: walls.clear(q.x, q.y, q.z, q.to_x, q.to_y, q.to_z), 0, 0, 0, 0 };
 				astra_behaviour_answer(b, &a, 1);
 			}
 			out.resize(16);

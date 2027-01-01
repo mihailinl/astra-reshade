@@ -21,6 +21,7 @@ constexpr double BODY = 0.12;        // m: half as wide as her legs together
 constexpr double EDGE = 0.4;         // m: open floor goes on this far round her
 constexpr double PAST_HIM = 1.0;     // m: on her way to his lens she passes him no nearer than this...
 constexpr double ROUND_HIM = 1.2;    // ...else by here, to the side of him she is on
+constexpr double CHEST = 0.6;        // m over her ground, as she sits: seen from his eye
 constexpr double WAY_LEVEL = 0.5;    // m: her way's floor keeps this near the straight line to its end (a hole, a pit)
 
 /// A straight line to ask the game about.
@@ -213,6 +214,18 @@ private:
 		return Yes;
 	}
 
+	/// Nothing of the scene hides her from him, sitting at (x, y, z).
+	Reply shown(double x, double y, double z)
+	{
+		if (!him_.sees_past_him || !him_.has_eye)
+			return Yes;
+		const Ray r{ Ray::Body, him_.eye_x, him_.eye_y, him_.eye_z, x, y, z + CHEST * him_.her_scale };
+		Hit h;
+		if (!ask(&r, 1, &h))
+			return Wait;
+		return h.hit ? No : Yes;
+	}
+
 	/// Open floor to rest on, half turned to him, whichever way there is room: where she stands, else a spot near him she
 	/// walks straight to.
 	/// Kind::Stand: a spot to stroll to, elsewhere.
@@ -244,6 +257,8 @@ private:
 				ok = way(x, y, z);
 			if (ok == Yes)
 				ok = no_edge(x, y, z);
+			if (ok == Yes && what != Kind::Stand)
+				ok = shown(x, y, z);
 			if (ok == Wait)
 				return Wait;
 			if (ok == No)
@@ -339,6 +354,8 @@ private:
 				ok = sit_room(x, y, z, yaw);
 			if (ok == Yes)
 				ok = way(x, y, z);
+			if (ok == Yes)
+				ok = shown(x, y, z);
 			if (ok == No)
 				continue;
 			out = { x, y, z, yaw, Kind::Wall }, tall = flat[2];
@@ -350,7 +367,17 @@ private:
 	/// The place before his lens, facing it: ground there, she in its picture, a way there that does not go through him.
 	/// Filmed from behind him, she stands between him and the camera, and comes round him: her strolls end before him, in
 	/// the picture, and no straight line from there misses him.
+	/// As near as there is room: she knocks at the glass, not at the air before it.
 	Reply find_lens(Place &out)
+	{
+		double tried = 0;
+		for (double nearest = LENS_OFF; nearest < LENS_FAR + 0.01; nearest += LENS_STEP)
+			if (const Reply r = find_lens(out, nearest, tried); r != No)
+				return r;
+		return No;
+	}
+	/// `tried`: how far off the last place was that did not do.
+	Reply find_lens(Place &out, double nearest, double &tried)
 	{
 		const double k = him_.her_scale, a = him_.view * follow::PI / 180;
 		if (!him_.has_eye)
@@ -362,7 +389,7 @@ private:
 		Reply ok = floor_at(x, y, him_.z, 0.6, z);
 		if (ok == Wait)
 			return Wait;
-		double away = lens_away(him_.eye_z - z, him_.tilt, k, him_.half_tall);
+		double away = lens_away(him_.eye_z - z, him_.tilt, k, him_.half_tall, nearest);
 		for (int i = 0;; ++i)
 		{
 			if (!(away > 0) || i == 4) // (on the edge of a step each answer may send her over it)
@@ -371,7 +398,7 @@ private:
 			ok = floor_at(x, y, him_.z, 0.6, z);
 			if (ok != Yes)
 				return ok;
-			const double from_there = lens_away(him_.eye_z - z, him_.tilt, k, him_.half_tall);
+			const double from_there = lens_away(him_.eye_z - z, him_.tilt, k, him_.half_tall, nearest);
 			// level with his feet, not on what stands there; from hers it may be a slope away
 			if (std::fabs(z - him_.z) > 0.3 * k || std::fabs(z - s_.z) > 0.6 * k)
 				return No;
@@ -379,6 +406,9 @@ private:
 				break;
 			away = from_there;
 		}
+		if (away < tried + 0.01 * k) // (no farther for all that: the law puts her there)
+			return No;
+		tried = away;
 		out = { x, y, z, him_.view + 180, Kind::Camera };
 		if (std::hypot(him_.eye_x - him_.x, him_.eye_y - him_.y) >= 0.5) // (nearer, they are his own eyes)
 		{
@@ -451,14 +481,17 @@ public:
 		if (s.rest.phase != Phase::Look)
 			return on_ = false;
 		if (!on_ || of_ != s.rest.looks)
-			on_ = true, of_ = s.rest.looks, q_.begin(s, p, s.rest.looks_for, s.rest.only);
-		if (std::hypot(s.x - q_.from_x(), s.y - q_.from_y()) > 0.01)
+			on_ = true, of_ = s.rest.looks, gone_ = {}, q_.begin(s, p, s.rest.looks_for, s.rest.only);
+		double from_x = q_.from_x(), from_y = q_.from_y();
+		gone_.point(from_x, from_y);
+		if (std::hypot(s.x - from_x, s.y - from_y) > 0.01)
 			return on_ = false, follow::rest_none(s, p), false;
 		bool found = false;
 		Place place;
 		if (!q_.run(found, place))
 			return true;
 		on_ = false;
+		gone_.point(place.x, place.y), gone_.point(place.by_x, place.by_y), place.z += gone_.dz, place.yaw += gone_.turn;
 		if (found)
 			follow::rest_take(s, p, place);
 		else
@@ -466,6 +499,10 @@ public:
 		return false;
 	}
 	Search &search() { return q_; }
+	/// The floor she and he stand on moved (follow::carry): the place is looked for where things stood when the search
+	/// began, so its lines go out moved by gone() and the answers come back. A game without such floors calls neither.
+	void carry(const follow::Carry &by) { gone_ = gone_.then(by); }
+	const follow::Carry &gone() const { return gone_; }
 	/// Which search asked() is of: an answer to another one is thrown away.
 	int number() const { return of_; }
 
@@ -473,5 +510,6 @@ private:
 	Search q_;
 	bool on_ = false;
 	int of_ = 0;
+	follow::Carry gone_;
 };
 } // namespace astra::rest

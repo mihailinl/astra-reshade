@@ -149,6 +149,7 @@ struct Player
 	double view = 0, tilt = 0, eye_x = 0, eye_y = 0, eye_z = 0;
 	double half_tall = 0; // degrees from the middle of his picture to its lower edge; 0: not known
 	double half_wide = 0; // ...and to its side
+	bool sees_past_him = false; // a line from her to his eye never meets him in this game: she rests where nothing hides her
 	bool waves = false;   // her engine takes `player_back`: she waves to him when he is back while she knocks
 	double over = 1.25; // he outruns her top speed: she may go this much past it, to stay with him (1: never past it)
 	// the game's word that her goal (nominal_spot) is blocked - a fence, a wall, a parked car - and where the nearest
@@ -308,6 +309,12 @@ struct Carry
 	{
 		const double ax = x - ox, ay = y - oy;
 		x = ox + dx + ax * c - ay * sn, y = oy + dy + ax * sn + ay * c;
+	}
+	/// Where a point that is at (x, y) now was before it.
+	void back(double &x, double &y) const
+	{
+		const double ax = x - ox - dx, ay = y - oy - dy;
+		x = ox + ax * c + ay * sn, y = oy - ax * sn + ay * c;
 	}
 	void way(double &x, double &y) const
 	{
@@ -1000,9 +1007,9 @@ inline void take_over(Her &s, const Player &p, double x, double y, double z, dou
 	s.headway.reset();
 	s.held = s.let_go = s.bracing = s.beside = s.put_running = s.trotting = false;
 	s.tele_appear = true; // (taken while she vanished: she appears beside him as he is now)
+	s.rest.drop(), s.rest.playing = 0; // (she sat: who had her has stood her up)
 	if (s.speed > WALKING && vx * (p.x - x) + vy * (p.y - y) > 0)
 	{
-		s.rest.drop();
 		s.mode = Mode::Follow;
 		pick_trip(s, p);
 	}
@@ -1038,12 +1045,15 @@ inline void carry(Her &s, const Carry &by, bool with_him)
 	by.point(s.rest.to.x, s.rest.to.y), by.point(s.rest.to.by_x, s.rest.to.by_y), s.rest.to.yaw += by.turn;
 	if (!with_him)
 	{
+		if (s.rest.to.kind == rest::Kind::Camera && (s.rest.phase == rest::Phase::Walk || s.rest.resting()))
+			begin_idle(s, false); // (off with her from before his lens)
 		const double dx = s.x - was_x, dy = s.y - was_y;
 		s.sample_x += dx, s.sample_y += dy, s.hx += dx, s.hy += dy;
 		return;
 	}
 	by.point(s.sample_x, s.sample_y), by.point(s.look_x, s.look_y), by.point(s.hx, s.hy);
 	by.way(s.pvx, s.pvy), by.way(s.rvx, s.rvy);
+	by.point(s.rest.at_x, s.rest.at_y), s.rest.view += by.turn; // (he stands on it as he stood: he is away still)
 	by.point(s.beside_x, s.beside_y), by.point(s.beside_him_x, s.beside_him_y);
 	by.point(s.tele_x, s.tele_y), s.tele_z += by.dz;
 }
