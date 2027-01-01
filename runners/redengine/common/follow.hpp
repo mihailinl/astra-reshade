@@ -37,6 +37,13 @@ constexpr double SAMPLE_EVERY = 0.15; // his pace from where he was at least thi
 constexpr double STROLL_ENDS = 0.5;   // held up this long on a stroll (Headway): it ends
 constexpr double LOOKS_MOST = 0.5;    // s: she appears no later than this after she would have, seen or not (Player::looking)
 constexpr double STUCK_TIME = 2.0;    // no way to her goal for this long (Player::way_stuck): she is put at her goal
+constexpr double WAY_LONGER = 2.0;    // a way this many times TELEPORT: she is put beside him; a stroll's, this many times the
+                                      // straight line (and a metre): it ends
+constexpr double ROUND_MOVED = 0.3;   // m: he stands: how long the way to him is, is looked at anew when he has moved this far
+constexpr double HOLD_AT = 0.15;      // m: this near the place a game holds her at she is there
+constexpr double ROOM_WAITS = 15.0;   // s: the first time she waits this long for room for one of her size (a lift's ride),
+constexpr double ROOM_LAST = 20.0;    // ...and past this, or with no floor even under him for so long, she is put where he is
+constexpr double FLOORLESS = 3.0;
 constexpr double GAP_MAX = 0.25, JUMP_SPEED = 40.0; // a caller's Motion: a hitch or a jump starts its measure over
 // Her GAIT: how a person speeds up, slows down and turns - the same in every game (Unity's Follower.cs, AstraUE's
 // main.lua). Why (2026-12-06): fallen behind, she sped up unnaturally fast, and to too high a speed - the old
@@ -161,6 +168,18 @@ struct Player
 	// ...or that no way there was found for STUCK_TIME: she is put at her goal (as a game's companions are) rather than
 	// walking through it; a stroll just ends
 	bool way_stuck = false;
+
+	// What only some games can say (behaviour/astra_behaviour.h); as it stands here it changes nothing.
+	bool has_map = false; // it finds whole ways by a map of its own: how long hers to her goal is, and hers to him (0: straight)
+	double way_left = 0, round = 0;
+	bool round_known = false; // ...and whether the way to him has been looked at since he stopped
+	bool held = false;        // it has something for her to do on her way (a door): she goes to (hold_x, hold_y) and stands there
+	double hold_x = 0, hold_y = 0;
+	bool barred = false;  // ...and it is a wall to her
+	bool carried = false; // what she stands on moved her this frame: how far her own steps got her says nothing
+	bool no_room = false; // there is no free place beside him at all
+	bool no_floor = false; // ...nor a floor under him
+	bool never_in_a_wall = false; // no free place: she is put where he is, not at her usual place in whatever is there
 };
 
 /// What she is doing.
@@ -265,6 +284,43 @@ struct Her
 	bool let_go = false; // ...and it is, this frame: he walks on already, so she comes along at once
 	rest::State rest;    // what she does while he is away
 	Headway headway;
+	double barred_for = 0; // s she has stood before what is a wall to her (Player::barred)
+	// not in the world yet, and the game would rather wait than have her anywhere (arrive_anew): how long she has waited for
+	// room, and how long he has had no floor under him
+	bool arrives = false;
+	double waited = 0, floorless = 0;
+};
+
+/// A floor that moves took what stands on it along (a ship, a lift): by (dx, dy, dz) where she stood, (ox, oy), and turned
+/// `turn` degrees about there.
+struct Carry
+{
+	double ox = 0, oy = 0, dx = 0, dy = 0, dz = 0, turn = 0;
+	double c = 1, sn = 0;
+
+	Carry() = default;
+
+	Carry(double x, double y, double mx, double my, double mz, double turned)
+		: ox(x), oy(y), dx(mx), dy(my), dz(mz), turn(turned), c(std::cos(turned * PI / 180.0)), sn(std::sin(turned * PI / 180.0))
+	{
+	}
+	void point(double &x, double &y) const
+	{
+		const double ax = x - ox, ay = y - oy;
+		x = ox + dx + ax * c - ay * sn, y = oy + dy + ax * sn + ay * c;
+	}
+	void way(double &x, double &y) const
+	{
+		const double ax = x, ay = y;
+		x = ax * c - ay * sn, y = ax * sn + ay * c;
+	}
+	/// This move and then that one, as one.
+	Carry then(const Carry &next) const
+	{
+		double x = 0, y = 0;
+		point(x, y), next.point(x, y);
+		return { 0, 0, x, y, dz + next.dz, turn + next.turn };
+	}
 };
 
 /// His trail: where he walked, a point every TRAIL_STEP metres, the newest TRAIL_MAX of them. He got through there, so
@@ -312,6 +368,13 @@ struct Trail
 		x[head] = px, y[head] = py, z[head] = pz;
 		head = (head + 1) % MAX, ++laid;
 		n = std::min(n + 1, MAX);
+	}
+	/// He rides on a floor that moved: where he walked on it went along.
+	void carry(const Carry &by)
+	{
+		for (int i = 0; i < MAX; ++i)
+			by.point(x[i], y[i]), z[i] += by.dz;
+		by.point(was_x, was_y), was_z += by.dz;
 	}
 	/// The i-th point back from the newest (0: the newest).
 	void at(int i, double &px, double &py, double &pz) const
@@ -591,7 +654,20 @@ inline bool free_spot_around(const Her &s, const Player &p, Free is_free, double
 	const double ox = nx - p.x, oy = ny - p.y;
 	// a big Astra stands far off, and there is a wall before that place: the one of her usual size, on his side of it - one
 	// behind it would send her the way round into the next room
-	if (p.wider > 1 && is_free(p.x + ox / p.wider, p.y + oy / p.wider))
+	// (the first time she waits for room of her size, and then comes nearer only behind him, where she does not fill his view)
+	if (!s.placed && s.arrives && p.wider > 1)
+	{
+		for (double t : { 180.0, 150.0, -150.0, 120.0, -120.0 })
+		{
+			const double a = (p.yaw + t) * PI / 180.0, d = std::hypot(ox, oy) / p.wider;
+			if (s.waited >= ROOM_WAITS && is_free(p.x + std::cos(a) * d, p.y + std::sin(a) * d))
+			{
+				x = p.x + std::cos(a) * d, y = p.y + std::sin(a) * d;
+				return true;
+			}
+		}
+	}
+	else if (p.wider > 1 && is_free(p.x + ox / p.wider, p.y + oy / p.wider))
 	{
 		x = p.x + ox / p.wider, y = p.y + oy / p.wider;
 		return true;
@@ -903,6 +979,7 @@ inline void place(Her &s, const Player &p, double x, double y, double z)
 inline void put(Her &s, const Player &p, double x, double y, double z)
 {
 	place(s, p, x, y, z);
+	s.arrives = false, s.waited = s.floorless = s.barred_for = 0;
 	s.vanish_left = s.looked = 0;
 	s.puffs_in++, s.done_left = PUFF_DONE;
 }
@@ -931,6 +1008,44 @@ inline void take_over(Her &s, const Player &p, double x, double y, double z, dou
 	}
 	else if (s.mode != Mode::Idle)
 		begin_idle(s, false);
+}
+
+/// She is not in the world (he is in another level, the first time): she comes as soon as there is room for her.
+inline void arrive_anew(Her &s)
+{
+	s.rest.drop();
+	s.placed = false, s.arrives = true;
+	s.teleports++; // (what the game said of her place was said of another)
+	s.waited = s.floorless = s.looked = 0;
+	s.vanish_left = s.done_left = 0;
+	s.vx = s.vy = s.speed = s.acc = 0;
+	s.has_sample = false, s.walking = s.floor_apart = s.barred_for = 0;
+	s.held = s.let_go = s.bracing = s.beside = s.put_running = s.trotting = s.turning = false;
+	s.headway.reset();
+	s.mode = Mode::Idle;
+}
+
+/// The floor she stands on moved, before anything asks the brain: she, where she goes and, when `with_him`, all that is
+/// known of where he was went along. So his pace is his own walk on it, and hers is hers. He is not on it: his pace is as
+/// seen from where she stands, and a floor that takes her off is he who walks off.
+inline void carry(Her &s, const Carry &by, bool with_him)
+{
+	const double was_x = s.x, was_y = s.y;
+	by.point(s.x, s.y), s.z += by.dz;
+	s.yaw += by.turn, s.heading = std::remainder(s.heading + by.turn * PI / 180.0, 2 * PI);
+	by.way(s.vx, s.vy);
+	by.point(s.goal_x, s.goal_y), by.point(s.roam_x, s.roam_y);
+	by.point(s.rest.to.x, s.rest.to.y), by.point(s.rest.to.by_x, s.rest.to.by_y), s.rest.to.yaw += by.turn;
+	if (!with_him)
+	{
+		const double dx = s.x - was_x, dy = s.y - was_y;
+		s.sample_x += dx, s.sample_y += dy, s.hx += dx, s.hy += dy;
+		return;
+	}
+	by.point(s.sample_x, s.sample_y), by.point(s.look_x, s.look_y), by.point(s.hx, s.hy);
+	by.way(s.pvx, s.pvy), by.way(s.rvx, s.rvy);
+	by.point(s.beside_x, s.beside_y), by.point(s.beside_him_x, s.beside_him_y);
+	by.point(s.tele_x, s.tele_y), s.tele_z += by.dz;
 }
 
 /// A teleport begins: she stops and vanishes in a puff where she stands; VANISH later she is put at (x, y, z) - or, with
@@ -1264,6 +1379,21 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	double nx, ny;
 	nominal_spot(s, p, nx, ny);
 	const bool wait = p.looking && s.looked < LOOKS_MOST;
+	if (!s.placed && s.arrives)
+	{
+		s.floorless = p.no_floor ? s.floorless + dt : 0;
+		const bool last = s.waited >= ROOM_LAST || s.floorless >= FLOORLESS;
+		if (!last && (p.looking || p.no_room || p.no_floor))
+		{
+			s.waited += dt;
+			return {};
+		}
+		s.side = 1;
+		const bool there = !p.looking && !p.no_room;
+		put(s, p, !there ? p.x : p.has_free_spot ? p.free_x : nx, !there ? p.y : p.has_free_spot ? p.free_y : ny, p.z);
+		s.has_sample = false;
+		return {};
+	}
 	if (!s.placed)
 	{
 		if (wait)
@@ -1300,6 +1430,8 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 			appear_spot(s, p, x, y), z = p.z;
 			if (p.has_free_spot)
 				x = p.free_x, y = p.free_y;
+			else if (p.never_in_a_wall && p.no_room)
+				x = p.x, y = p.y;
 		}
 		put(s, p, x, y, z);
 		s.has_sample = false;
@@ -1351,6 +1483,15 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	// anew from the moment she is put: not while her arrival settles)
 	if (!ran && flat < LENS_FAR * p.wider && s.done_left <= 0)
 		s.put_running = false;
+	// how far he is to walk to: round a wall he is as far as the way there, not as the line through it
+	const double near = s.mode != Mode::Follow ? flat : std::max(flat, v < WALKING ? p.round : p.way_left);
+	s.barred_for = p.barred && s.mode == Mode::Follow ? s.barred_for + dt : 0;
+	if ((near > flat && near > WAY_LONGER * p.teleport) || (s.barred_for > STUCK_TIME && s.done_left <= 0))
+	{
+		s.put_running = ran, s.barred_for = 0;
+		begin_teleport(s, true, 0, 0, 0);
+		return {};
+	}
 	if (flat > p.teleport || sunk || up > (p.off_ground ? std::max(p.teleport, FLOORS_APART) : FLOORS_APART) || s.floor_apart > FLOOR_FOR)
 	{
 		s.put_running = ran;
@@ -1396,6 +1537,9 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	const bool held = s.headway.held_up(STUCK_TIME, metre);
 	if (s.mode == Mode::Roam && s.headway.held_up(STROLL_ENDS, metre))
 		s.roam_left = std::min(s.roam_left, 0.0);
+	// a stroll opens no door, and goes no long way round
+	if (s.mode == Mode::Roam && (p.barred || p.way_left > WAY_LONGER * std::min(p.teleport, std::hypot(s.goal_x - s.x, s.goal_y - s.y) + 0.5)))
+		s.roam_left = std::min(s.roam_left, 0.0);
 	if ((p.way_stuck || (held && s.mode == Mode::Follow)) && !felt_way && s.done_left <= 0)
 	{
 		if (s.mode == Mode::Roam && !her_blocked)
@@ -1421,7 +1565,8 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 		s.idle_left = std::max(s.idle_left, 1.0);
 	}
 	else if (s.mode != Mode::Follow && !her_blocked &&
-		(runs_off || (s.let_go && s.walking > WALKING_FOR) || flat > (going_away ? p.follow_start : leash)))
+		((s.mode == Mode::Idle && v < WALKING && p.round > std::max(p.follow_start, flat + 1)) || // (near him only through a wall)
+			runs_off || (s.let_go && s.walking > WALKING_FOR) || flat > (going_away ? p.follow_start : leash)))
 	{
 		s.rest.drop();
 		s.mode = Mode::Follow;
@@ -1458,8 +1603,25 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 			// he stopped: she walks up to about where she would walk beside him and stops there, wherever around him
 			// that is - no place that turns with his look
 			const double at = stop_at(s);
-			clear_of_lens(s, p, flat <= at ? s.x : nx, flat <= at ? s.y : ny, dt);
-			if (s.beside)
+			const bool round = p.round > flat, unsure = p.has_map && !p.round_known;
+			if (!round && !unsure)
+				clear_of_lens(s, p, flat <= at ? s.x : nx, flat <= at ? s.y : ny, dt);
+			if (round || unsure)
+			{
+				// the way to him bends: she walks it till what is left of it is that near
+				s.beside = false;
+				gx = p.x, gy = p.y;
+				if (round && near <= at)
+					begin_idle(s, false), gx = s.x, gy = s.y;
+				else if (near > at)
+				{
+					const double left = near - at;
+					double sp = std::min(walk_up(left) * p.pace_by, p.max_speed);
+					sp = std::min(sp, arrive_speed(s, left) + 0.3);
+					wx = ux * sp, wy = uy * sp;
+				}
+			}
+			else if (s.beside)
 			{
 				// out of the camera's way: on to his side, round his personal space - or put there, when he ran till now
 				gx = p.has_free_spot ? p.free_x : s.beside_x, gy = p.has_free_spot ? p.free_y : s.beside_y;
@@ -1596,7 +1758,7 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	}
 	s.goal_x = gx, s.goal_y = gy;
 	// inside his personal space she never heads toward him, whatever she is doing: round him, not through him
-	if (!her_blocked && !visiting && flat < p.keep && flat > 1e-3)
+	if (!her_blocked && !visiting && near < p.keep && flat > 1e-3)
 	{
 		const double closer = wx * ux + wy * uy;
 		if (closer > 0)
@@ -1606,7 +1768,14 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	// the straight way is blocked (a fence, a car): she heads for the game's way point instead, as fast as she wanted
 	// to go, never past it (no way found: the point is where she stands, and she waits)
 	double reach = 1e9;
-	if (p.has_way && !felt_way)
+	if (p.held && !her_blocked)
+	{
+		// the game has her at a door: to the place before it, and there she stands
+		const double dx = p.hold_x - s.x, dy = p.hold_y - s.y, d = std::hypot(dx, dy);
+		const double w = d > HOLD_AT ? std::min(std::hypot(wx, wy), arrive_speed(s, d) + 0.2) : 0;
+		wx = d > HOLD_AT ? dx / d * w : 0, wy = d > HOLD_AT ? dy / d * w : 0, reach = d;
+	}
+	else if (p.has_way && !felt_way)
 	{
 		const double dx = p.way_x - s.x, dy = p.way_y - s.y, d = std::hypot(dx, dy);
 		const double ahead = std::cos(s.heading) * dx + std::sin(s.heading) * dy;
@@ -1632,10 +1801,16 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 
 	// coming along, she nears him no faster than she can stop short of him should he stand
 	double closing = 0, room = 0;
+	auto ahead_of_her = [&](double vx, double vy) {
+		if (near > flat) // round a wall, as near as the way's length
+			closing = std::max(0.0, vx * ux + vy * uy), room = near - p.keep;
+		else
+			line_ahead(tx, ty, vx, vy, p.keep, closing, room);
+	};
 	if (s.mode == Mode::Follow && !her_blocked)
 	{
 		const double w = std::hypot(wx, wy);
-		line_ahead(tx, ty, wx, wy, p.keep, closing, room);
+		ahead_of_her(wx, wy);
 		if (w > 1e-4 && closing > 0 && room > 0)
 		{
 			const double most = nearing_top(room, std::max(0.0, (s.rvx * wx + s.rvy * wy) / w), s.speed);
@@ -1645,7 +1820,7 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	}
 	// her gait carries her toward the velocity she wants; standing about with her stride still on, or up at his personal
 	// space while he stands, she halts as a person does
-	line_ahead(tx, ty, std::cos(s.heading) * s.speed, std::sin(s.heading) * s.speed, p.keep, closing, room);
+	ahead_of_her(std::cos(s.heading) * s.speed, std::sin(s.heading) * s.speed);
 	if (s.bracing && (s.speed <= 0 || (closing <= 0.05 && closing < 0.5 * s.speed) || s.mode == Mode::Roam || her_blocked))
 		s.bracing = false;
 	if (!s.bracing && s.mode != Mode::Roam && !her_blocked && v < WALKING && closing > 0 && s.speed > 0 &&
@@ -1662,7 +1837,7 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 		mx *= reach / md, my *= reach / md;
 	// inside his personal space no step of hers takes her nearer him (her gait may still be turning away; a halt may
 	// carry her SPACE_GIVE in): what is left is her speed
-	if (!her_blocked && !visiting && flat < p.keep - SPACE_GIVE && flat > 1e-3)
+	if (!her_blocked && !visiting && near < p.keep - SPACE_GIVE && flat > 1e-3)
 	{
 		const double closer = mx * ux + my * uy;
 		if (closer > 0)
@@ -1678,7 +1853,8 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 inline void moved(Her &s, const Player &p, const Want &w, double x, double y, double dt)
 {
 	const double wx = w.vx, wy = w.vy, flat = std::hypot(p.x - s.x, p.y - s.y);
-	s.headway.add(dt, std::hypot(wx, wy), w.x, w.y, x, y, std::min(1.0, p.pace_by));
+	if (!p.carried && !p.held)
+		s.headway.add(dt, std::hypot(wx, wy), w.x, w.y, x, y, std::min(1.0, p.pace_by));
 	s.x += x, s.y += y;
 	// up against something her stride is what it lets through and a lean: no speed builds up into a wall
 	if (const double step = std::hypot(w.x, w.y), went = std::hypot(x, y); step > Headway::LEAN * dt && went < 0.1 * step)

@@ -7,11 +7,14 @@
 //   bool free(x, y, z, by_map)     she could stand there; by_map: the map speaks here, off it there is no way in
 //   In   in(x, y, z, walks, by_map) what she stands in; walks: brushing past is not standing in it
 //   bool clear(x0, y0, z0, x1, y1, z1) nothing stands on the straight way for her
+// and, if it finds whole ways by a map of its own (Player::has_map):
+//   Path path(x0, y0, z0, x1, y1, z1) the way from here to there by that map
 #pragma once
 
 #include "follow.hpp"
 
 #include <cstdint>
+#include <type_traits>
 
 namespace astra::follow
 {
@@ -20,6 +23,9 @@ constexpr uint64_t WAY_EVERY = 200;  // ...her way five times (a game that answe
 constexpr double ROUND_TIME = 5.0;   // s: ...he stands, and coming along she gets no nearer him for this long: put too...
 constexpr double ROUND_FAR = 5.0;    // m: ...unless she is about with him already
 constexpr double WAY_MOVED = 1.0;    // m: ...and at once when she heads somewhere else
+constexpr uint64_t ROUND_EVERY = 500; // ms: how long the way to him is, while he stands
+constexpr double NEXT_POINT = 0.6;   // m: this near the point of a game's way she heads for, the next is asked for...
+constexpr uint64_t NEXT_EVERY = 50;  // ms: ...this often at most
 
 /// What she stands in.
 enum class In
@@ -27,6 +33,21 @@ enum class In
 	Nothing,
 	Body, // a car
 	Wall,
+};
+
+/// A way by a game's own map: none, nothing in the straight line, or by way of (x, y) first, and how long it is in all.
+struct Path
+{
+	Way way = Way::Straight;
+	double x = 0, y = 0, left = 0;
+};
+
+template <class Game, class = void> struct finds_ways : std::false_type
+{
+};
+template <class Game>
+struct finds_ways<Game, std::void_t<decltype(std::declval<const Game &>().path(0.0, 0.0, 0.0, 0.0, 0.0, 0.0))>> : std::true_type
+{
 };
 
 /// What the answers changed, for the caller's log.
@@ -68,7 +89,27 @@ struct Asks
 		auto clear = [&](double x0, double y0, double z0, double x1, double y1, double z1) { return game.clear(x0, y0, z0, x1, y1, z1); };
 		trail.add(p.x, p.y, p.z, dt, clear);
 		if (ways && s.placed && !p.her_blocked)
-			ask_way(s, p, now_ms, clear);
+			ask_way(s, p, now_ms, game, clear);
+		if (ways && s.placed && p.has_map)
+			ask_round(s, p, now_ms, game);
+	}
+
+	/// What she stands on was moved (follow.hpp, carry), `with_him` or only her: so was what is known of it. `ms`: how long
+	/// that took - no time in which she did not get on.
+	void carry(const Carry &by, bool with_him, uint64_t ms)
+	{
+		by.point(out_x, out_y), by.point(open_x, open_y);
+		if (stuck_since)
+			stuck_since += ms;
+		onward_at += ms;
+		if (!with_him)
+		{
+			way_at = round_at = 0;
+			return;
+		}
+		trail.carry(by);
+		by.point(free_x, free_y), by.point(way_x, way_y), by.point(to_x, to_y);
+		by.point(round_x, round_y), by.point(him_x, him_y);
 	}
 
 	/// The last answers again, for a frame in which the game still looks (late.hpp). False: there are none of the place she
@@ -81,6 +122,8 @@ struct Asks
 			tell_spot(p);
 		if (ways && s.placed && !p.her_blocked)
 			tell_way(s, p);
+		if (ways && s.placed && p.has_map)
+			tell_round(s, p);
 		return true;
 	}
 
@@ -93,14 +136,21 @@ private:
 	uint64_t spot_at = 0, way_at = 0, stuck_since = 0, onward_at = 0;
 	int laid = 0;         // his trail, and how near she came, when she last got on
 	double nearest = 0;
+	bool by_length = false; // ...that near by the length of her way
 	int put = -1; // how often she had vanished and been put elsewhere when her spot was asked about
-	bool taken = false, blocked = false, has_out = false, out_blocked = false;
+	bool taken = false, none = false, blocked = false, has_out = false, out_blocked = false;
 	double free_x = 0, free_y = 0, out_x = 0, out_y = 0;
 	Way way = Way::Straight, told = Way::Straight;
 	double way_x = 0, way_y = 0, to_x = 0, to_y = 0; // the point she goes by, and the goal it leads to
 	bool has_open = false; // she had a way from (open_x, open_y), and has walked no farther than BACK from there
 	double open_x = 0, open_y = 0;
 	int open_put = -1;
+	double beyond = 0; // by a game's map: what is left of her way past (way_x, way_y); 0: nothing is known of it
+	// the way from her to him, he stands at (him_x, him_y): by (round_x, round_y), and how much is left past it
+	uint64_t round_at = 0;
+	int round_put = -1;
+	bool bends = false;
+	double round_x = 0, round_y = 0, round_beyond = 0, him_x = 0, him_y = 0;
 	static constexpr double BACK = 2.5; // m: at a run she is this far on before a late answer comes
 
 	void note(Note::What what, double x = 0, double y = 0, double x1 = 0, double y1 = 0)
@@ -126,6 +176,7 @@ private:
 			auto is_free = [&](double x, double y) { return game.free(x, y, p.z, by_map) && game.clear(p.x, p.y, p.z, x, y, p.z); };
 			const bool was_taken = taken;
 			taken = !is_free(nx, ny) && free_spot_around(s, p, is_free, free_x, free_y);
+			none = !taken && p.never_in_a_wall && !is_free(nx, ny);
 			if (taken != was_taken)
 				note(taken ? Note::SpotTaken : Note::SpotFree, nx, ny, free_x, free_y);
 			// where she stands now: a car parked on her, a wall she was put in - she steps out even while he stands. Only
@@ -152,6 +203,7 @@ private:
 
 	void tell_spot(Player &p) const
 	{
+		p.no_room = none;
 		p.has_free_spot = taken, p.free_x = free_x, p.free_y = free_y;
 		p.her_blocked = blocked;
 		p.has_out = has_out, p.out_x = out_x, p.out_y = out_y;
@@ -162,15 +214,19 @@ private:
 	/// Her way to her goal (where step() headed her last frame): straight if clear, else around - his trail, a corner.
 	/// None: she steps back to where she had one (tell_way) or waits, and after STUCK_TIME of it she is put at her spot,
 	/// never walked through a car.
-	template <class Clear> void ask_way(const Her &s, Player &p, uint64_t now_ms, Clear clear)
+	template <class Game, class Clear> void ask_way(const Her &s, Player &p, uint64_t now_ms, const Game &game, Clear clear)
 	{
+		// (the next point of a game's way: she is at this one)
+		const bool next = p.has_map && way == Way::Around && beyond > 0 && std::hypot(way_x - s.x, way_y - s.y) < NEXT_POINT &&
+			now_ms + way_every >= way_at + NEXT_EVERY;
 		if (!on_way(s))
-			way = Way::Straight, stuck_since = 0;
-		else if (now_ms >= way_at || std::hypot(s.goal_x - to_x, s.goal_y - to_y) > WAY_MOVED)
+			way = Way::Straight, stuck_since = 0, beyond = 0;
+		else if (now_ms >= way_at || next || std::hypot(s.goal_x - to_x, s.goal_y - to_y) > WAY_MOVED)
 		{
 			way_at = now_ms + way_every, asked = true;
 			to_x = s.goal_x, to_y = s.goal_y;
-			way = find_way(s.x, s.y, s.z, to_x, to_y, p.z, trail, clear, way == Way::Around, way_x, way_y, p.z, way_x, way_y);
+			if (!by_game(s, p, game))
+				way = find_way(s.x, s.y, s.z, to_x, to_y, p.z, trail, clear, way == Way::Around, way_x, way_y, p.z, way_x, way_y);
 			if (way != told)
 			{
 				told = way;
@@ -185,12 +241,18 @@ private:
 				stuck_since = now_ms;
 		}
 		// where he jumped she sees no more of his trail but what is behind her: she walked to and fro on it for good
-		const double off = std::hypot(p.x - s.x, p.y - s.y);
+		// (round a house by a game's map she gets farther from him first: it is the way that has to grow shorter)
+		const double off = way == Way::Around && beyond > 0 ? std::hypot(way_x - s.x, way_y - s.y) + beyond : std::hypot(p.x - s.x, p.y - s.y);
+		if ((beyond > 0) != by_length)
+			by_length = beyond > 0, nearest = off, onward_at = now_ms;
+		if (p.held)
+			onward_at = now_ms, stuck_since = 0;
 		// (straight one moment and round the next, at a gate, is that too)
 		if (s.mode != Mode::Follow || !on_way(s) || off < ROUND_FAR || trail.laid != laid || off < nearest - 0.3)
 			onward_at = now_ms, laid = trail.laid, nearest = off;
 		tell_way(s, p);
-		if ((stuck_since && now_ms - stuck_since > STUCK_TIME * 1000) || (way != Way::Straight && now_ms - onward_at > ROUND_TIME * 1000))
+		if ((stuck_since && now_ms > stuck_since && now_ms - stuck_since > STUCK_TIME * 1000) ||
+			(way != Way::Straight && now_ms > onward_at && now_ms - onward_at > ROUND_TIME * 1000))
 		{
 			p.way_stuck = true;
 			stuck_since = 0, onward_at = now_ms;
@@ -199,11 +261,56 @@ private:
 		}
 	}
 
+	/// Her way by the game's own map. False: it has none, or knows of no way there.
+	template <class Game> bool by_game([[maybe_unused]] const Her &s, [[maybe_unused]] const Player &p, [[maybe_unused]] const Game &game)
+	{
+		beyond = 0;
+		if constexpr (finds_ways<Game>::value)
+			if (p.has_map)
+			{
+				const Path path = game.path(s.x, s.y, s.z, to_x, to_y, p.z);
+				if (path.way == Way::None)
+					return false;
+				way = path.way;
+				if (way == Way::Around)
+					way_x = path.x, way_y = path.y, beyond = std::max(1e-3, path.left - std::hypot(path.x - s.x, path.y - s.y));
+				return true;
+			}
+		return false;
+	}
+
+	/// How long the way to him is, while he stands and she does not stroll: near him through a wall is not with him.
+	template <class Game> void ask_round([[maybe_unused]] const Her &s, [[maybe_unused]] Player &p, [[maybe_unused]] uint64_t now_ms, [[maybe_unused]] const Game &game)
+	{
+		if constexpr (finds_ways<Game>::value)
+		{
+			if (s.mode == Mode::Roam || pace(s) >= WALKING || s.vanish_left > 0)
+				round_put = -1;
+			else if (now_ms >= round_at || round_put != placings(s) || std::hypot(p.x - him_x, p.y - him_y) > ROUND_MOVED ||
+				(bends && std::hypot(round_x - s.x, round_y - s.y) < NEXT_POINT && now_ms + ROUND_EVERY >= round_at + NEXT_EVERY))
+			{
+				round_at = now_ms + ROUND_EVERY, asked = true;
+				him_x = p.x, him_y = p.y, round_put = placings(s);
+				const Path path = game.path(s.x, s.y, s.z, p.x, p.y, p.z);
+				bends = path.way == Way::Around;
+				round_x = path.x, round_y = path.y, round_beyond = path.left - std::hypot(path.x - s.x, path.y - s.y);
+			}
+			tell_round(s, p);
+		}
+	}
+
+	void tell_round(const Her &s, Player &p) const
+	{
+		p.round_known = round_put == placings(s) && std::hypot(p.x - him_x, p.y - him_y) <= ROUND_MOVED;
+		p.round = p.round_known && bends ? std::hypot(round_x - s.x, round_y - s.y) + round_beyond : 0;
+	}
+
 	void tell_way(const Her &s, Player &p) const
 	{
 		if (way == Way::Straight || !on_way(s))
 			return;
 		p.has_way = true, p.way_back = false;
+		p.way_left = way == Way::Around && beyond > 0 ? std::hypot(way_x - s.x, way_y - s.y) + beyond : 0;
 		p.way_x = way == Way::Around ? way_x : s.x, p.way_y = way == Way::Around ? way_y : s.y;
 		// none: a step nearer a fence than a game's lines are wide, and every line from there is closed, whichever way it
 		// goes. She steps back to where she still had a way; she has just come from there, so nothing is asked about it
