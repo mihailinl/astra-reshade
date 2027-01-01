@@ -1,6 +1,7 @@
 // tests/follow_tests.cpp - her walk beside the player (runners/redengine/common/follow.hpp), played through: a slow
 // stroll about a player who stands, a walk after one who has only just set off, a trot after one who goes on, a run
 // only after one who runs, and a stop short of his personal space.
+#include "../behaviour/astra_behaviour.cpp"
 #include "../runners/redengine/common/asks.hpp"
 #include "../runners/redengine/common/floor_line.hpp"
 #include "../runners/redengine/common/rest_places.hpp"
@@ -1205,6 +1206,179 @@ static void gates(bool lens)
 	CHECK(out <= wide / 50, "through a gate a metre wide or more: put near him in %d of %d walks", out, wide);
 }
 
+/// What a game with a map of ways, doors and moving floors says through the C face (behaviour/astra_behaviour.h): a wall
+/// across the way from y = -60 to 6 at x = 5, and she gets round it at its upper end.
+struct FromTheGame
+{
+	astra_behaviour *b;
+	astra_behaviour_facts f{};
+	astra_behaviour_her her{};
+	int late, wait = 0, asked_path = 0;
+	int way = 2;          // what the map says of a way through the wall
+	double longer = 0;    // ...and how much longer it says it is
+	bool wall = true, room = true;
+	double most_apart = 0;
+	int through = 0;
+	std::vector<astra_behaviour_question> out;
+
+	FromTheGame(uint32_t waits, int frames_late, uint32_t seed) : late(frames_late)
+	{
+		astra_behaviour_game g{};
+		g.chance = seed * 2654435761u, g.waits = waits;
+		b = astra_behaviour_new(&g);
+		f.dt = 1 / 60.0, f.clock = 1, f.size = f.own_size = 1, f.seen = 1;
+	}
+	FromTheGame(const FromTheGame &) = delete;
+	~FromTheGame() { astra_behaviour_free(b); }
+
+	bool clear(double x0, double y0, double x1, double y1) const
+	{
+		return !wall || (x0 < 5) == (x1 < 5) || y0 + (y1 - y0) * (5 - x0) / (x1 - x0) > 6;
+	}
+	double apart() const { return std::hypot(her.x - f.x, her.y - f.y); }
+	void frame()
+	{
+		f.clock += f.dt;
+		while (out.empty() || wait-- <= 0)
+		{
+			for (const auto &q : out)
+			{
+				astra_behaviour_answer_t a{ q.number, 1, 0, 0, 0 };
+				if (q.what == ASTRA_ASK_FREE)
+					a.says = room;
+				else if (q.what == ASTRA_ASK_IN)
+					a.says = 0;
+				else if (q.what == ASTRA_ASK_CLEAR)
+					a.says = clear(q.x, q.y, q.to_x, q.to_y);
+				else if (q.what == ASTRA_ASK_PATH)
+				{
+					++asked_path;
+					if (!clear(q.x, q.y, q.to_x, q.to_y))
+						a.says = way, a.x = 5, a.y = 6.6, a.left = std::hypot(5 - q.x, 6.6 - q.y) + std::hypot(5 - q.to_x, 6.6 - q.to_y) + longer;
+				}
+				astra_behaviour_answer(b, &a, 1);
+			}
+			out.resize(16);
+			out.resize(static_cast<size_t>(astra_behaviour_ask(b, &f, out.data(), 16)));
+			wait = late;
+			if (out.empty())
+				break;
+		}
+		astra_behaviour_question none;
+		astra_behaviour_ask(b, &f, &none, 0);
+		astra_behaviour_want w;
+		astra_behaviour_think(b, &w);
+		const astra_behaviour_went went{ w.x + w.step_x, w.y + w.step_y, w.z };
+		through += !w.put && w.moves && !clear(w.x, w.y, went.x, went.y);
+		astra_behaviour_moved(b, &went, &her);
+		if (her.placed)
+			most_apart = std::max(most_apart, apart());
+	}
+	void run(double seconds)
+	{
+		for (double t = 0; t < seconds; t += f.dt)
+			frame();
+	}
+};
+
+static void from_the_game()
+{
+	for (int late : { 0, 1, 5 })
+		for (uint32_t seed = 1; seed <= 20; ++seed)
+		{
+			{ // the map's way round, where he never walked
+				FromTheGame g(0, late, seed);
+				g.run(2);
+				CHECK(!g.asked_path, "late %d: asked for a way, and the game has no map", late);
+				g.f.has_map = 1, g.f.x = 8;
+				g.run(14);
+				CHECK(g.her.appeared == 1 && g.apart() < 4.5 && !g.through, "late %d: by the map: put %d times, %.1f m off, %d steps through the wall", late, g.her.appeared - 1, g.apart(), g.through);
+			}
+			{ // far longer than she is ever put over: not walked
+				FromTheGame g(0, late, seed);
+				g.run(2);
+				g.f.has_map = 1, g.longer = 200, g.f.x = 8;
+				g.run(4);
+				CHECK(g.her.appeared == 2 && g.apart() < 4.5 && !g.through, "late %d: too long a way: put %d times, %.1f m off", late, g.her.appeared - 1, g.apart());
+			}
+			{ // no way: as without a map
+				FromTheGame g(0, late, seed);
+				g.run(2);
+				g.f.has_map = 1, g.way = 0, g.f.x = 8;
+				g.run(14);
+				CHECK(g.her.appeared == 2 && g.apart() < 4.5 && !g.through, "late %d: no way: put %d times, %.1f m off", late, g.her.appeared - 1, g.apart());
+			}
+			{ // a floor with both on it, going and turning: nothing of it is his pace or hers
+				FromTheGame g(0, late, seed);
+				g.wall = false;
+				g.run(2);
+				const double before = g.apart();
+				double turned = 0;
+				for (double t = 0; t < 4; t += g.f.dt)
+				{
+					const double by = 20 * g.f.dt, a = by * PI / 180, hx = g.her.x, hy = g.her.y, ox = g.f.x, oy = g.f.y;
+					// it turns about him and takes both along at 7 m/s
+					g.f.x += 7 * g.f.dt, g.f.yaw += by, turned += by;
+					g.f.carried = 2, g.f.floor_yaw = by;
+					g.f.floor_x = g.f.x + (hx - ox) * std::cos(a) - (hy - oy) * std::sin(a) - hx;
+					g.f.floor_y = g.f.y + (hx - ox) * std::sin(a) + (hy - oy) * std::cos(a) - hy;
+					g.frame();
+					CHECK(g.her.mode != 1, "late %d, %.1f s: she goes after him, and he stands on the same floor", late, t);
+				}
+				CHECK(g.her.appeared == 1 && (g.her.mode || std::fabs(g.apart() - before) < 0.3), "late %d: on the floor: put %d times, %.2f m off, before %.2f", late, g.her.appeared - 1, g.apart(), before);
+			}
+			{ // a floor that takes her alone is he who walks off the other way, as fast
+				FromTheGame g(0, late, seed), h(0, late, seed);
+				g.wall = h.wall = false;
+				g.run(2), h.run(2);
+				g.f.carried = 1, g.f.floor_x = g.f.dt;
+				g.run(10);
+				for (double t = 0; t < 10; t += h.f.dt)
+					h.f.x -= h.f.dt, h.frame();
+				CHECK(g.her.appeared == 1 && g.most_apart < h.most_apart + 1, "late %d: a floor of hers: put %d times, %.1f m off at most, and %.1f after him", late, g.her.appeared - 1, g.most_apart, h.most_apart);
+			}
+			{ // a door on her way: she stands at it, is not stuck however long it takes, and if it stays shut is put
+				FromTheGame g(0, late, seed);
+				g.wall = false;
+				g.run(2);
+				g.f.x = 12;
+				g.run(1.5);
+				g.f.held = 1, g.f.hold_x = g.her.x + 2, g.f.hold_y = g.her.y;
+				g.run(10);
+				const double off = std::hypot(g.her.x - g.f.hold_x, g.her.y - g.f.hold_y);
+				CHECK(g.her.appeared == 1 && off < 0.5 && g.her.speed < 0.1, "late %d: at a door: put %d times, %.2f m from where she is to stand, %.1f m/s", late, g.her.appeared - 1, off, g.her.speed);
+				g.f.barred = 1;
+				g.run(1);
+				CHECK(g.her.appeared == 1, "late %d: put after a second at a shut door", late);
+				g.run(2.5);
+				CHECK(g.her.appeared == 2, "late %d: at a shut door: put %d times", late, g.her.appeared - 1);
+			}
+			{ // the first time: waits for room, and after a while does with where he is
+				FromTheGame g(1, late, seed), w(1, late, seed), v(1, late, seed);
+				g.wall = w.wall = v.wall = false, g.room = w.room = false;
+				g.run(8);
+				CHECK(!g.her.placed, "late %d: there with no room", late);
+				g.room = true;
+				g.run(2);
+				CHECK(g.her.placed && g.her.appeared == 1 && !g.her.vanished && g.apart() > 1, "late %d: room, and not there", late);
+				astra_behaviour_gone(g.b);
+				g.f.x += 500;
+				g.run(2);
+				CHECK(g.her.placed && g.her.appeared == 2 && !g.her.vanished && g.apart() < 5, "late %d: another level: appeared %d times, vanished %d times, %.1f m off", late, g.her.appeared, g.her.vanished, g.apart());
+				w.run(18);
+				CHECK(!w.her.placed, "late %d: there after 18 s with no room", late);
+				w.run(3);
+				CHECK(w.her.placed, "late %d: not there after 21 s", late);
+				v.f.floorless = 1;
+				v.run(2);
+				CHECK(!v.her.placed, "late %d: there over a void", late);
+				v.f.floorless = 0;
+				v.run(2);
+				CHECK(v.her.placed, "late %d: a floor under him, and not there", late);
+			}
+		}
+}
+
 int main()
 {
 	// the walk up to him: slow near him, a brisk walk to 6 m, faster past it, a jog at most (the same numbers as Unity's)
@@ -1506,6 +1680,7 @@ int main()
 	given_back(cp);
 	sizes(cp, w3);
 	rests(cp, w3);
+	from_the_game();
 	std::printf(g_fail ? "follow tests: %d bad\n" : "follow tests: ok, %d bad\n", g_fail);
 	return g_fail ? 1 : 0;
 }
