@@ -15,8 +15,9 @@ struct astra_behaviour
 	bool begun = false, given = false;
 	astra_behaviour_stride here = {};
 	double dt = 0, ground = NAN;
-	double want_x = 0, want_y = 0; // where she was before the step
 	bool by = false; // round what the game sees: by (now.hold_x, now.hold_y)
+	bool on = false; // her own way bends, by (on_x, on_y) next, whatever she goes round on it
+	double on_x = 0, on_y = 0;
 	Player now; // with the answers in it
 };
 
@@ -89,12 +90,13 @@ void astra_behaviour_answer(astra_behaviour *b, const astra_behaviour_answer_t *
 
 void astra_behaviour_think(astra_behaviour *b, astra_behaviour_want *w)
 {
+	b->on = b->now.has_way && !b->now.way_back && std::hypot(b->now.way_x - b->s.x, b->now.way_y - b->s.y) > 1e-3;
+	b->on_x = b->now.way_x, b->on_y = b->now.way_y;
 	if (b->by && !b->now.her_blocked)
 		b->now.has_way = true, b->now.way_back = false, b->now.way_x = b->now.hold_x, b->now.way_y = b->now.hold_y;
 	const int puts = b->s.puffs_in;
 	const bool placed = b->s.placed;
 	b->want = think(b->s, b->now, b->dt, b->ground);
-	b->want_x = b->s.x, b->want_y = b->s.y;
 	*w = { b->want.moves, b->s.puffs_in != puts || b->s.placed != placed, b->s.x, b->s.y, b->s.z, b->want.x, b->want.y };
 }
 
@@ -109,7 +111,6 @@ void astra_behaviour_moved(astra_behaviour *b, const astra_behaviour_went *went,
 		s.z = went->z;
 	b->begun = false;
 	// (none found: to her goal, the game may open what is between)
-	const bool on = b->now.has_way && !b->by && !b->now.way_back && std::hypot(b->now.way_x - b->want_x, b->now.way_y - b->want_y) > 1e-3;
 	*h = { s.x, s.y, s.z, s.yaw, s.vx, s.vy, s.speed, s.placed, static_cast<int32_t>(s.mode), s.puffs_out, s.puffs_in, s.puffs_done, 0,
-		on ? b->now.way_x : s.goal_x, on ? b->now.way_y : s.goal_y };
+		b->on ? b->on_x : s.goal_x, b->on ? b->on_y : s.goal_y };
 }

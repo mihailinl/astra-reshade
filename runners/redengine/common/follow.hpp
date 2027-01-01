@@ -1484,9 +1484,9 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	if (!ran && flat < LENS_FAR * p.wider && s.done_left <= 0)
 		s.put_running = false;
 	// how far he is to walk to: round a wall he is as far as the way there, not as the line through it
-	const double near = s.mode != Mode::Follow ? flat : std::max(flat, v < WALKING ? p.round : p.way_left);
+	const double to_walk = s.mode != Mode::Follow ? flat : std::max(flat, v < WALKING ? p.round : p.way_left);
 	s.barred_for = p.barred && s.mode == Mode::Follow ? s.barred_for + dt : 0;
-	if ((near > flat && near > WAY_LONGER * p.teleport) || (s.barred_for > STUCK_TIME && s.done_left <= 0))
+	if (((to_walk > flat && to_walk > WAY_LONGER * p.teleport) || s.barred_for > STUCK_TIME) && s.done_left <= 0)
 	{
 		s.put_running = ran, s.barred_for = 0;
 		begin_teleport(s, true, 0, 0, 0);
@@ -1611,11 +1611,11 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 				// the way to him bends: she walks it till what is left of it is that near
 				s.beside = false;
 				gx = p.x, gy = p.y;
-				if (round && near <= at)
+				if (round && to_walk <= at)
 					begin_idle(s, false), gx = s.x, gy = s.y;
-				else if (near > at)
+				else if (to_walk > at)
 				{
-					const double left = near - at;
+					const double left = to_walk - at;
 					double sp = std::min(walk_up(left) * p.pace_by, p.max_speed);
 					sp = std::min(sp, arrive_speed(s, left) + 0.3);
 					wx = ux * sp, wy = uy * sp;
@@ -1758,7 +1758,7 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	}
 	s.goal_x = gx, s.goal_y = gy;
 	// inside his personal space she never heads toward him, whatever she is doing: round him, not through him
-	if (!her_blocked && !visiting && near < p.keep && flat > 1e-3)
+	if (!her_blocked && !visiting && to_walk < p.keep && flat > 1e-3)
 	{
 		const double closer = wx * ux + wy * uy;
 		if (closer > 0)
@@ -1802,8 +1802,8 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	// coming along, she nears him no faster than she can stop short of him should he stand
 	double closing = 0, room = 0;
 	auto ahead_of_her = [&](double vx, double vy) {
-		if (near > flat) // round a wall, as near as the way's length
-			closing = std::max(0.0, vx * ux + vy * uy), room = near - p.keep;
+		if (to_walk > flat) // round a wall, as near as the way's length
+			closing = std::max(0.0, vx * ux + vy * uy), room = to_walk - p.keep;
 		else
 			line_ahead(tx, ty, vx, vy, p.keep, closing, room);
 	};
@@ -1837,7 +1837,7 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 		mx *= reach / md, my *= reach / md;
 	// inside his personal space no step of hers takes her nearer him (her gait may still be turning away; a halt may
 	// carry her SPACE_GIVE in): what is left is her speed
-	if (!her_blocked && !visiting && near < p.keep - SPACE_GIVE && flat > 1e-3)
+	if (!her_blocked && !visiting && to_walk < p.keep - SPACE_GIVE && flat > 1e-3)
 	{
 		const double closer = mx * ux + my * uy;
 		if (closer > 0)
