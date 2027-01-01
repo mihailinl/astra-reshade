@@ -91,6 +91,8 @@ python3 "$HERE/tests/walk_routes.py" "Cyberpunk 2077" "$OUT/walk_cyberpunk.txt"
 cmp "$OUT/walk_cyberpunk.txt" "$OUT/walk_library.txt"
 "$OUT/walk_routes" cyberpunk "$OUT/routes.txt" "$OUT/walk_library.txt" 10 library 3
 python3 "$HERE/tests/walk_routes.py" "The library, 3 frames late" "$OUT/walk_library.txt"
+# ...and as the Unity foundation carries it, a Windows DLL (skipped without the xwin SDK)
+if [ -d "${XWIN:-$HOME/.xwin}/crt/include" ]; then bash "$HERE/behaviour/build.sh" "$OUT/astra_behaviour.dll"; else echo "behaviour/build.sh: skipped, no xwin SDK"; fi
 "$OUT/walk_routes" witcher3 "$OUT/routes.txt" "$OUT/walk_witcher3.txt"
 python3 "$HERE/tests/walk_routes.py" "The Witcher 3" "$OUT/walk_witcher3.txt"
 "$HERE/tools/fxcheck.sh"
