@@ -699,11 +699,35 @@ var astraPrevLooks : int;
 	return true;
 }
 
+// She could stand here: the navmesh has room for her, and nothing solid is where her body would be. The navmesh goes on
+// under a loaded cart: put there, she came out on top of it, and had no way down.
+@addMethod(CR4Player) function AstraStandsAt(spot : Vector) : bool
+{
+	var w : CWorld;
+	var z : float;
+	var q, v, hit, nrm : Vector;
+
+	w = theGame.GetWorld();
+	if (!w.NavigationCircleTest(spot, 0.35))
+	{
+		return false;
+	}
+	z = 0.0;
+	q = Vector(spot.X, spot.Y, spot.Z + 1.5, 1.0);
+	if (!w.NavigationComputeZ(q, spot.Z - 3.0, spot.Z + 1.5, z))
+	{
+		return true;
+	}
+	q = Vector(spot.X, spot.Y, z + 1.7, 1.0);
+	v = Vector(spot.X, spot.Y, z + 0.6, 1.0);
+	return !w.StaticTrace(q, v, hit, nrm, astraGroundGroups);
+}
+
 // Her spot is free: no fence, wall or tree within 0.35 m of it, and none between Geralt and it (a spot behind a fence
 // is not hers: she would stand on its other side)
 @addMethod(CR4Player) function AstraSpotFree(p : Vector, spot : Vector) : bool
 {
-	return (theGame.GetWorld().NavigationCircleTest(spot, 0.35) && AstraClear(p, spot)) || AstraWade(p, spot);
+	return (AstraStandsAt(spot) && AstraClear(p, spot)) || AstraWade(p, spot);
 }
 
 // She could stand in the water here: its bottom no deeper than she wades (AstraWade measures the way there).
@@ -743,7 +767,7 @@ var astraPrevLooks : int;
 		says = 0.0;
 		if (astraOut[at] == 2.0)
 		{
-			if (w.NavigationCircleTest(a, 0.35) || AstraWadeAt(a))
+			if (AstraStandsAt(a) || AstraWadeAt(a))
 			{
 				says = 1.0;
 			}
