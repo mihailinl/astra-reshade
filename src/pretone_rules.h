@@ -79,6 +79,7 @@ namespace pretone_rules
 		std::string declared;          // the provider's engine (astra_provider_engine, pipe line "E"); "" none
 		std::string ini;               // [tone] Engine= of the launcher's ini (ASTRA_TONE_ENGINE); "" none
 		bool hdr_output = false;       // the game presents HDR
+		bool hdr_read = false;         // ...in an encoding its tone curve is measured from (tone::Shown)
 		bool present_callback = false; // the provider writes its camera at presentation: the tonemapper is too early
 	};
 
@@ -92,14 +93,16 @@ namespace pretone_rules
 	{
 		if (f.path_present)
 			return {Where::present, "[tone] Path=present"};
-		if (f.hdr_output)
+		const std::string &engine = !f.declared.empty() ? f.declared : f.ini;
+		// into the upscaler's input in HDR too: the game's own tonemapper then makes HDR of her, and the frames its
+		// frame generation makes hold her. Before an Unreal tonemapper her colours go through a model of its SDR curve
+		if (f.hdr_output && !(f.hdr_read && (f.path_upscaler || upscaler_engine(engine))))
 			return {Where::present, "the game presents HDR"};
 		// asked for by hand only (a prototype): the camera is the newest the provider wrote, as at Present - her picture
 		// is reprojected to the frame's camera in the effect either way
 		if (f.path_upscaler)
 			return f.upscaler_seen ? Choice{Where::upscaler, "[tone] Path=upscaler: into the game's upscaler's input colour"}
 								   : Choice{Where::present, "[tone] Path=upscaler, but no upscaler evaluated on a command list this add-on knows yet"};
-		const std::string &engine = !f.declared.empty() ? f.declared : f.ini;
 		if (upscaler_engine(engine))
 			return f.upscaler_seen ? Choice{Where::upscaler, "this engine's games: into their upscaler's input colour"}
 								   : Choice{Where::present, "no upscaler evaluated on a command list this add-on knows yet (DLSS and XeSS off in the game?)"};

@@ -106,6 +106,7 @@ namespace layer
 		// pass (AstraToneHdr) at the next one. g_inputRan: a pass into the input ran since the last Present; g_shownPair:
 		// the copy holds the picture of the frame whose scene colour that pass sampled
 		Layer g_shown;
+		std::atomic<int> g_shownAs{0}; // how that picture is stored (tone::Shown)
 		resource_desc g_shownDesc;
 		bool g_inputRan = false, g_shownPair = false, g_shownBind = false, g_shownFailSaid = false;
 		std::atomic<unsigned long long> g_tonePairs{0}; // passes the game's tone curve was measured at
@@ -800,6 +801,8 @@ namespace layer
 			const bool hdr = g_hdrPass;
 			if (const effect_uniform_variable v = runtime->find_uniform_variable(kEffect, "ToneExposure"); v.handle != 0)
 				runtime->set_uniform_value_float(v, g_toneExposure);
+			if (const effect_uniform_variable v = runtime->find_uniform_variable(kEffect, "ToneShownAs"); v.handle != 0)
+				runtime->set_uniform_value_int(v, g_shownAs); // at Present too: she is drawn in the picture's own encoding
 			if (!hdr && g_toneWanted)
 				make_tone_lut(runtime); // on the present thread only (an upload): pretone waits for it (tone_ready)
 			if (!make_frame_meta(runtime))
@@ -1441,6 +1444,15 @@ namespace layer
 	{
 		if (over_pass())
 			return;
+		if (swap != nullptr) // every Present, before its effects run
+		{
+			const color_space cs = swap->get_color_space();
+			g_shownAs = int(cs == color_space::scrgb ? tone::Shown::scrgb : cs == color_space::hdr10_pq ? tone::Shown::pq : tone::Shown::srgb);
+			static std::atomic<int> said{-1}, times{0};
+			if (said.exchange(int(cs)) != int(cs) && times++ < 20)
+				logf("layer: the game presents in colour space %u (1 sRGB, 2 scRGB, 3 HDR10, 4 HLG), format %u", uint32_t(cs),
+					swap->get_current_back_buffer().handle != 0 ? uint32_t(swap->get_device()->get_resource_desc(swap->get_current_back_buffer()).texture.format) : 0u);
+		}
 		const bool ran = g_inputRan;
 		g_inputRan = false;
 		// no pass into the upscaler's input since the present before: nothing to pair the picture with - and the pair made
