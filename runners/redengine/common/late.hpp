@@ -41,6 +41,13 @@ struct Late
 	Asks asks;
 	bool maps = true, stands_in = true; // false: the game has no word on it (it knows every place, she stands in nothing)
 
+	/// How often her spot and her way are looked at, ms; 0: as usual.
+	void every(uint64_t spot, uint64_t way)
+	{
+		for (Asks *a : { &asks, &was })
+			a->spot_every = spot ? spot : Asks{}.spot_every, a->way_every = way ? way : Asks{}.way_every;
+	}
+
 	void begin(const Her &s, Player &p, double dt, double clock)
 	{
 		since += dt;

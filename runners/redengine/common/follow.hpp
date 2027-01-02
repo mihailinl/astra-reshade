@@ -1561,7 +1561,7 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 			if (p.has_free_spot)
 				begin_teleport(s, false, p.free_x, p.free_y, p.z);
 			else
-				begin_teleport(s, her_blocked || (p.never_in_a_wall && p.no_room), nx, ny, p.z);
+				begin_teleport(s, her_blocked || p.never_in_a_wall, nx, ny, p.z); // (nobody was asked about here)
 			return {};
 		}
 	}

@@ -1232,9 +1232,10 @@ struct FromTheGame
 	std::function<bool(double, double)> shut;
 	int puts = 0, hidden = 0, in_wall = 0; // ...she was put, out of his sight, where nobody stands
 
+	astra_behaviour_game g{};
+
 	FromTheGame(uint32_t waits, int frames_late, uint32_t seed) : late(frames_late)
 	{
-		astra_behaviour_game g{};
 		g.chance = seed * 2654435761u, g.waits = waits;
 		b = astra_behaviour_new(&g);
 		f.dt = 1 / 60.0, f.clock = 1, f.size = f.own_size = 1, f.seen = 1;
@@ -1389,6 +1390,102 @@ static void put_where_asked()
 			g.run(20);
 			CHECK(g.puts == 1 && !g.in_wall && g.apart() < 1.2, "late %d, a rock %.0f m off: put %d times, %d of them over the drop, %.1f m off", late, gap, g.puts, g.in_wall, g.apart());
 		}
+}
+
+/// He gets over a wall she finds no way round, and goes on: she is put beside him, and never into a wall.
+static void put_past_a_wall()
+{
+	auto rooms = [](double x, double y) { return x - std::floor(x / 7) * 7 < 0.3 || y - std::floor(y / 7) * 7 < 0.3; }; // (no doorway)
+	for (double pace : { 0.0, 1.6, 5.0 })
+	{
+		int puts = 0, in_wall = 0, hidden = 0;
+		for (uint32_t seed = 1; seed <= 30; ++seed)
+		{
+			FromTheGame g(1, 0, seed);
+			g.shut = rooms;
+			uint32_t dice = seed * 7919;
+			auto u = [&] { return (dice = dice * 1664525u + 1013904223u) / 4294967296.0; };
+			double way = 0;
+			g.f.x = g.f.y = 3.5;
+			g.run(2);
+			for (int trip = 0; trip < 15; ++trip)
+			{
+				const double side = PI / 2 * std::floor(4 * u());
+				g.f.x += 7 * std::round(std::cos(side)), g.f.y += 7 * std::round(std::sin(side));
+				for (int i = 0; i < 400; ++i)
+				{
+					const double x = g.f.x + pace * g.f.dt * std::cos(way), y = g.f.y + pace * g.f.dt * std::sin(way);
+					if (rooms(x, y) || u() < 0.011)
+						way = 2 * PI * u();
+					else
+						g.f.x = x, g.f.y = y;
+					g.frame();
+				}
+			}
+			puts += g.puts, in_wall += g.in_wall, hidden += g.hidden;
+		}
+		CHECK(puts > 250 && !in_wall && hidden * 50 <= puts, "over a wall, %.1f m/s: put in a wall %d times, where he does not see her %d times of %d", pace, in_wall, hidden, puts);
+	}
+}
+
+/// The game's numbers told anew every frame change nothing by themselves; others take hold as she goes, and neither her
+/// rest nor her puff is cut short by them.
+static void numbers_as_she_goes()
+{
+	auto resting = [](FromTheGame &g) { // he stands by a long wall and is away
+		g.wall = false;
+		g.rest_room.boxes.push_back({ -20, 4, 200, 4.3, 3 });
+		g.f.rests = 1, g.f.has_eye = 2, g.f.eye_z = 1.6, g.f.half_tall = 30, g.f.half_wide = 45, g.f.haste = 10;
+	};
+	for (int late : { 0, 3 })
+	{
+		FromTheGame one(1, late, 5), two(1, late, 5);
+		resting(one), resting(two);
+		int apart = 0;
+		for (int i = 0; i < 60 * 240; ++i)
+		{
+			for (FromTheGame *g : { &one, &two })
+			{
+				g->f.x = g->f.eye_x = i < 1200 ? i / 60.0 * 2 : 40 + (i >= 3000) * 60;
+				if (g == &two)
+					astra_behaviour_set(g->b, &g->g);
+				g->frame();
+			}
+			apart += std::memcmp(&one.her, &two.her, sizeof one.her) != 0;
+		}
+		CHECK(!apart && one.her.vanished == 1 && !one.said.empty(), "late %d: numbers told every frame: %d frames differ, she vanished %d times, rested %zu times", late, apart, one.her.vanished, one.said.size());
+
+		FromTheGame g(1, late, 5);
+		resting(g), g.f.only = ASTRA_REST_FLOOR;
+		for (int i = 0; i < 60 * 200 && g.rests != 2; ++i)
+			g.frame();
+		g.run(2); // (...and has said so)
+		const size_t so_far = g.said.size();
+		for (int i = 0; i < 60; ++i)
+			g.g.top_speed = i % 2 ? 2 : 6, g.g.roam_radius = i % 2 ? 2 : 4, astra_behaviour_set(g.b, &g.g), g.frame();
+		CHECK(g.rests == 2 && g.said.size() == so_far, "late %d: numbers changed while she rests: she is at %d, said %zu words more", late, g.rests, g.said.size() - so_far);
+
+		g.f.rests = 0, g.f.x = g.f.eye_x += 100;
+		for (int i = 0; i < 300; ++i)
+			g.g.top_speed = i % 2 ? 2 : 6, astra_behaviour_set(g.b, &g.g), g.frame();
+		CHECK(g.her.vanished == 1 && g.her.appeared == 2 && g.her.settled == 2 && g.apart() < 5, "late %d: ...in her puff: vanished %d, appeared %d, settled %d times, %.1f m off", late, g.her.vanished, g.her.appeared, g.her.settled, g.apart());
+	}
+	// slower from now on, and then as fast as ever
+	FromTheGame g(1, 0, 5);
+	g.run(2);
+	double fastest[3] = {};
+	for (int part = 0; part < 3; ++part)
+	{
+		g.g.top_speed = part == 1 ? 1 : 0, astra_behaviour_set(g.b, &g.g);
+		for (int i = 0; i < 240; ++i)
+		{
+			g.f.x += 2 * g.f.dt;
+			g.frame();
+			if (i > 60)
+				fastest[part] = std::max(fastest[part], g.her.speed);
+		}
+	}
+	CHECK(fastest[0] > 1.5 && fastest[1] < 1.2 && fastest[2] > 1.5, "a top of 1 m/s for a while: %.1f, %.1f, %.1f m/s", fastest[0], fastest[1], fastest[2]);
 }
 
 /// One frame of numbers that are none leaves nothing in her; gone, she comes again as she came first.
@@ -1951,6 +2048,8 @@ int main()
 	rests(cp, w3);
 	from_the_game();
 	put_where_asked();
+	put_past_a_wall();
+	numbers_as_she_goes();
 	odd_frames();
 	rests_from_the_game();
 	std::printf(g_fail ? "follow tests: %d bad\n" : "follow tests: ok, %d bad\n", g_fail);

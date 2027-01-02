@@ -109,10 +109,9 @@ struct astra_behaviour
 
 int32_t astra_behaviour_version(void) { return ASTRA_BEHAVIOUR_VERSION; }
 
-astra_behaviour *astra_behaviour_new(const astra_behaviour_game *g)
+void astra_behaviour_set(astra_behaviour *b, const astra_behaviour_game *g)
 {
-	auto *b = new astra_behaviour;
-	Player &p = b->usual;
+	Player p;
 	auto set = [](double &to, double v) {
 		if (v != 0)
 			to = v;
@@ -120,13 +119,18 @@ astra_behaviour *astra_behaviour_new(const astra_behaviour_game *g)
 	set(p.keep, g->keep), set(p.follow_start, g->follow_start), set(p.roam_radius, g->roam_radius), set(p.max_speed, g->top_speed);
 	set(p.run_off, g->run_off), set(p.calm, g->calm), set(p.jog, g->jog), set(p.over, g->over), set(p.teleport, g->teleport);
 	set(p.back, g->behind), set(p.side, g->aside);
-	if (g->spot_every_ms)
-		b->looks.asks.spot_every = g->spot_every_ms;
-	if (g->way_every_ms)
-		b->looks.asks.way_every = g->way_every_ms;
+	p.never_in_a_wall = g->waits != 0;
+	b->usual = p;
+	b->looks.every(g->spot_every_ms, g->way_every_ms);
+}
+
+astra_behaviour *astra_behaviour_new(const astra_behaviour_game *g)
+{
+	auto *b = new astra_behaviour;
+	astra_behaviour_set(b, g);
 	if (g->chance)
 		b->s.rng = g->chance;
-	p.never_in_a_wall = b->s.arrives = g->waits != 0;
+	b->s.arrives = g->waits != 0;
 	return b;
 }
 
@@ -159,7 +163,9 @@ int32_t astra_behaviour_ask(astra_behaviour *b, const astra_behaviour_facts *f, 
 		{
 			const Carry by(b->s.x, b->s.y, sane(f->floor_x), sane(f->floor_y), sane(f->floor_z), sane(f->floor_yaw));
 			carry(b->s, by, f->carried == 2);
-			b->looks.carry(by, f->carried == 2, b->dt);
+			// (in her puff she is to appear beside him, wherever the floor takes her meanwhile: what is looked at stays)
+			if (f->carried == 2 || !b->usual.never_in_a_wall || !(b->s.vanish_left > 0))
+				b->looks.carry(by, f->carried == 2, b->dt);
 			if (f->carried == 2)
 				b->lines.finder.carry(by); // (else she has moved from where her search began: it ends)
 			b->now.carried = true;

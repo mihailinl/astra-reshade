@@ -31,13 +31,13 @@
 extern "C" {
 #endif
 
-#define ASTRA_BEHAVIOUR_VERSION 3
+#define ASTRA_BEHAVIOUR_VERSION 4
 
 #define ASTRA_LINES_MOST 32
 
 typedef struct astra_behaviour astra_behaviour;
 
-/* The game's own numbers, once (0: the usual one). */
+/* The game's own numbers (0: the usual one). */
 typedef struct
 {
 	double keep, follow_start, roam_radius, top_speed, run_off, calm, jog, over;
@@ -163,6 +163,9 @@ typedef struct
 ASTRA_BEHAVIOUR_API int32_t astra_behaviour_version(void);
 ASTRA_BEHAVIOUR_API astra_behaviour *astra_behaviour_new(const astra_behaviour_game *game);
 ASTRA_BEHAVIOUR_API void astra_behaviour_free(astra_behaviour *b);
+/* The game's numbers are others from now on (the player set them, a mode of the game has its own): all of them anew but
+ * `chance`. She goes on as she is, a rest or a puff of hers too. As often as the game likes, before the frame's first ask. */
+ASTRA_BEHAVIOUR_API void astra_behaviour_set(astra_behaviour *b, const astra_behaviour_game *game);
 /* The game had her itself for a while (walked her, sat her down) and gives her back; also the first time, when it has put
  * her in the world itself. Before the frame's first ask. A rest of hers was over when it took her: the game gets her body
  * up itself, no ASTRA_REST_END comes for it. */
