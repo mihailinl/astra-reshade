@@ -7,7 +7,8 @@ a runner with walking code of its own carries copies of both and a program that 
     tools/walk_routes.py <runner> trace.txt      judge what it wrote; --show: every number
     tools/walk_routes.py --unity [--show]        all of it for the stock follower (needs the .NET 8 SDK)
     tools/walk_routes.py --unity <library>       ...for the shared walk moved by Unity's own casts (astra-reshade's
-                                                 behaviour/astra_behaviour.h, built)
+                                                 behaviour/astra_behaviour.h, built), and what no route has: a
+                                                 path map, doors, moving floors, the first time she comes, by both walks
 
 routes.txt:  `route`, then its `go seconds vx vy` (the player's way, m/s: x ahead, y to the right) and
              `wall x0 y0 x1 y1` (m, 3 m tall)
@@ -117,7 +118,10 @@ def unity(show, library=None):
         if library:
             shutil.copy(library, built)
         subprocess.run(["dotnet", os.path.join(built, "WalkRoutes.dll"), way, trace] + (["10", "core"] if library else []), check=True)
-        return judge("Unity", trace, show)
+        bad = judge("Unity", trace, show)
+        if library:
+            bad += subprocess.run(["dotnet", os.path.join(built, "WalkRoutes.dll"), "cases", built]).returncode != 0
+        return bad
 
 
 if __name__ == "__main__":

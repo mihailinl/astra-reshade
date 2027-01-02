@@ -5,7 +5,8 @@ and the player at every Present, and the follow brain they share (`common/follow
 What that brain asks the game about her spot and her way, and how often, is shared too (`common/asks.hpp`): the game only
 answers.
 Both are a library too (`behaviour/astra_behaviour.h`, plain C), for a game that is not C++ or that answers some frames
-later: it asks, the game answers, the game moves her its own way and says how far she got.
+later: it asks, the game answers, the game moves her its own way and says how far she got. `behaviour/build.sh` builds it;
+the Unity foundation (astra-bepinex) carries it, built from the commit its `tools/pack.sh` names.
 
 The follow brain is the Unity foundation's companion (astra-bepinex `Follower.cs`, PEAK 2026-12-02) with one GAIT in
 every game (2026-12-06): while he stands she stays where she is however he looks round, now and then strolls to a spot
