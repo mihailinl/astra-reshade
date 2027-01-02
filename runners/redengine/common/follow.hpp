@@ -62,6 +62,7 @@ constexpr double SEE_TAU = 0.2;   // s: his position as she walks with him - led
 constexpr double RUN_OFF = 2.5;   // m/s: he runs off - she comes along at once, not only once he is follow_start away
 constexpr double SPEED_TAU = 0.6; // s: the speed she wants is closed over about this long
 constexpr double WAY_BRAKE = 14.0; // m/s²: ...and before a way point her arc would miss: round a gate's post, not through it
+constexpr double TURN_BACK_AT = 1.2; // m/s: ...and to this before one behind her
 constexpr double LATERAL = 4.0;   // m/s²: a turn at speed is an arc - her heading turns at most LATERAL / speed...
 constexpr double TURN_MAX = 4.0;  // rad/s: ...and at most this (from a stand, she turns on the spot)
 constexpr double PACE_TAU = 0.35; // s: his pace as she paces him - the SAMPLE_EVERY steps eased in (a step every
@@ -71,6 +72,8 @@ constexpr double CATCH_UP = 0.5;  // 1/s: behind her place beside him she goes t
 constexpr double CATCH_UP_BASE = 0.6, CATCH_UP_PER_PACE = 0.25, CATCH_UP_PER_M = 0.06, CATCH_UP_TOP = 2.0;
                                   // ...by at most 0.6 m/s + 25 % of his pace + 0.06 per metre past 3 m (2 at most):
                                   // a brisk walk after a walker, a jog after a runner - never a sprint to his heels
+constexpr double ACROSS = 0.5;    // m: her place is a free spot this far aside of her line: she goes straight to it, along the
+constexpr double BESIDE_HIM = 1.4; // line the game was asked about - while it is beside him, within this many of her distances
 constexpr double WALK_UP = 0.55, WALK_UP_PER_M = 0.35, WALK_UP_NEAR = 0.45, WALK_UP_TOP = 1.7; // he stopped: she
                                   // walks up at 0.55 m/s, faster by 0.35 per metre past 0.45, a brisk walk at most
                                   // (her size 1, the same in every game)...
@@ -1711,6 +1714,14 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 			const double fwd = std::max(0.0, rv + std::clamp(along * CATCH_UP, -0.4 * rv, most));
 			const double sideways = std::clamp(across * 0.8, -std::max(0.8, 0.5 * rv), std::max(0.8, 0.5 * rv));
 			wx = dx * fwd + rx * sideways, wy = dy * fwd + ry * sideways;
+			// a free spot well aside of her: the game was asked about the line to it, and pacing him she would walk another
+			// - along a wall on its wrong side, when the spot is on the other side of the wall's end, up against the end of
+			// it over and over while he walked off
+			if (p.has_free_spot && std::fabs(across) > ACROSS && std::hypot(gx - p.x, gy - p.y) < BESIDE_HIM * s.trip_dist)
+			{
+				const double w = std::hypot(fwd, sideways), d = std::hypot(gx - s.x, gy - s.y);
+				wx = (gx - s.x) / d * w, wy = (gy - s.y) / d * w;
+			}
 			// never faster than her top speed - unless he is: then a little faster than him, so he does not leave her
 			// behind for good (a horse, a car: she is put beside him in her puff once he is TELEPORT away)
 			const double top = std::max(p.max_speed, std::min(rv + 1.0, p.max_speed * p.over)), w = std::hypot(wx, wy);
@@ -1803,9 +1814,10 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 		else
 		{
 			// a point inside the circle she turns in at this speed (a little wider than that: she is not on it yet): she
-			// brakes, or her arc goes through what it leads round
+			// brakes, or her arc goes through what it leads round; one behind her, down to a walk before she turns to it: her
+			// arc took her into a door's post
 			const double aside = std::sqrt(std::max(0.0, d * d - ahead * ahead)), across = 2 * s.speed * s.speed / LATERAL;
-			if ((ahead < 0 ? 1.6 : 0.6) * d * d < across * aside)
+			if ((ahead < 0 && s.speed > TURN_BACK_AT) || (ahead < 0 ? 1.6 : 0.6) * d * d < across * aside)
 				s.speed = std::max(0.0, s.speed - WAY_BRAKE * dt), s.acc = std::min(s.acc, 0.0);
 		}
 	}

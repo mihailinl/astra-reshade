@@ -1230,6 +1230,7 @@ struct FromTheGame
 	std::vector<astra_behaviour_answer_t> met;
 	// another world than that wall: where nobody stands or walks (a wall, no ground)
 	std::function<bool(double, double)> shut;
+	std::function<int(const astra_behaviour_question &)> says; // ...or all it says of a place, of her in it and of a line
 	int puts = 0, hidden = 0, in_wall = 0; // ...she was put, out of his sight, where nobody stands
 
 	astra_behaviour_game g{};
@@ -1277,6 +1278,8 @@ struct FromTheGame
 				astra_behaviour_answer_t a{ q.number, 1, 0, 0, 0, 0 };
 				if (q.what == ASTRA_ASK_LINE)
 					a = met[i];
+				else if (says && q.what != ASTRA_ASK_PATH)
+					a.says = says(q);
 				else if (q.what == ASTRA_ASK_FREE)
 					a.says = room && !(shut && shut(q.x, q.y));
 				else if (q.what == ASTRA_ASK_IN)
@@ -1390,6 +1393,53 @@ static void put_where_asked()
 			g.run(20);
 			CHECK(g.puts == 1 && !g.in_wall && g.apart() < 1.2, "late %d, a rock %.0f m off: put %d times, %d of them over the drop, %.1f m off", late, gap, g.puts, g.in_wall, g.apart());
 		}
+}
+
+/// He walks on along a wall that begins beside him, on her side: she goes round its end and keeps with him, be the answers
+/// this frame's or three frames old. (Up at the wall's end she set off so slowly that she was taken for one standing in it
+/// and called back; and with a free spot beyond it she walked along his line, not to the spot: to and fro there for up to
+/// ten seconds, 25 m behind him.)
+static void past_a_wall_end()
+{
+	for (int late : { 0, 3 })
+	{
+		double most = 0, stood = 0;
+		int puts = 0;
+		for (uint32_t seed = 1; seed <= 80; ++seed)
+			for (int side : { -1, 1 })
+			{
+				FromTheGame g(1, late, seed);
+				const auto inside = [&](double x, double y, double round) { // 0.4 m thick, its near face 1 m off his line
+					return x > 10 - round && x < 60 + round && y * side > 1 - round && y * side < 1.4 + round;
+				};
+				g.says = [&](const astra_behaviour_question &q) -> int {
+					if (q.what == ASTRA_ASK_FREE)
+						return !inside(q.x, q.y, 0.3);
+					if (q.what == ASTRA_ASK_IN)
+						return static_cast<int>(inside(q.x, q.y, q.walks ? 0.1 : 0.3) ? In::Wall : In::Nothing);
+					const int n = 2 + static_cast<int>(std::hypot(q.to_x - q.x, q.to_y - q.y) / 0.1);
+					for (int i = 0; i <= n; ++i)
+						if (q.what == ASTRA_ASK_CLEAR && inside(q.x + (q.to_x - q.x) * i / n, q.y + (q.to_y - q.y) * i / n, 0))
+							return 0;
+					return 1;
+				};
+				g.run(1);
+				const int before = g.her.appeared;
+				double still = 0;
+				for (double t = 0; t < 21; t += g.f.dt)
+				{
+					const double x = g.her.x, y = g.her.y;
+					g.f.x += 2 * g.f.dt;
+					g.frame();
+					// left behind, she hardly gets on
+					still = g.apart() > 5 && std::hypot(g.her.x - x, g.her.y - y) < 0.3 * g.f.dt ? still + g.f.dt : 0;
+					most = std::max(most, g.apart()), stood = std::max(stood, still);
+				}
+				puts += g.her.appeared - before;
+			}
+		std::printf("past a wall's end, answers %d frames late: %.1f m behind him at most, she stood %.1f s at most\n", late, most, stood);
+		CHECK(most < 9 && !puts, "past a wall's end, answers %d frames late: %.1f m behind him, put near him %d times", late, most, puts);
+	}
 }
 
 /// He gets over a wall she finds no way round, and goes on: she is put beside him, and never into a wall.
@@ -2048,6 +2098,7 @@ int main()
 	rests(cp, w3);
 	from_the_game();
 	put_where_asked();
+	past_a_wall_end();
 	put_past_a_wall();
 	numbers_as_she_goes();
 	odd_frames();

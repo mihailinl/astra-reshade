@@ -190,8 +190,10 @@ private:
 			// what is UNDER her counts: a car between him and her is her way's business (around it). Counted as "blocked"
 			// it switched the way search off and she stepped out straight through that car. Walking, she may brush past a
 			// car's side or a wall's foot: counted, each brush stopped her, and with the car between her and her spot she
-			// was put there in a puff
-			const In in = s.placed ? game.in(s.x, s.y, s.z, s.speed > 0.2, by_map) : In::Nothing;
+			// was put there in a puff. Setting off on a way she has is walking too: slow yet at a wall's foot, she was taken
+			// for one standing in it and called back out, and set off again, for seconds
+			const bool walks = s.speed > 0.2 || (s.mode == Mode::Follow && on_way(s) && way != Way::None);
+			const In in = s.placed ? game.in(s.x, s.y, s.z, walks, by_map) : In::Nothing;
 			in_body = in == In::Body;
 			if ((in != In::Nothing) != blocked)
 				note(in == In::Body ? Note::InBody : in == In::Wall ? Note::InWall : Note::OutOfIt, s.x, s.y);
