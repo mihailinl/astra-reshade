@@ -77,6 +77,9 @@ private:
 	int of = 0, number = 0, left = 0;
 };
 
+/// What has to be a number: it is added up, and one that is none would stay in her for good.
+double sane(double v, double or_else = 0) { return std::isfinite(v) ? v : or_else; }
+
 int32_t said(const char *token)
 {
 	for (int k = ASTRA_REST_FLOOR; k <= ASTRA_REST_PLAY; ++k)
@@ -131,14 +134,18 @@ void astra_behaviour_free(astra_behaviour *b) { delete b; }
 
 void astra_behaviour_here(astra_behaviour *b, const astra_behaviour_stride *s) { b->here = *s, b->given = true, b->begun = false; }
 
-void astra_behaviour_gone(astra_behaviour *b) { arrive_anew(b->s), b->s.rest.says = 0, b->given = b->begun = false; }
+void astra_behaviour_gone(astra_behaviour *b)
+{
+	arrive_anew(b->s), b->s.arrives = b->usual.never_in_a_wall; // (as the first time: `waits`)
+	b->s.rest.says = 0, b->given = b->begun = false;
+}
 
 int32_t astra_behaviour_ask(astra_behaviour *b, const astra_behaviour_facts *f, astra_behaviour_question *q, int32_t most)
 {
 	if (!b->begun)
 	{
 		b->begun = true;
-		b->dt = f->dt, b->ground = f->ground;
+		b->dt = sane(f->dt), b->ground = f->ground;
 		b->now = b->usual;
 		b->now.x = f->x, b->now.y = f->y, b->now.z = f->z, b->now.yaw = f->yaw, b->now.off_ground = f->off_ground != 0;
 		b->now.has_map = f->has_map != 0, b->now.no_floor = f->floorless != 0;
@@ -150,17 +157,17 @@ int32_t astra_behaviour_ask(astra_behaviour *b, const astra_behaviour_facts *f, 
 		b->s.rest.haste = f->haste > 0 ? f->haste : 1, b->s.rest.only = rest::kind_of(f->only);
 		if (f->carried && b->s.placed && !b->given)
 		{
-			const Carry by(b->s.x, b->s.y, f->floor_x, f->floor_y, f->floor_z, f->floor_yaw);
+			const Carry by(b->s.x, b->s.y, sane(f->floor_x), sane(f->floor_y), sane(f->floor_z), sane(f->floor_yaw));
 			carry(b->s, by, f->carried == 2);
-			b->looks.carry(by, f->carried == 2, f->dt);
+			b->looks.carry(by, f->carried == 2, b->dt);
 			if (f->carried == 2)
 				b->lines.finder.carry(by); // (else she has moved from where her search began: it ends)
 			b->now.carried = true;
 		}
 		if (b->given)
 			take_over(b->s, b->now, b->here.x, b->here.y, b->here.z, b->here.yaw, b->here.vx, b->here.vy), b->given = false, b->s.rest.says = 0;
-		b->size.fit(b->now, b->s, f->own_size, f->size, f->seen != 0, f->dt);
-		b->looks.begin(b->s, b->now, f->dt, f->clock);
+		b->size.fit(b->now, b->s, f->own_size, f->size, f->seen != 0, b->dt);
+		b->looks.begin(b->s, b->now, b->dt, f->clock);
 		b->lines.begin();
 	}
 	Question some[32];
@@ -202,9 +209,9 @@ void astra_behaviour_moved(astra_behaviour *b, const astra_behaviour_went *went,
 	// (all the way: the step itself, not what is left of it once taken from where she is)
 	auto went_by = [](double from, double step, double to) { return to == from + step ? step : to - from; };
 	if (b->want.moves)
-		moved(s, b->now, b->want, went_by(s.x, b->want.x, went->x), went_by(s.y, b->want.y, went->y), std::min(b->dt, 0.1));
+		moved(s, b->now, b->want, went_by(s.x, b->want.x, sane(went->x, s.x)), went_by(s.y, b->want.y, sane(went->y, s.y)), std::min(b->dt, 0.1));
 	if (s.placed)
-		s.z = went->z;
+		s.z = sane(went->z, s.z);
 	b->begun = false;
 	// (none found: to her goal, the game may open what is between)
 	*h = { s.x, s.y, s.z, s.yaw, s.vx, s.vy, s.speed, s.placed, static_cast<int32_t>(s.mode), s.puffs_out, s.puffs_in, s.puffs_done, 0,

@@ -85,7 +85,7 @@ struct Asks
 	{
 		noted = 0, asked = false;
 		if (spots)
-			ask_spot(s, p, now_ms, game);
+			ask_spot(s, p, dt, now_ms, game);
 		auto clear = [&](double x0, double y0, double z0, double x1, double y1, double z1) { return game.clear(x0, y0, z0, x1, y1, z1); };
 		trail.add(p.x, p.y, p.z, dt, clear);
 		if (ways && s.placed && !p.her_blocked)
@@ -159,13 +159,17 @@ private:
 			notes[noted++] = { what, x, y, x1, y1 };
 	}
 
-	template <class Game> void ask_spot(const Her &s, Player &p, uint64_t now_ms, const Game &game)
+	template <class Game> void ask_spot(const Her &s, Player &p, double dt, uint64_t now_ms, const Game &game)
 	{
 		// put elsewhere since the last answer: that answer is of the place she left - asked again now. Kept, it said
 		// "blocked, no way out" at her new place, and every frame of it put her elsewhere once more. Vanishing, she is
 		// asked for where she will appear
 		if (const int now = placings(s); now != put)
 			spot_at = 0, put = now;
+		// ...and the frame she appears in once more: he has turned and gone on while she vanished
+		const bool appears = p.never_in_a_wall && (!s.placed || (s.vanish_left > 0 && s.tele_appear));
+		if (appears && s.placed && s.vanish_left <= dt)
+			spot_at = 0;
 		if (now_ms >= spot_at)
 		{
 			spot_at = now_ms + spot_every, asked = true;
@@ -179,6 +183,9 @@ private:
 			none = !taken && p.never_in_a_wall && !is_free(nx, ny);
 			if (taken != was_taken)
 				note(taken ? Note::SpotTaken : Note::SpotFree, nx, ny, free_x, free_y);
+			// she appears right there, not at the same spot of where he is by the time she does: nobody asked about that one
+			if (appears && !taken && !none)
+				taken = true, free_x = nx, free_y = ny;
 			// where she stands now: a car parked on her, a wall she was put in - she steps out even while he stands. Only
 			// what is UNDER her counts: a car between him and her is her way's business (around it). Counted as "blocked"
 			// it switched the way search off and she stepped out straight through that car. Walking, she may brush past a

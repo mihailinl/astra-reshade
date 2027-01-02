@@ -11,7 +11,8 @@
  * A game that cannot answer at once calls think and moved all the same, answers some frames later and asks again: till all
  * the answers are in she lives by the last ones, and she appears nowhere it has not answered about (half a second is the
  * most she waits). Answers a second late are asked for anew. `most`: how many questions the game takes at a time, 32 at
- * most. An answer of -1: not looked yet, ask again.
+ * most. An answer of -1: not looked yet, ask again - the next frame: in this one the same question comes at once, and a
+ * loop till there are none never ends.
  *
  * While the player is away (stands, and their view with them) she sits down, lies, leans on a wall, comes up to the lens:
  * only where `rests` says that her body can. Where there is room she finds by lines through the world (ASTRA_ASK_LINE),

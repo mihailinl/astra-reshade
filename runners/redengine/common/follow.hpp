@@ -1383,7 +1383,7 @@ struct Want
 /// pace itself (Unity's FollowBrain: over SAMPLE_EVERY, never frame to frame).
 inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 {
-	if (dt <= 0)
+	if (!(dt > 0))
 		return {};
 	dt = std::min(dt, 0.1);
 	const double gz = std::isnan(ground) ? p.z : ground;
@@ -1561,7 +1561,7 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 			if (p.has_free_spot)
 				begin_teleport(s, false, p.free_x, p.free_y, p.z);
 			else
-				begin_teleport(s, her_blocked, nx, ny, p.z);
+				begin_teleport(s, her_blocked || (p.never_in_a_wall && p.no_room), nx, ny, p.z);
 			return {};
 		}
 	}

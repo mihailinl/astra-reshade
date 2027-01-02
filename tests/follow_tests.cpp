@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -1227,6 +1228,9 @@ struct FromTheGame
 	int lines = 0, most_lines = 0;
 	std::vector<int> said;
 	std::vector<astra_behaviour_answer_t> met;
+	// another world than that wall: where nobody stands or walks (a wall, no ground)
+	std::function<bool(double, double)> shut;
+	int puts = 0, hidden = 0, in_wall = 0; // ...she was put, out of his sight, where nobody stands
 
 	FromTheGame(uint32_t waits, int frames_late, uint32_t seed) : late(frames_late)
 	{
@@ -1240,6 +1244,14 @@ struct FromTheGame
 
 	bool clear(double x0, double y0, double x1, double y1) const
 	{
+		if (shut)
+		{
+			const int n = 2 + static_cast<int>(std::hypot(x1 - x0, y1 - y0) / 0.1);
+			for (int i = 0; i <= n; ++i)
+				if (shut(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n))
+					return false;
+			return true;
+		}
 		return !wall || (x0 < 5) == (x1 < 5) || y0 + (y1 - y0) * (5 - x0) / (x1 - x0) > 6;
 	}
 	double apart() const { return std::hypot(her.x - f.x, her.y - f.y); }
@@ -1265,7 +1277,7 @@ struct FromTheGame
 				if (q.what == ASTRA_ASK_LINE)
 					a = met[i];
 				else if (q.what == ASTRA_ASK_FREE)
-					a.says = room;
+					a.says = room && !(shut && shut(q.x, q.y));
 				else if (q.what == ASTRA_ASK_IN)
 					a.says = 0;
 				else if (q.what == ASTRA_ASK_CLEAR)
@@ -1291,6 +1303,8 @@ struct FromTheGame
 		astra_behaviour_ask(b, &f, &none, 0);
 		astra_behaviour_want w;
 		astra_behaviour_think(b, &w);
+		if (w.put && shut)
+			++puts, in_wall += shut(w.x, w.y), hidden += !clear(f.x, f.y, w.x, w.y);
 		const astra_behaviour_went went{ w.x + w.step_x, w.y + w.step_y, w.z };
 		through += !w.put && w.moves && !clear(w.x, w.y, went.x, went.y);
 		astra_behaviour_moved(b, &went, &her);
@@ -1307,6 +1321,120 @@ struct FromTheGame
 			frame();
 	}
 };
+
+/// Put beside him, she appears where the game was asked about and nowhere else, however he turned or went on while she
+/// vanished; and with no room beside him where he is, not over the drop round him.
+static void put_where_asked()
+{
+	// a town of rooms 7 m wide, a doorway in every other wall
+	auto odd = [](int a, int b, int c) {
+		unsigned v = a * 73856093u ^ b * 19349663u ^ c * 83492791u;
+		v ^= v >> 13, v *= 0x5bd1e995;
+		return ((v ^ v >> 15) & 1) != 0;
+	};
+	auto rooms = [&](double x, double y) {
+		const int i = static_cast<int>(std::floor(x / 7)), j = static_cast<int>(std::floor(y / 7));
+		const double rx = x - i * 7, ry = y - j * 7;
+		return rx < 0.3 ? !(odd(i, j, 1) && ry > 3 && ry < 4.4) : ry < 0.3 && !(odd(i, j, 2) && rx > 3 && rx < 4.4);
+	};
+	for (int late : { 0, 3 })
+		for (double pace : { 0.0, 5.0 })
+		{
+			int puts = 0, in_wall = 0, hidden = 0;
+			for (uint32_t seed = 1; seed <= 20; ++seed)
+			{
+				FromTheGame g(1, late, seed);
+				g.shut = rooms;
+				uint32_t dice = seed * 7919;
+				auto u = [&] { return (dice = dice * 1664525u + 1013904223u) / 4294967296.0; };
+				double to = 0, way = 0;
+				g.f.x = g.f.y = 3.5;
+				for (int trip = 0; trip < 20; ++trip)
+				{
+					if (trip) // a lift, a ladder: he is in another room at once
+						do
+							g.f.x = 400 * u(), g.f.y = 400 * u();
+						while (rooms(g.f.x, g.f.y));
+					for (int i = 0; i < 300; ++i)
+					{ // he looks about, a turn of a mouse at a time, and runs from wall to wall
+						if (u() < 0.025)
+							to = 360 * u();
+						g.f.yaw += std::clamp(to - g.f.yaw, -6.0, 6.0);
+						if (u() < 0.011)
+							way = 2 * PI * u();
+						const double x = g.f.x + pace * g.f.dt * std::cos(way), y = g.f.y + pace * g.f.dt * std::sin(way);
+						if (rooms(x, y))
+							way = 2 * PI * u();
+						else
+							g.f.x = x, g.f.y = y;
+						g.frame();
+					}
+				}
+				puts += g.puts, in_wall += g.in_wall, hidden += g.hidden;
+			}
+			CHECK(puts > 250 && !in_wall, "late %d, he goes at %.0f m/s: put in a wall %d times of %d", late, pace, in_wall, puts);
+			// (running, he may be round a corner by the time she has vanished; late, by the time he is answered)
+			CHECK(late || hidden <= (pace > 0 ? puts / 100 : 0), "he goes at %.0f m/s: put where he does not see her %d times of %d", pace, hidden, puts);
+		}
+	// he is on a rock of 1.2 m over a drop, she on the edge he came from
+	for (int late : { 0, 3 })
+		for (double gap : { 7.0, 10.0 })
+		{
+			FromTheGame g(1, late, 7);
+			bool rock = false;
+			g.shut = [&](double x, double y) { return !(x < 3 || (rock && std::hypot(x - 3 - gap, y) < 1.2)); };
+			g.run(3);
+			rock = true, g.f.x = 3 + gap;
+			g.puts = 0;
+			g.run(20);
+			CHECK(g.puts == 1 && !g.in_wall && g.apart() < 1.2, "late %d, a rock %.0f m off: put %d times, %d of them over the drop, %.1f m off", late, gap, g.puts, g.in_wall, g.apart());
+		}
+}
+
+/// One frame of numbers that are none leaves nothing in her; gone, she comes again as she came first.
+static void odd_frames()
+{
+	for (int k = 0; k < 4; ++k)
+	{
+		FromTheGame g(1, 0, 3);
+		g.run(3);
+		const astra_behaviour_facts was = g.f;
+		if (k == 0)
+			g.f.dt = NAN;
+		if (k == 1)
+			g.f.carried = 2, g.f.floor_x = g.f.floor_z = NAN;
+		if (k == 2)
+			g.f.carried = 1, g.f.floor_yaw = INFINITY;
+		const double clock = g.f.clock;
+		g.frame();
+		g.f = was, g.f.clock = clock + 1 / 30.0;
+		if (k == 3)
+		{
+			astra_behaviour_question q[32];
+			astra_behaviour_want w;
+			g.f.x += 5;
+			astra_behaviour_ask(g.b, &g.f, q, 32);
+			astra_behaviour_think(g.b, &w);
+			const astra_behaviour_went went{ NAN, NAN, NAN };
+			astra_behaviour_moved(g.b, &went, &g.her);
+		}
+		g.run(5);
+		CHECK(std::isfinite(g.her.x + g.her.y + g.her.z + g.her.yaw + g.her.speed) && g.her.placed && g.apart() < 5,
+			"odd frame %d: she is at %.1f %.1f %.1f, %.1f m off", k, g.her.x, g.her.y, g.her.z, g.apart());
+	}
+	for (uint32_t waits : { 0u, 1u })
+		for (bool again : { false, true })
+		{ // no room anywhere: how long till she comes all the same
+			FromTheGame g(waits, 0, 3);
+			if (again)
+				g.run(3), astra_behaviour_gone(g.b), g.her.placed = 0;
+			g.room = 0;
+			double t = 0;
+			for (; t < 30 && !g.her.placed; t += g.f.dt)
+				g.frame();
+			CHECK(waits ? t > 10 && t < 21 : t < 1, "waits %u, %s: she comes after %.1f s", waits, again ? "gone before" : "the first time", t);
+		}
+}
 
 /// Her rests through the C face: every kind of them, the game answering her lines at once, some frames late or never.
 static void rests_from_the_game()
@@ -1822,6 +1950,8 @@ int main()
 	sizes(cp, w3);
 	rests(cp, w3);
 	from_the_game();
+	put_where_asked();
+	odd_frames();
 	rests_from_the_game();
 	std::printf(g_fail ? "follow tests: %d bad\n" : "follow tests: ok, %d bad\n", g_fail);
 	return g_fail ? 1 : 0;
