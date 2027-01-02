@@ -4,7 +4,7 @@
 // the game's presented camera, hides her behind the game's surfaces (its depth buffer: reversed Z, as Unreal's),
 // matches the game's light and fog a little, and casts her shadow from her view from the sun when there is one.
 // Always enabled (annotation): AstraActive gates it, so the game passes through untouched while she isn't out.
-// Two places it runs (the add-on picks, AstraHdr says which): onto the presented picture (8-bit, sRGB), or - in an
+// Two places it runs (the add-on picks, AstraHdr says which): onto the presented picture (sRGB, or HDR: ToneShownAs), or - in an
 // Unreal game (its provider says so), when the add-on finds the game's tonemapper - into the game's HDR scene colour
 // right before it (linear, pre-exposed): her picture is mapped into the scene's light there (the tone functions
 // below), and the game's tone curve, grade, bloom and UI then apply to her as to its world. No texture here has mipmaps: ReShade makes them with a compute
@@ -1741,12 +1741,13 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 		return host4;
 	// where she is here (PS_HerAt), and how much of her shows and of her shadow lands, steadied (PS_MaskSteady)
 	const float4 at = tex2Dlod(sAstraHerAt, float4(uv, 0, 0));
+	const float3 host_shown = host_display(host); // once: it is long to compile
 	const float2 auv = at.xy;
 	const float za = at.z;
 	const float4 astra = at.w > 0.0 ? her_colour(auv) : 0.0;
 	if (DebugView == 1)
 	{
-		const float3 d = astra.a > 0.0 ? bands(za) : host_display(host) * 0.3;
+		const float3 d = astra.a > 0.0 ? bands(za) : host_shown * 0.3;
 		return float4(to_host(d), host4.a);
 	}
 	// Contact (a lab check of a hand laid on her, e.g. V petting her head): where the game draws something in front of
@@ -1756,7 +1757,7 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	// hand's outline is her hair through it (sunk in).
 	if (DebugView == 9)
 	{
-		float3 d = host_display(host) * 0.3;
+		float3 d = host_shown * 0.3;
 		if (astra.a > 0.0)
 		{
 			const float gap = za - game_depth(uv);
@@ -1766,7 +1767,7 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 				: gap < 0.06 ? float3(1.0, 1.0, 0.0)
 				: gap < 0.08 ? float3(0.0, 1.0, 0.0)
 				: gap < 0.12 ? float3(0.0, 1.0, 1.0)
-				: host_display(host);
+				: host_shown;
 		}
 		return float4(to_host(d), host4.a);
 	}
@@ -1788,7 +1789,8 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	// picture up to her white; the game's light past it is added back under her, and a pixel she does not touch is left
 	if (ToneShownAs > 0 && cover <= 0.0 && mask.y <= 0.0)
 		return host4;
-	float3 c = lit * astra.a * visible + host_display(host) * (1.0 - mask.y) * (1.0 - cover);
+	float over = (1.0 - mask.y) * (1.0 - cover);
+	float3 c = lit * astra.a * visible + host_shown * (1.0 - mask.y) * (1.0 - cover);
 #ifdef ASTRA_GAME_UI
 	// the game's UI back over her (the game composited it with its scene before she was drawn over that)
 	if (ASTRA_GAME_UI_ACTIVE && cover > 0.001)
@@ -1796,10 +1798,11 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 		const float4 ui = tex2D(sAstraGameUi, uv);
 		const float3 ui_rgb = pow(max(ui.rgb, 0.0), GameUiGamma) * GameUiStrength;
 		c = lerp(c, ui_rgb + c * saturate(1.0 - ui.a), saturate(cover));
+		over *= lerp(1.0, saturate(1.0 - ui.a), saturate(cover));
 	}
 #endif
 	if (ToneShownAs > 0)
-		return float4(shown_store(srgb_decode(c) + max(shown_linear(host) - 1.0, 0.0) * (1.0 - mask.y) * (1.0 - cover)), host4.a);
+		return float4(shown_store(srgb_decode(c) + max(shown_linear(host) - 1.0, 0.0) * over), host4.a);
 	return float4(saturate(c), host4.a);
 }
 

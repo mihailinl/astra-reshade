@@ -1448,8 +1448,8 @@ namespace layer
 		{
 			const color_space cs = swap->get_color_space();
 			g_shownAs = int(cs == color_space::scrgb ? tone::Shown::scrgb : cs == color_space::hdr10_pq ? tone::Shown::pq : tone::Shown::srgb);
-			static std::atomic<int> said{-1};
-			if (said.exchange(int(cs)) != int(cs))
+			static std::atomic<int> said{-1}, times{0};
+			if (said.exchange(int(cs)) != int(cs) && times++ < 20)
 				logf("layer: the game presents in colour space %u (1 sRGB, 2 scRGB, 3 HDR10, 4 HLG), format %u", uint32_t(cs),
 					swap->get_current_back_buffer().handle != 0 ? uint32_t(swap->get_device()->get_resource_desc(swap->get_current_back_buffer()).texture.format) : 0u);
 		}
