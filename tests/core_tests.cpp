@@ -1686,7 +1686,9 @@ static void test_pretone_rules()
 	CHECK(pretone_rules::choose(up).where == Where::upscaler);
 	up.hdr_output = true;
 	CHECK(pretone_rules::choose(up).where == Where::present);
-	up.hdr_output = false;
+	up.hdr_read = true;
+	CHECK(pretone_rules::choose(up).where == Where::upscaler);
+	up.hdr_output = up.hdr_read = false;
 	up.path_present = true;
 	CHECK(pretone_rules::choose(up).where == Where::present);
 	Facts seen; // an upscaler seen is no reason by itself: Unreal stays at its tonemapper, anything else at Present
@@ -1707,9 +1709,18 @@ static void test_pretone_rules()
 		red.path_present = true;
 		CHECK(pretone_rules::choose(red).where == Where::present);
 		red.path_present = false;
+		// HDR: into the upscaler's input as well - over the presented picture she is not in the frames the game's frame
+		// generation makes, and flickers. An encoding the curve is not measured from (HLG), or no upscaler: at Present
 		red.hdr_output = true;
 		CHECK(pretone_rules::choose(red).where == Where::present);
+		red.hdr_read = true;
+		CHECK(pretone_rules::choose(red).where == Where::upscaler);
+		red.upscaler_seen = false;
+		CHECK(pretone_rules::choose(red).where == Where::present);
 	}
+	hdr.hdr_read = true; // Unreal's tonemapper: the model of its curve is an SDR one
+	hdr.upscaler_seen = true;
+	CHECK(pretone_rules::choose(hdr).where == Where::present);
 
 	// frame generation: presents without a pass of hers show a picture that already holds her - never drawn over it again
 	{
@@ -2647,6 +2658,73 @@ static void test_tone_bend()
 		}
 }
 
+/// A game that presents HDR: her colours come out at an ordinary picture's brightness (her white at kHdrWhite), whatever the
+/// game's peak, its contrast and how it stores the picture. Read as an SDR picture, as it was, they do not.
+static void test_tone_hdr()
+{
+	std::vector<float> lut(size_t(tone::kLutN) * 2);
+	tone::fill_lut(lut.data());
+	const auto near_to = [](double a, double b, double by) { return std::abs(a - b) <= by; };
+	// the encodings: known points of ST 2084, and white keeps its colour through the primaries
+	CHECK(near_to(tone::pq_nits(0.5081), 100, 0.5) && near_to(tone::pq_nits(0.7518), 1000, 3) && near_to(tone::pq_nits(1.0), 10000, 1) && tone::pq_nits(0) == 0);
+	const auto pq = [](double nits) {
+		const double y = std::pow(std::clamp(nits / 10000, 0.0, 1.0), 0.1593017578125);
+		return std::pow((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y), 78.84375);
+	};
+	for (const tone::Shown as : {tone::Shown::pq, tone::Shown::scrgb})
+	{
+		const double v = as == tone::Shown::pq ? pq(tone::kHdrWhite) : tone::kHdrWhite / 80, stored[3] = {v, v, v};
+		double out[3];
+		tone::shown_linear(as, stored, out);
+		CHECK(near_to(out[0], 1, 1e-3) && near_to(out[1], 1, 1e-3) && near_to(out[2], 1, 1e-3));
+	}
+	for (const bool read : {true, false}) // the picture decoded, or its stored PQ values taken for sRGB ones
+	{
+		double worst = 0, jump = 0;
+		for (const double peak : {600.0, 1000.0, 4000.0})
+			for (const double contrast : {1.0, 1.2})
+				for (const bool bends : {false, true})
+				{
+					double exposure = 300;
+					const auto nits = [&](double x) { const double v = exposure * std::pow(x, contrast); return v * peak / (v + peak); };
+					std::mt19937 rng(5);
+					std::normal_distribution<double> gauss;
+					tone::Fit f;
+					f.hdr = read;
+					f.bends = bends;
+					double last[4] = {};
+					const double hers[4] = {0.93, 0.80, 0.60, 0.40};
+					for (int frame = 0; frame < 1200; ++frame)
+					{
+						const int view = frame / 300; // the street, a neon night, the street, the sky
+						const double middle[4] = {-2.5, -5.0, -2.5, 0.5}, wide[4] = {1.6, 2.0, 1.4, 1.2};
+						exposure += ((view == 1 ? 500 : 300) - exposure) * 0.02; // the game's eye
+						double pairs[500][2];
+						for (int i = 0; i < 500; ++i)
+						{
+							const bool her = i < 40 && f.known;
+							pairs[i][0] = her ? f.inverse(lut.data(), hers[i % 4]) : std::exp2(middle[view] + wide[view] * gauss(rng));
+							const double v = pq(nits(pairs[i][0]) * std::exp(0.1 * gauss(rng))), stored[3] = {v, v, v};
+							double out[3];
+							tone::shown_linear(read ? tone::Shown::pq : tone::Shown::srgb, stored, out);
+							pairs[i][1] = out[0];
+						}
+						f.frame(lut.data(), pairs, 500);
+						CHECK(!read || !f.known || f.share == 1.0); // the model is an SDR one: never mixed in
+						for (int c = 0; c < 4; ++c)
+						{
+							const double now = std::log2(nits(f.inverse(lut.data(), hers[c])) / (hers[c] * tone::kHdrWhite));
+							if (frame > 120)
+								worst = std::max(worst, std::abs(now)), jump = std::max(jump, std::abs(now - last[c]));
+							last[c] = now;
+						}
+					}
+				}
+		printf("tone: a game in HDR, its picture %s: her colours are off by %.2f stops at worst, %.3f from one frame to the next\n", read ? "decoded" : "taken for an SDR one", worst, jump);
+		CHECK(read ? worst < 0.5 && jump < 0.06 : worst > 1.0);
+	}
+}
+
 /// Her own bloom does not lead the measured curve astray. What she asks for past white is seen only as the game's bloom;
 /// it lightens the dark cells around her, the contrast fitted to them falls, and she asked for still more: she stood white
 /// and glowing (Cyberpunk 2077, its graphics high, the low sun on her). Two limits hold her: the game's white where the
@@ -2750,6 +2828,8 @@ static void test_tone_in_effect()
 	CHECK(std::regex_search(fx, m, std::regex(R"(ToneHerLight = ([0-9.]+);)")) && near(std::stod(m[1].str()), tone::Held::kHerLight, 1e-6));
 	CHECK(std::regex_search(fx, m, std::regex(R"(ToneLowerAge = ([0-9.]+);)")) && near(std::stod(m[1].str()), tone::Fit::kLowerAge, 1e-6));
 	CHECK(std::regex_search(fx, m, std::regex(R"(static const int ToneUnexpand\s*=\s*([0-9]+)\s*;)")) && std::stoi(m[1].str()) == tone::kUnexpand);
+	CHECK(std::regex_search(fx, std::regex(R"(uniform int ToneShownAs <[^>]*> = 0;)")) && fx.find("shown ? shown_linear(") != std::string::npos);
+	CHECK(std::regex_search(fx, m, std::regex(R"(ToneHdrWhite = ([0-9.]+);)")) && near(std::stod(m[1].str()), tone::kHdrWhite, 1e-6));
 	const size_t at = fx.find("float3 host_display(float3 c)");
 	CHECK(at != std::string::npos);
 	if (at != std::string::npos)
@@ -3945,6 +4025,7 @@ int main(int argc, char **argv)
 	test_tone_in_effect();
 	test_tone_fit();
 	test_tone_bend();
+	test_tone_hdr();
 	test_tone_own_bloom();
 	test_frame_meta();
 	test_upscaler_jitter();

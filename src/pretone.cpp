@@ -109,7 +109,7 @@ namespace pretone
 		void (*g_beginFrame)() = nullptr;
 		std::atomic<effect_runtime *> g_runtime{nullptr};
 		std::atomic<uint32_t> g_outW{0}, g_outH{0};
-		std::atomic<bool> g_hdrOutput{false};
+		std::atomic<bool> g_hdrOutput{false}, g_hdrRead{false};
 		std::atomic<uint64_t> g_presents{0}, g_drawnAt{~uint64_t(0)}, g_ranAt{~uint64_t(0)}, g_foundAt{~uint64_t(0)};
 		int g_path = 0;
 		std::string g_iniEngine; // [tone] Engine= of the launcher's ini
@@ -1560,6 +1560,7 @@ namespace pretone
 			f.declared = provider::state().engine();
 			f.ini = g_iniEngine;
 			f.hdr_output = g_hdrOutput;
+			f.hdr_read = g_hdrRead;
 			f.present_callback = provider::state().present_callback().fn != nullptr;
 			const pretone_rules::Choice c = pretone_rules::choose(f);
 			const bool before = c.where != pretone_rules::Where::present;
@@ -1685,13 +1686,15 @@ namespace pretone
 		{
 			const color_space cs = swap->get_color_space();
 			const bool hdr = cs != color_space::unknown && cs != color_space::srgb;
+			g_hdrRead = cs == color_space::scrgb || cs == color_space::hdr10_pq;
 			if (hdr != g_hdrOutput)
 			{
 				g_hdrOutput = hdr;
 				if (hdr && !g_loggedHdr)
 				{
 					g_loggedHdr = true;
-					logf("pretone: the game presents HDR (colour space %u): she is drawn at presentation, her colours not mapped to HDR", uint32_t(cs));
+					logf("pretone: the game presents HDR (colour space %u): drawn at presentation, her colours are not mapped to it; into an "
+						 "upscaler's input they are", uint32_t(cs));
 				}
 			}
 		}

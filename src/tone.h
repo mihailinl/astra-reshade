@@ -249,6 +249,44 @@ namespace tone
 		return c <= 0.0031308 ? c * 12.92 : 1.055 * std::pow(c, 1.0 / 2.4) - 0.055;
 	}
 
+	/// How the picture a game presents is stored (the effect's ToneShownAs): what the curve is measured from.
+	enum class Shown : int
+	{
+		srgb = 0,
+		scrgb = 1, // linear, sRGB primaries, 1 = 80 nits
+		pq = 2,    // HDR10: BT.2020 primaries, SMPTE ST 2084
+	};
+	/// The white an ordinary picture has on an HDR screen, nits (BT.2408): her white. Brighter is the game's highlights.
+	constexpr double kHdrWhite = 203.0;
+
+	inline double pq_nits(double v)
+	{
+		const double p = std::pow(std::clamp(v, 0.0, 1.0), 1.0 / 78.84375);
+		return 10000.0 * std::pow(std::max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), 1.0 / 0.1593017578125);
+	}
+
+	/// The presented picture as stored -> linear, sRGB primaries, 1 her white: past it in HDR only (the effect's shown_linear).
+	inline void shown_linear(Shown as, const double stored[3], double out[3])
+	{
+		if (as == Shown::scrgb)
+		{
+			for (int i = 0; i < 3; ++i)
+				out[i] = std::max(stored[i], 0.0) * 80.0 / kHdrWhite;
+			return;
+		}
+		if (as == Shown::srgb)
+		{
+			for (int i = 0; i < 3; ++i)
+				out[i] = srgb_decode(stored[i]);
+			return;
+		}
+		constexpr M3 to709 = {{{1.660491, -0.587641, -0.072850}, {-0.124550, 1.132900, -0.008349}, {-0.018151, -0.100579, 1.118730}}};
+		const double wide[3] = {pq_nits(stored[0]) / kHdrWhite, pq_nits(stored[1]) / kHdrWhite, pq_nits(stored[2]) / kHdrWhite};
+		apply(to709, wide, out);
+		for (int i = 0; i < 3; ++i)
+			out[i] = std::max(out[i], 0.0);
+	}
+
 	/// The blue correction's matrices in AP1 (BlueCorrectAP1 and its inverse).
 	inline M3 blue_ap1()
 	{
@@ -428,6 +466,9 @@ namespace tone
 		static constexpr double kIsWhite = 0.93, kWhiteAge = 120, kLowerAge = 600;
 		double white = 1e9;
 		bool limits = true; // the effect's ToneWhiteOn
+		// the game presents HDR: nothing bends over at her white there, so the line is fitted to the shown value itself,
+		// not to the film curve's input for it (that asks many times the light her light colours need)
+		bool hdr = false;
 
 		/// One frame's pairs, luma each.
 		void frame(const float *lut, const double (*pairs)[2], int count)
@@ -461,11 +502,13 @@ namespace tone
 		/// The shown value (linear) -> the scene's.
 		double inverse(const float *lut, double d) const
 		{
-			const double u = curve_inverse_from_lut(lut, float(std::min(d, 0.985)));
+			const double u = input_for(lut, std::min(d, 0.985));
 			return d > 1e-6 ? std::exp2(std::min(kMid + (unbent(std::log2(std::max(u, 1e-9))) - at) / std::max(contrast, 0.1), limits ? white : 1e9)) : 0.0;
 		}
 
 	private:
+		double input_for(const float *lut, double shown) const { return hdr ? shown : double(curve_inverse_from_lut(lut, float(shown))); }
+
 		double unbent(double u) const
 		{
 			const double past = u - kBendFrom;
@@ -481,7 +524,7 @@ namespace tone
 					continue;
 				const double q = std::exp(-age[b] / 40) * std::clamp(y[b] / 0.05, 0.0, 1.0) * std::clamp((0.93 - y[b]) / 0.08, 0.0, 1.0);
 				const double x = kLo + (b + 0.5) * kStep - kMid;
-				const double shown = std::log2(std::max(double(curve_inverse_from_lut(lut, float(std::min(y[b], 0.95)))), 1e-9));
+				const double shown = std::log2(std::max(input_for(lut, std::min(y[b], 0.95)), 1e-9));
 				const double u = unbent(shown);
 				const double l = at + contrast * x, past = std::max(l - kBendFrom, 0.0);
 				over += q * (shown - l) * past * past, square += q * past * past * past * past;
@@ -495,7 +538,7 @@ namespace tone
 				bend += (std::clamp(over / std::max(square, 1e-3), 0.0, kBendMax) - bend) * 0.05 * square / (square + 1);
 			at += (mu - k * mx - at) * (known ? kLearn : 1.0);
 			contrast += (k - contrast) * (known ? 0.03 : 1.0);
-			share = known ? std::min(share + 1.0 / kShare, 1.0) : 0.0;
+			share = hdr ? 1.0 : known ? std::min(share + 1.0 / kShare, 1.0) : 0.0;
 			known = true;
 		}
 	};

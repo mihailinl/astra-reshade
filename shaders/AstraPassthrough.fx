@@ -694,6 +694,9 @@ uniform float3 ToneInvIn2 < hidden = true; > = float3(0.0, 0.0, 1.0);
 uniform float3 ToneLuma < hidden = true; > = float3(0.2722287, 0.6740818, 0.0536895);
 // the table's y max, its log10 range, and ExpandGamut
 uniform float4 ToneLut < hidden = true; > = float4(1.035, -8.0, 3.0, 1.0);
+// how the picture the game presents is stored (tone::Shown): 0 sRGB, 1 scRGB, 2 HDR10 (PQ)
+uniform int ToneShownAs < hidden = true; > = 0;
+static const float ToneHdrWhite = 203.0; // her white on an HDR screen, nits (tone::kHdrWhite)
 static const int ToneUnexpand = 6; // tone::kUnexpand (tests/core_tests.cpp checks they match)
 
 float3 tone_mul(float3 r0, float3 r1, float3 r2, float3 v)
@@ -742,6 +745,33 @@ float3 srgb_encode(float3 c)
 {
 	c = saturate(c);
 	return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+}
+
+/// The picture the game presents, as stored -> linear, sRGB primaries, 1 her white: past it in HDR only (tone::shown_linear).
+float3 shown_linear(float3 c)
+{
+	if (ToneShownAs == 1)
+		return max(c, 0.0) * 80.0 / ToneHdrWhite;
+	if (ToneShownAs == 2)
+	{
+		const float3 p = pow(saturate(c), 1.0 / 78.84375);
+		const float3 n = 10000.0 / ToneHdrWhite * pow(max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), 1.0 / 0.1593017578125);
+		return max(float3(dot(n, float3(1.660491, -0.587641, -0.072850)), dot(n, float3(-0.124550, 1.132900, -0.008349)),
+			dot(n, float3(-0.018151, -0.100579, 1.118730))), 0.0);
+	}
+	return srgb_decode(c);
+}
+
+/// What the fitted line gives for a shown value, and back: the film curve's input; the value itself where the game presents
+/// HDR, whose curve does not bend over at her white (tone::Fit::hdr).
+float tone_input_for(float shown)
+{
+	return ToneShownAs > 0 ? shown : tone_curve_inverse(shown);
+}
+
+float tone_shown_for(float input)
+{
+	return ToneShownAs > 0 ? input : tone_curve(input);
 }
 
 // ---- the game's tone curve MEASURED (her pass into the upscaler's input) -----------------------------------------------
@@ -831,11 +861,11 @@ float3 tone_measured_forward(float3 c)
 	const float3 l = fit.x + fit.y * (log2(max(c, 1e-12)) - ToneMid);
 	const float bend = tone_bend();
 	const float3 u = exp2(float3(tone_bent(l.x, bend), tone_bent(l.y, bend), tone_bent(l.z, bend)));
-	return saturate(float3(tone_curve(u.x), tone_curve(u.y), tone_curve(u.z)));
+	return saturate(float3(tone_shown_for(u.x), tone_shown_for(u.y), tone_shown_for(u.z)));
 }
 
 /// How much of what is used is measured, the rest the model of an ACES curve: she goes from one to the other over
-/// kShare frames once the fit is known, not in one.
+/// kShare frames once the fit is known, not in one. In HDR at once: the model is of an SDR screen's curve.
 static const float kShare = 40.0;
 float tone_share()
 {
@@ -853,7 +883,7 @@ float3 tone_measured_inverse(float3 d)
 {
 	const float2 fit = tex2Dfetch(sAstraToneCurve, int2(TONE_BINS, 0)).rg;
 	const float3 e = min(d, ToneWhite);
-	const float3 u = float3(tone_curve_inverse(e.x), tone_curve_inverse(e.y), tone_curve_inverse(e.z));
+	const float3 u = float3(tone_input_for(e.x), tone_input_for(e.y), tone_input_for(e.z));
 	const float3 v = log2(max(u, 1e-9));
 	const float bend = tone_bend();
 	const float3 l = float3(tone_unbent(v.x, bend), tone_unbent(v.y, bend), tone_unbent(v.z, bend));
@@ -1442,7 +1472,7 @@ float4 tone_cell(bool shown, float2 uv)
 	[unroll] for (int i = 0; i < 4; ++i)
 	{
 		const float2 at = uv + (float2(i & 1, i >> 1) - 0.5) * px;
-		const float3 c = shown ? srgb_decode(tex2Dlod(sAstraShown, float4(at, 0, 0)).rgb) : tex2Dlod(ReShade::BackBuffer, float4(at, 0, 0)).rgb;
+		const float3 c = shown ? shown_linear(tex2Dlod(sAstraShown, float4(at, 0, 0)).rgb) : tex2Dlod(ReShade::BackBuffer, float4(at, 0, 0)).rgb;
 		sum += c;
 		const float l = luma(c);
 		lo = min(lo, l);
@@ -1515,7 +1545,7 @@ float4 tone_fit(float4 prev)
 	{
 		const float4 v = tex2Dfetch(sAstraToneCurvePrev, int2(b, 0));
 		const float q = v.r > 1e-6 ? exp(-v.w / 40.0) * saturate(v.r / 0.05) * saturate((0.93 - v.r) / 0.08) : 0.0;
-		const float x = ToneLo + (b + 0.5) * ToneStep - ToneMid, shown = log2(max(tone_curve_inverse(min(v.r, 0.95)), 1e-9));
+		const float x = ToneLo + (b + 0.5) * ToneStep - ToneMid, shown = log2(max(tone_input_for(min(v.r, 0.95)), 1e-9));
 		const float u = tone_unbent(shown, bend);
 		w += q, wx += q * x, wu += q * u, wxx += q * x * x, wxu += q * x * u;
 		n += step(0.05, q);
@@ -1528,7 +1558,7 @@ float4 tone_fit(float4 prev)
 	const float k = clamp((wxu - w * mx * mu + ToneHold) / (wxx - w * mx * mx + ToneHold), 0.7, 1.7);
 	const float at = mu - k * mx;
 	const float bent = ToneBendOn ? lerp(bend, clamp(over / max(square, 1e-3), 0.0, ToneBendMax), 0.05 * square / (square + 1.0)) : 0.0;
-	return prev.b < 0.5 ? float4(at, k, 1.0, 0.0) : float4(lerp(prev.r, at, ToneLearn), lerp(prev.g, k, 0.03), 1.0 + bent, min(prev.a + 1.0 / kShare, 1.0));
+	return prev.b < 0.5 ? float4(at, k, 1.0, ToneShownAs > 0 ? 1.0 : 0.0) : float4(lerp(prev.r, at, ToneLearn), lerp(prev.g, k, 0.03), 1.0 + bent, min(prev.a + 1.0 / kShare, 1.0));
 }
 
 /// How much of her light is taken back (log2, never above 0), whatever the curve says: she herself, as the game shows her,

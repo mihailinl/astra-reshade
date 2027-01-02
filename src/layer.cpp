@@ -106,6 +106,7 @@ namespace layer
 		// pass (AstraToneHdr) at the next one. g_inputRan: a pass into the input ran since the last Present; g_shownPair:
 		// the copy holds the picture of the frame whose scene colour that pass sampled
 		Layer g_shown;
+		std::atomic<int> g_shownAs{0}; // how that picture is stored (tone::Shown)
 		resource_desc g_shownDesc;
 		bool g_inputRan = false, g_shownPair = false, g_shownBind = false, g_shownFailSaid = false;
 		std::atomic<unsigned long long> g_tonePairs{0}; // passes the game's tone curve was measured at
@@ -387,6 +388,8 @@ namespace layer
 			for (const tone::Uniform &x : u)
 				set_float3(runtime, x.name, x.v[0], x.v[1], x.v[2]);
 			set_float4(runtime, "ToneLut", shape[0], shape[1], shape[2], shape[3]);
+			if (const effect_uniform_variable v = runtime->find_uniform_variable(kEffect, "ToneShownAs"); v.handle != 0)
+				runtime->set_uniform_value_int(v, g_shownAs);
 		}
 
 		/// On the present thread: through ReShade's immediate command list (as ReShade uploads its own textures - out of
@@ -1457,6 +1460,8 @@ namespace layer
 		const resource bb = swap->get_current_back_buffer();
 		if (bb.handle == 0)
 			return;
+		const color_space cs = swap->get_color_space();
+		g_shownAs = int(cs == color_space::scrgb ? tone::Shown::scrgb : cs == color_space::hdr10_pq ? tone::Shown::pq : tone::Shown::srgb);
 		const resource_desc d = dev->get_resource_desc(bb);
 		const format typeless = format_to_typeless(d.texture.format);
 		const format typed = format_to_default_typed(typeless, 0); // the values as stored (an sRGB picture stays encoded)

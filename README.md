@@ -43,7 +43,7 @@ picture is mapped into the scene's
 light by inverting **Unreal's default** tonemapping (`src/tone.h`: its film curve, desaturations, blue correction and
 gamut expansion; a game's own film settings or colour LUT are not read - `[tone] Exposure` in the `-AstraConfig` ini,
 the overlay's "her exposure", trims her). Every other game - Death Stranding, a Unity game, a provider that reads its
-camera at presentation - and no tonemapper found, HDR output, another API or `[tone] Path=present`: at Present,
+camera at presentation - and no tonemapper found, HDR output (but for the upscaler's input, below), another API or `[tone] Path=present`: at Present,
 exactly as before pretone (its command-stream hooks return at once). Not quite "as before" in one case: a frame whose
 pass at the tonemapper could not draw because ReShade was still compiling the effects for the scene colour has NO
 effects at all (ReShade has marked the frame's effects drawn); after such a frame the Present path is held for a
@@ -62,7 +62,9 @@ copied in step through the game's list (`ASTRAINPUTDEPTH`); the upscaler does th
 goes into the scene's light through the game's tone curve MEASURED from the game itself: scene colour cells (her own
 pixels included) paired with the picture the game then presents (`ASTRASHOWN`, copied at Present), by their luma: an
 exposure and a contrast of the film curve, fitted to all the pairs at once and eased. The game's grade tints her as it
-tints everything. Frames the game generates (DLSS-G) hold her already and are left alone. The `pretone:`
+tints everything. Frames the game generates (DLSS-G) hold her already and are left alone. The same where the game
+presents HDR (scRGB or HDR10): the presented picture is decoded before the curve is measured (`ToneShownAs`), her white
+comes out at 203 nits; in an encoding not read (HLG) she is drawn at Present. Not yet seen on an HDR screen. The `pretone:`
 line every 30 s says how many frames went each way: `N drawn before the upscaler, 0 at presentation, N generated` is
 right, any steady count at presentation is not. Not yet: the frame's own camera (hers is a frame older). Measured 2026-12-08 (W3 5.02, DLSS Quality, 2560x1440, 30 s each, the
 `pace:` log line): 122 fps with her against 119 at Present, 1 % lows 85-88 fps against 68-70.
