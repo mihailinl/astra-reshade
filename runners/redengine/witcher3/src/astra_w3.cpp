@@ -956,8 +956,10 @@ void frame()
 			sky_eased = sky;
 		else
 			sky_eased += (sky - sky_eased) * std::min(1.0, dt / 20.0);
-		const astra::sun::Light l =
+		astra::sun::Light l =
 			astra::sun::light_at(g_set.sun_path, g_set.sun_marks, hour, sky_eased, in_sun, g_set.moon_shadow != 0);
+		if (l.moon && indoors)
+			l.intensity = 0.0f; // a room is its candles', not the night's
 		float toward[3];
 		to_gl(l.toward[0], l.toward[1], l.toward[2], toward);
 		g_addon.light(toward, l.color, l.intensity, l.visible);

@@ -22,6 +22,8 @@ struct Wall
 {
 	double x0, y0, x1, y1;
 };
+constexpr uint32_t WAY_EVERY_MS = 100; // how often Cyberpunk looks for her way (its core.cpp)
+
 struct Route
 {
 	std::vector<std::vector<double>> go;
@@ -82,6 +84,7 @@ struct Library
 		{
 			astra_behaviour_game g{};
 			g.top_speed = p.max_speed, g.over = p.over, g.run_off = p.run_off, g.calm = p.calm, g.jog = p.jog, g.roam_radius = p.roam_radius;
+			g.way_every_ms = WAY_EVERY_MS;
 			g.chance = chance;
 			b = astra_behaviour_new(&g);
 		}
@@ -186,6 +189,7 @@ int main(int argc, char **argv)
 			Motion m;
 			const Walls walls{ routes[r].walls, witcher };
 			Asks asks;
+			asks.way_every = WAY_EVERY_MS;
 			Library lib;
 			lib.late = late;
 			Script script;

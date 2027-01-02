@@ -1369,17 +1369,21 @@ static void test_light_rules()
 	CHECK(std::fabs(light_rules::over_horizon(0.0f) - 0.5f) < 1e-6f);
 	l.toward[1] = -0.8f;
 	CHECK(light_rules::light_json(&l) == light_rules::light_json(nullptr));
-	// by the moon the even light is the moon's, as bright as before; only where the moon reaches her, and never by day
+	// by the moon the even light is the moon's, as bright as before; in the shade of a tree too, and never by day
 	provider::Light moon;
-	moon.color[0] = 0.62f, moon.color[1] = 0.72f, moon.color[2] = 1.0f;
+	moon.color[0] = 0.36f, moon.color[1] = 0.70f, moon.color[2] = 1.0f;
 	moon.intensity = 0.25f, moon.visible = 1.0f;
 	float e[3];
 	light_rules::even_colour(&moon, 1.0f, e);
-	CHECK(e[2] > 1.3f && e[0] < 0.9f && std::fabs(0.2126f * e[0] + 0.7152f * e[1] + 0.0722f * e[2] - 1.0f) < 0.01f);
+	CHECK(e[2] > 1.3f && e[0] < 0.6f && e[1] > 1.0f && std::fabs(0.2126f * e[0] + 0.7152f * e[1] + 0.0722f * e[2] - 1.0f) < 0.01f);
 	const auto white = [&e] { return e[0] == 1.0f && e[1] == 1.0f && e[2] == 1.0f; };
+	const float open = e[0];
 	moon.visible = 0.0f;
 	light_rules::even_colour(&moon, 1.0f, e);
-	CHECK(white()); // under a roof
+	CHECK(e[0] == open); // behind a tree the night is as blue
+	moon.intensity = 0.0f;
+	light_rules::even_colour(&moon, 1.0f, e);
+	CHECK(white()); // under a roof, or in a city's light
 	moon.visible = 1.0f, moon.intensity = 1.0f;
 	light_rules::even_colour(&moon, 1.0f, e);
 	CHECK(white()); // a cold day

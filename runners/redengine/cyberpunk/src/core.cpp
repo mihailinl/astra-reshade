@@ -41,6 +41,7 @@
 #include "../../common/feet_ground.hpp"
 #include "../../common/follow.hpp"
 #include "../../common/asks.hpp"
+#include "../../common/floor_line.hpp"
 #include "../../common/rest_places.hpp"
 #include "../../common/health_rules.hpp"
 #include "../../common/link_facts.hpp"
@@ -596,7 +597,12 @@ astra::follow::PuffsSeen g_puffs; // her teleport's puffs the engine was told of
 double g_ground = NAN;
 ULONGLONG g_ground_at = 0;
 astra::follow::Motion g_motion;
-astra::follow::Asks g_asks; // her spot, her way: what the game is asked and when
+astra::follow::Asks g_asks = [] // her spot, her way: what the game is asked and when
+{
+	astra::follow::Asks a;
+	a.way_every = 100; // ms: a search takes 0.1 ms here, and at a run 200 is most of a metre
+	return a;
+}();
 ULONGLONG g_status_at = 0;
 // The tick's clock (seconds) last tick: the game's simulation time, else the performance counter (tick_clock).
 double g_last_clock = -1;
@@ -959,10 +965,36 @@ bool car_at(IScriptable *sq, double x, double y, double z, double round = 0.3)
 	return false;
 }
 
+// The highest floor at (x, y) between two heights, for common/floor_line.hpp.
+struct Floor
+{
+	IScriptable *sq;
+
+	double operator()(double x, double y, double top, double bottom) const
+	{
+		Vector4 a{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(top), 1.0f };
+		Vector4 b{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(bottom), 1.0f };
+		double best = NAN;
+		for (const char *name : { "Static", "Terrain" })
+		{
+			CName group(name);
+			bool static_only = true, dynamic_only = false, hit = false;
+			alignas(16) uint8_t res[0x80]{};
+			if (!invoke(sq, g_b.raycast, &hit, { &a, &b, &group, res, &static_only, &dynamic_only }) || !hit)
+				continue;
+			const double z = reinterpret_cast<const Vector3 *>(res)->Z;
+			if (std::isnan(best) || z > best)
+				best = z;
+		}
+		return best;
+	}
+};
+
 // Is the straight way from (x0, y0, z0) to (x1, y1, z1) clear for her? Two rays along it, at her knees and her chest
 // above each end's feet (so a ray climbs a stair or a slope with her), through the Static group (walls, fences, a
 // lamp post) and the Vehicle group (a parked car: the navmesh runs on under it, so only a ray sees it). The Terrain
-// group is left out: a rise of the ground between is not a wall.
+// group is left out: a rise of the ground between is not a wall. And the floor goes on along it (common/floor_line.hpp):
+// no ray of these two meets a roof's edge.
 bool line_clear(IScriptable *sq, double x0, double y0, double z0, double x1, double y1, double z1)
 {
 	if (!sq || !g_b.raycast)
@@ -986,7 +1018,7 @@ bool line_clear(IScriptable *sq, double x0, double y0, double z0, double x1, dou
 				return false;
 		}
 	}
-	return true;
+	return astra::follow::floor_goes_on(x0, y0, z0, x1, y1, Floor{ sq });
 }
 
 // What a line of hers meets (common/rest_places.hpp): her floor is the Static and Terrain groups, what is in her way the
@@ -4121,7 +4153,14 @@ void tick()
 		if (g_her.placed && g_pet.phase != Pet::Phase::None)
 			g_her.vx = g_her.vy = g_her.speed = 0;
 		else if (!g_her.placed || (g_set.follow && !photo))
-			astra::follow::step(g_her, p, g_motion, dt, g_ground);
+			astra::follow::step(g_her, p, dt, g_ground, [&](double x, double y) {
+				const bool edge = sq && g_b.raycast && g_set.paths && astra::follow::at_edge(g_her.x, g_her.y, g_her.z, x, y, Floor{ sq });
+				static bool was = false;
+				if (edge && !was)
+					logf("she stops at an edge at (%.2f %.2f %.2f)", g_her.x, g_her.y, g_her.z);
+				was = edge;
+				return edge;
+			});
 	}
 	// ...but she poses for the photographer: she turns to its camera while the photo mode puts it in place (live
 	// 2026-12-08: facing V, she showed the photo mode her back; and its drone flies from V's eye to a spot before him in

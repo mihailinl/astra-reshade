@@ -90,7 +90,7 @@ python3 "$HERE/tests/walk_routes.py" "Cyberpunk 2077" "$OUT/walk_cyberpunk.txt"
 "$OUT/walk_routes" cyberpunk "$OUT/routes.txt" "$OUT/walk_library.txt" 10 library
 cmp "$OUT/walk_cyberpunk.txt" "$OUT/walk_library.txt"
 "$OUT/walk_routes" cyberpunk "$OUT/routes.txt" "$OUT/walk_library.txt" 10 library 3
-python3 "$HERE/tests/walk_routes.py" "Cyberpunk 2077" "$OUT/walk_library.txt"
+python3 "$HERE/tests/walk_routes.py" "The library, 3 frames late" "$OUT/walk_library.txt"
 "$OUT/walk_routes" witcher3 "$OUT/routes.txt" "$OUT/walk_witcher3.txt"
 python3 "$HERE/tests/walk_routes.py" "The Witcher 3" "$OUT/walk_witcher3.txt"
 "$HERE/tools/fxcheck.sh"

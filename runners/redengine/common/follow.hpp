@@ -54,6 +54,7 @@ constexpr double SEE_TAU = 0.2;   // s: his position as she walks with him - led
                                   // wobbled 27 °/s rms beside a walker in the model, follow_sim)
 constexpr double RUN_OFF = 2.5;   // m/s: he runs off - she comes along at once, not only once he is follow_start away
 constexpr double SPEED_TAU = 0.6; // s: the speed she wants is closed over about this long
+constexpr double WAY_BRAKE = 14.0; // m/s²: ...and before a way point her arc would miss: round a gate's post, not through it
 constexpr double LATERAL = 4.0;   // m/s²: a turn at speed is an arc - her heading turns at most LATERAL / speed...
 constexpr double TURN_MAX = 4.0;  // rad/s: ...and at most this (from a stand, she turns on the spot)
 constexpr double PACE_TAU = 0.35; // s: his pace as she paces him - the SAMPLE_EVERY steps eased in (a step every
@@ -156,6 +157,7 @@ struct Player
 	// fence, a wall, a car - and the point she heads for instead (a point of his trail, a corner around it): find_way
 	bool has_way = false;
 	double way_x = 0, way_y = 0;
+	bool way_back = false; // it leads back the way she came: she stops at once, and coasts no farther into what is there
 	// ...or that no way there was found for STUCK_TIME: she is put at her goal (as a game's companions are) rather than
 	// walking through it; a stroll just ends
 	bool way_stuck = false;
@@ -276,6 +278,7 @@ struct Trail
 	static constexpr double LEVEL = 0.5;   // m: ...on the ground he left, or a step off it
 	double x[MAX] = {}, y[MAX] = {}, z[MAX] = {};
 	int n = 0, head = 0; // head: where the next point goes
+	int laid = 0;        // how many he has left in all
 	bool off = false;    // he is off the ground
 	double still = 0, was_x = 0, was_y = 0, was_z = 0;
 
@@ -307,7 +310,7 @@ struct Trail
 		}
 		was_x = px, was_y = py, was_z = pz;
 		x[head] = px, y[head] = py, z[head] = pz;
-		head = (head + 1) % MAX;
+		head = (head + 1) % MAX, ++laid;
 		n = std::min(n + 1, MAX);
 	}
 	/// The i-th point back from the newest (0: the newest).
@@ -325,6 +328,8 @@ enum class Way
 	Around,   // it is not: (wx, wy) is the next point of a way around
 	None,     // no way around was found
 };
+
+constexpr double ON_TRAIL = 0.5; // m: this near a point of his trail she is on it
 
 /// Her way from (hx, hy, hz) to her goal (gx, gy, gz), for a game that can only say whether ONE straight line is clear
 /// (`clear(x0, y0, z0, x1, y1, z1)`: a navmesh line test, rays at her knees and chest). The newest point of his trail
@@ -345,9 +350,18 @@ inline Way find_way(double hx, double hy, double hz, double gx, double gy, doubl
 		return Way::Around;
 	}
 	// his trail, newest first (the newest she sees is the furthest along); every other point, past the ones she is on.
-	// A share of the budget: a full trail none of which she sees must leave the corners theirs
-	int of_trail = budget / 4;
-	for (int i = 0; i < trail.n && of_trail > 0; i += 2)
+	// A share of the budget: a full trail none of which she sees must leave the corners theirs.
+	// On his trail herself she goes on along it: the next points one by one (at a gate's post the second one was hidden,
+	// and she went back to one behind her, to and fro), and the ones he left before it are behind her
+	int of_trail = budget / 4, on = trail.n;
+	for (int i = trail.n - 1; i >= 0; --i)
+	{
+		double tx, ty, tz;
+		trail.at(i, tx, ty, tz);
+		if (std::hypot(tx - hx, ty - hy) < ON_TRAIL && std::fabs(tz - hz) < 1)
+			on = i;
+	}
+	for (int i = 0; i < on && of_trail > 0; i += on - i <= 4 ? 1 : 2)
 	{
 		double tx, ty, tz;
 		trail.at(i, tx, ty, tz);
@@ -1483,8 +1497,10 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 						if (s.round_turned && s.round_for <= ROUND_LOOK)
 							sp = 0;
 						turned = s.round_by * round;
-						gx = s.x + std::cos(to_him + turned) * std::min(left, ROUND_STEP);
-						gy = s.y + std::sin(to_him + turned) * std::min(left, ROUND_STEP);
+						// up to his side: a step ahead of her only, she never saw the fence between him and her
+						const double step = std::min(left, std::max(ROUND_STEP, flat * std::cos(round)));
+						gx = s.x + std::cos(to_him + turned) * step;
+						gy = s.y + std::sin(to_him + turned) * step;
 					}
 					else
 						s.round_by = 0;
@@ -1590,17 +1606,27 @@ inline Want think(Her &s, const Player &p, double dt, double ground = NAN)
 	// the straight way is blocked (a fence, a car): she heads for the game's way point instead, as fast as she wanted
 	// to go, never past it (no way found: the point is where she stands, and she waits)
 	double reach = 1e9;
-	if (p.has_way && !felt_way && (wx != 0 || wy != 0))
+	if (p.has_way && !felt_way)
 	{
 		const double dx = p.way_x - s.x, dy = p.way_y - s.y, d = std::hypot(dx, dy);
-		const double w = std::hypot(wx, wy);
-		if (d > 1e-3)
-			wx = dx / d * w, wy = dy / d * w, reach = d;
+		const double ahead = std::cos(s.heading) * dx + std::sin(s.heading) * dy;
+		if (const double w = std::hypot(wx, wy); w > 0)
+		{
+			if (d > 1e-3)
+				wx = dx / d * w, wy = dy / d * w, reach = d;
+			else
+				wx = wy = 0, reach = 0; // no way: she waits where she stands
+		}
+		// ...at once, or before she turns back: no coasting on into what blocks her, halting beside him neither
+		if (d <= 1e-3 || (p.way_back && ahead < 0))
+			s.speed = 0, s.acc = 0;
 		else
 		{
-			// no way: she stops where she stands and waits, at once - no coasting on into what blocks her
-			wx = wy = 0, reach = 0;
-			s.speed = 0, s.acc = 0;
+			// a point inside the circle she turns in at this speed (a little wider than that: she is not on it yet): she
+			// brakes, or her arc goes through what it leads round
+			const double aside = std::sqrt(std::max(0.0, d * d - ahead * ahead)), across = 2 * s.speed * s.speed / LATERAL;
+			if ((ahead < 0 ? 1.6 : 0.6) * d * d < across * aside)
+				s.speed = std::max(0.0, s.speed - WAY_BRAKE * dt), s.acc = std::min(s.acc, 0.0);
 		}
 	}
 
@@ -1696,14 +1722,21 @@ inline void moved(Her &s, const Player &p, const Want &w, double x, double y, do
 }
 
 /// Both, for a game with nothing to sweep her against: she goes as far as she wants, on the ground it knows under her.
-inline void step(Her &s, const Player &p, const Motion &, double dt, double ground = NAN)
+/// `stops(x, y)`: her step (x, y) of this frame would take her over an edge: she stays where she is.
+template <class Stops> inline void step(Her &s, const Player &p, double dt, double ground, Stops stops)
 {
 	dt = std::min(dt, 0.1);
 	const Want w = think(s, p, dt, ground);
 	if (!w.moves)
 		return;
-	moved(s, p, w, w.x, w.y, dt);
+	const bool stopped = stops(w.x, w.y);
+	moved(s, p, w, stopped ? 0 : w.x, stopped ? 0 : w.y, dt);
 	s.z += ((std::isnan(ground) ? p.z : ground) - s.z) * std::min(1.0, dt * 8);
+}
+
+inline void step(Her &s, const Player &p, const Motion &, double dt, double ground = NAN)
+{
+	step(s, p, dt, ground, [](double, double) { return false; });
 }
 
 // ---- her size as the player set it (astra_provider_size): 0.5 to 2 ----

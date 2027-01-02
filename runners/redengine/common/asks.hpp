@@ -17,6 +17,8 @@ namespace astra::follow
 {
 constexpr uint64_t SPOT_EVERY = 250; // ms: her spot, and what she stands in, four times a second...
 constexpr uint64_t WAY_EVERY = 200;  // ...her way five times (a game that answers cheaply may be asked more often)...
+constexpr double ROUND_TIME = 5.0;   // s: ...he stands, and coming along she gets no nearer him for this long: put too...
+constexpr double ROUND_FAR = 5.0;    // m: ...unless she is about with him already
 constexpr double WAY_MOVED = 1.0;    // m: ...and at once when she heads somewhere else
 
 /// What she stands in.
@@ -88,12 +90,18 @@ struct Asks
 private:
 	static bool on_way(const Her &s) { return std::hypot(s.goal_x - s.x, s.goal_y - s.y) > 0.3; }
 
-	uint64_t spot_at = 0, way_at = 0, stuck_since = 0;
+	uint64_t spot_at = 0, way_at = 0, stuck_since = 0, onward_at = 0;
+	int laid = 0;         // his trail, and how near she came, when she last got on
+	double nearest = 0;
 	int put = -1; // how often she had vanished and been put elsewhere when her spot was asked about
 	bool taken = false, blocked = false, has_out = false, out_blocked = false;
 	double free_x = 0, free_y = 0, out_x = 0, out_y = 0;
 	Way way = Way::Straight, told = Way::Straight;
 	double way_x = 0, way_y = 0, to_x = 0, to_y = 0; // the point she goes by, and the goal it leads to
+	bool has_open = false; // she had a way from (open_x, open_y), and has walked no farther than BACK from there
+	double open_x = 0, open_y = 0;
+	int open_put = -1;
+	static constexpr double BACK = 2.5; // m: at a run she is this far on before a late answer comes
 
 	void note(Note::What what, double x = 0, double y = 0, double x1 = 0, double y1 = 0)
 	{
@@ -152,7 +160,8 @@ private:
 	}
 
 	/// Her way to her goal (where step() headed her last frame): straight if clear, else around - his trail, a corner.
-	/// None: she waits where she is, and after STUCK_TIME of it she is put at her spot, never walked through a car.
+	/// None: she steps back to where she had one (tell_way) or waits, and after STUCK_TIME of it she is put at her spot,
+	/// never walked through a car.
 	template <class Clear> void ask_way(const Her &s, Player &p, uint64_t now_ms, Clear clear)
 	{
 		if (!on_way(s))
@@ -171,15 +180,20 @@ private:
 					note(way == Way::None ? Note::WayNone : Note::WayStraight, to_x, to_y, s.x, s.y);
 			}
 			if (way != Way::None)
-				stuck_since = 0;
+				stuck_since = 0, has_open = true, open_x = s.x, open_y = s.y, open_put = placings(s);
 			else if (!stuck_since)
 				stuck_since = now_ms;
 		}
+		// where he jumped she sees no more of his trail but what is behind her: she walked to and fro on it for good
+		const double off = std::hypot(p.x - s.x, p.y - s.y);
+		// (straight one moment and round the next, at a gate, is that too)
+		if (s.mode != Mode::Follow || !on_way(s) || off < ROUND_FAR || trail.laid != laid || off < nearest - 0.3)
+			onward_at = now_ms, laid = trail.laid, nearest = off;
 		tell_way(s, p);
-		if (stuck_since && now_ms - stuck_since > STUCK_TIME * 1000)
+		if ((stuck_since && now_ms - stuck_since > STUCK_TIME * 1000) || (way != Way::Straight && now_ms - onward_at > ROUND_TIME * 1000))
 		{
 			p.way_stuck = true;
-			stuck_since = 0;
+			stuck_since = 0, onward_at = now_ms;
 			way = Way::Straight;
 			note(Note::GivenUp);
 		}
@@ -189,8 +203,12 @@ private:
 	{
 		if (way == Way::Straight || !on_way(s))
 			return;
-		p.has_way = true;
+		p.has_way = true, p.way_back = false;
 		p.way_x = way == Way::Around ? way_x : s.x, p.way_y = way == Way::Around ? way_y : s.y;
+		// none: a step nearer a fence than a game's lines are wide, and every line from there is closed, whichever way it
+		// goes. She steps back to where she still had a way; she has just come from there, so nothing is asked about it
+		if (way == Way::None && has_open && open_put == placings(s) && std::hypot(open_x - s.x, open_y - s.y) < BACK)
+			p.way_back = true, p.way_x = open_x, p.way_y = open_y;
 	}
 };
 } // namespace astra::follow
