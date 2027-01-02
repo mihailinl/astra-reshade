@@ -21,6 +21,7 @@ struct Question
 		Free,      // she could stand there
 		In,        // what she stands in (the enum In)
 		Clear,     // she could walk straight from `at` to `at` + 3
+		Path,      // the way from `at` to `at` + 3 by the game's map (the enum Way)
 	};
 	int what = 0, by_map = 0, walks = 0;
 	double at[6] = {};
@@ -40,6 +41,13 @@ struct Late
 	Asks asks;
 	bool maps = true, stands_in = true; // false: the game has no word on it (it knows every place, she stands in nothing)
 
+	/// How often her spot and her way are looked at, ms; 0: as usual.
+	void every(uint64_t spot, uint64_t way)
+	{
+		for (Asks *a : { &asks, &was })
+			a->spot_every = spot ? spot : Asks{}.spot_every, a->way_every = way ? way : Asks{}.way_every;
+	}
+
 	void begin(const Her &s, Player &p, double dt, double clock)
 	{
 		since += dt;
@@ -51,8 +59,20 @@ struct Late
 			was = asks, her_then = s, him_then = p;
 			then = clock, dt_then = since, since = 0;
 			known.clear(), out.clear();
+			moved = Carry{}, moved_ms = 0;
 		}
 		tell(s, p);
+	}
+
+	/// The floor she stands on moved (Asks::carry), before begin().
+	void carry(const Carry &by, bool with_him, double dt)
+	{
+		const auto ms = static_cast<uint64_t>(std::max(0.0, dt) * 1000);
+		asks.carry(by, with_him, ms);
+		if (with_him)
+			moved = moved.then(by), moved_ms += ms; // what is still looked at is looked at where things stood then
+		else
+			open = false;
 	}
 
 	/// New questions into q (`most` at most); 0: her spot and her way are known, or answers are still to come.
@@ -69,6 +89,8 @@ struct Late
 		if (lacks.empty())
 		{
 			asks = search, open = false;
+			if (moved_ms)
+				asks.carry(moved, true, moved_ms);
 			if (today)
 				p = him;
 			else
@@ -77,17 +99,28 @@ struct Late
 		}
 		tell(s, p);
 		for (Question &l : lacks)
-			l.number = ++number, out.push_back(l), *q++ = l;
+		{
+			l.number = ++number, out.push_back(l);
+			*q = l;
+			if (moved_ms)
+				moved.point(q->at[0], q->at[1]), moved.point(q->at[3], q->at[4]), q->at[2] += moved.dz, q->at[5] += moved.dz;
+			++q;
+		}
 		return static_cast<int>(lacks.size());
 	}
 
-	void answer(int to, int says)
+	/// `x`, `y`, `left`: of a Path that bends.
+	void answer(int to, int says, double x = 0, double y = 0, double left = 0)
 	{
 		for (size_t i = 0; i < out.size(); ++i)
 			if (out[i].number == to)
 			{
 				if (says != NOT_YET)
-					known.push_back({ out[i], says });
+				{
+					if (moved_ms)
+						moved.back(x, y);
+					known.push_back({ out[i], says, x, y, left });
+				}
 				out.erase(out.begin() + static_cast<ptrdiff_t>(i));
 				return;
 			}
@@ -98,7 +131,11 @@ private:
 	{
 		Question q;
 		int says;
+		double x, y, left;
 	};
+	Carry moved; // where the floor has gone since the search began
+	uint64_t moved_ms = 0;
+
 	bool open = false, today = false, first = false; // today: the search began this frame
 	Asks was;
 	Her her_then;
@@ -138,6 +175,15 @@ private:
 		bool clear(double x0, double y0, double z0, double x1, double y1, double z1) const
 		{
 			return says({ Question::Clear, 0, 0, { x0, y0, z0, x1, y1, z1 } }, l.first) != 0;
+		}
+		follow::Path path(double x0, double y0, double z0, double x1, double y1, double z1) const
+		{
+			const Question q{ Question::Path, 0, 0, { x0, y0, z0, x1, y1, z1 } };
+			for (const Known &k : l.known)
+				if (k.q.same(q))
+					return { k.says == 1 ? Way::Straight : k.says == 2 ? Way::Around : Way::None, k.x, k.y, k.left };
+			says(q, 1);
+			return {};
 		}
 		int says(const Question &q, int guess) const
 		{
