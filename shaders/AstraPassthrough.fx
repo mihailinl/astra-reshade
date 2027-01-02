@@ -751,7 +751,7 @@ float3 srgb_encode(float3 c)
 float3 shown_linear(float3 c)
 {
 	if (ToneShownAs == 1)
-		return max(c, 0.0) * 80.0 / ToneHdrWhite;
+		return clamp(c, 0.0, 125.0) * 80.0 / ToneHdrWhite; // (10000 nits: no infinity into the curve)
 	if (ToneShownAs == 2)
 	{
 		const float3 p = pow(saturate(c), 1.0 / 78.84375);
@@ -760,6 +760,21 @@ float3 shown_linear(float3 c)
 			dot(n, float3(-0.018151, -0.100579, 1.118730))), 0.0);
 	}
 	return srgb_decode(c);
+}
+
+/// ...and back, as the picture is stored (tone::shown_store).
+float3 shown_store(float3 c)
+{
+	if (ToneShownAs == 1)
+		return c * ToneHdrWhite / 80.0;
+	if (ToneShownAs == 2)
+	{
+		const float3 n = float3(dot(c, float3(0.627404, 0.329283, 0.043313)), dot(c, float3(0.069097, 0.919540, 0.011362)),
+			dot(c, float3(0.016391, 0.088013, 0.895595)));
+		const float3 y = pow(saturate(n * ToneHdrWhite / 10000.0), 0.1593017578125);
+		return pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 78.84375);
+	}
+	return srgb_encode(c);
 }
 
 /// What the fitted line gives for a shown value, and back: the film curve's input; the value itself where the game presents
@@ -865,8 +880,10 @@ float3 tone_measured_forward(float3 c)
 }
 
 /// How much of what is used is measured, the rest the model of an ACES curve: she goes from one to the other over
-/// kShare frames once the fit is known, not in one. In HDR at once: the model is of an SDR screen's curve.
+/// kShare frames once the fit is known, not in one. In HDR at once: the model is of an SDR screen's curve, and until the
+/// fit is known a plain scale stands in for it (ToneHdrGuess: the model's at a mid grey).
 static const float kShare = 40.0;
+#define ToneHdrGuess (tone_curve_inverse(0.18) / 0.18)
 float tone_share()
 {
 	return tone_measured() ? saturate(tex2Dfetch(sAstraToneCurve, int2(TONE_BINS, 0)).a) : 0.0;
@@ -899,6 +916,8 @@ float3 display_to_scene_raw(float3 d)
 	const float3 measured = share > 0.0 ? tone_measured_inverse(srgb_decode(d)) : 0.0;
 	if (share >= 1.0)
 		return measured;
+	if (ToneShownAs > 0)
+		return srgb_decode(d) * ToneHdrGuess;
 	float3 c = clamp(tone_mul(ToneInvIn0, ToneInvIn1, ToneInvIn2, srgb_decode(d)), 0.0, ToneLut.x);
 	c = float3(tone_curve_inverse(c.x), tone_curve_inverse(c.y), tone_curve_inverse(c.z));
 	c = tone_mul(ToneInvOut0, ToneInvOut1, ToneInvOut2, c);
@@ -915,17 +934,25 @@ float3 display_to_scene(float3 d)
 	return display_to_scene_raw(d) * ToneExposure * exp2(held);
 }
 
+/// A colour to be shown (sRGB) -> as the picture this runs on holds it: the scene colour, or the presented picture.
+float3 to_host(float3 d)
+{
+	return AstraHdr ? display_to_scene(d) : ToneShownAs > 0 ? shown_store(srgb_decode(d)) : d;
+}
+
 /// The game's colour where this runs -> about what the game will show there (sRGB): the light, fog and grade around her
 /// are measured in her picture's own space wherever the effect runs (tone::scene_to_display). Her exposure trim is
 /// hers: it never enters what the world measures.
 float3 host_display(float3 c)
 {
 	if (!AstraHdr)
-		return c;
+		return ToneShownAs > 0 ? srgb_encode(shown_linear(c)) : c;
 	const float share = tone_share();
 	const float3 measured = share > 0.0 ? tone_measured_forward(c) : 0.0;
 	if (share >= 1.0)
 		return srgb_encode(measured);
+	if (ToneShownAs > 0)
+		return srgb_encode(c / ToneHdrGuess);
 	c = tone_mul(ToneToAp1_0, ToneToAp1_1, ToneToAp1_2, c);
 	c += (tone_mul(ToneExpand0, ToneExpand1, ToneExpand2, c) - c) * tone_expand_amount(c);
 	c = max(tone_mul(ToneFwdIn0, ToneFwdIn1, ToneFwdIn2, c), 0.0);
@@ -1645,13 +1672,13 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	if (DebugView == 2) // the game's depth as ReShade gives it (works without her: check it first)
 	{
 		const float zh = game_depth(uv);
-		return float4(AstraHdr ? display_to_scene(bands(zh)) : bands(zh), host4.a);
+		return float4(to_host(bands(zh)), host4.a);
 	}
 	if (DebugView == 3) // the jitter check: the game's depth in 25 cm bands with the jitter undone by JitterSign (0, 0: as
 	{                   // drawn). Where the ground recedes, the bands' edges shimmer with the jitter as drawn and hold
 		                // still with the right sign (she must be linked: the add-on sends the jitter only then)
 		const float3 c = bands(4.0 * game_depth_unjittered(uv, jitter_given() * JitterSign));
-		return float4(AstraHdr ? display_to_scene(c) : c, host4.a);
+		return float4(to_host(c), host4.a);
 	}
 	if (DebugView == 5) // the jitter check that a moving camera does not spoil: how far this frame's depth (the jitter
 	{                   // undone by JitterSign) moved along its slope since the frame before, in texels (white: 1). On
@@ -1668,7 +1695,7 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 						  abs(game_raw(t + int2(0, 1), last) + game_raw(t - int2(0, 1), last) - 2.0 * game_raw(t, last));
 		const bool across = abs(g.x) > abs(g.y);
 		const float3 c = lap > 0.1 * (abs(g.x) + abs(g.y)) ? float3(0.0, 0.0, 0.5) : across ? float3(moved, 0.0, 1.0) : float3(0.0, moved, 0.0);
-		return float4(AstraHdr ? display_to_scene(c) : c, host4.a);
+		return float4(to_host(c), host4.a);
 	}
 	if (DebugView == 7 && AstraInput) // the motion vectors as handed to the upscaler: red right, green down (16 px a frame:
 	{                                 // full), grey where nothing moves
@@ -1720,7 +1747,7 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	if (DebugView == 1)
 	{
 		const float3 d = astra.a > 0.0 ? bands(za) : host_display(host) * 0.3;
-		return float4(AstraHdr ? display_to_scene(d) : d, host4.a);
+		return float4(to_host(d), host4.a);
 	}
 	// Contact (a lab check of a hand laid on her, e.g. V petting her head): where the game draws something in front of
 	// her, how far in front along the view, in 2 cm bands - red under 2 cm, orange 4, yellow 6, green 8, cyan 12; past
@@ -1741,14 +1768,14 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 				: gap < 0.12 ? float3(0.0, 1.0, 1.0)
 				: host_display(host);
 		}
-		return float4(AstraHdr ? display_to_scene(d) : d, host4.a);
+		return float4(to_host(d), host4.a);
 	}
 	const float2 mask = tex2Dlod(sAstraMask, float4(uv, 0, 0)).xy;
 	const float visible = astra.a > 0.0 ? saturate(mask.x) : 0.0;
 	if (DebugView == 4) // how much of her shows, steadied: white all of her, near black hidden; black where she is not
 	{
 		const float3 d = astra.a > 0.0 ? max(visible, 0.02).xxx : 0.0;
-		return float4(AstraHdr ? display_to_scene(d) : d, host4.a);
+		return float4(to_host(d), host4.a);
 	}
 	const float cover = astra.a * visible;
 	const float3 shaded = host * (1.0 - mask.y);
@@ -1757,7 +1784,11 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 	const float3 lit = visible > 0.0 && astra.a > 1e-4 ? relight(astra.rgb / astra.a, uv, za) : 0.0;
 	if (AstraHdr)
 		return float4(max(cover_scene(shaded, display_to_scene(lit), cover), 0.0), host4.a); // the game's UI comes after, over her
-	float3 c = lit * astra.a * visible + shaded * (1.0 - cover);
+	// over the presented picture: blended as her engine draws her, in sRGB. In HDR (ToneShownAs) that is the part of the
+	// picture up to her white; the game's light past it is added back under her, and a pixel she does not touch is left
+	if (ToneShownAs > 0 && cover <= 0.0 && mask.y <= 0.0)
+		return host4;
+	float3 c = lit * astra.a * visible + host_display(host) * (1.0 - mask.y) * (1.0 - cover);
 #ifdef ASTRA_GAME_UI
 	// the game's UI back over her (the game composited it with its scene before she was drawn over that)
 	if (ASTRA_GAME_UI_ACTIVE && cover > 0.001)
@@ -1767,6 +1798,8 @@ float4 PS_Astra(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 		c = lerp(c, ui_rgb + c * saturate(1.0 - ui.a), saturate(cover));
 	}
 #endif
+	if (ToneShownAs > 0)
+		return float4(shown_store(srgb_decode(c) + max(shown_linear(host) - 1.0, 0.0) * (1.0 - mask.y) * (1.0 - cover)), host4.a);
 	return float4(saturate(c), host4.a);
 }
 

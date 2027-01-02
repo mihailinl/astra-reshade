@@ -1693,8 +1693,8 @@ namespace pretone
 				if (hdr && !g_loggedHdr)
 				{
 					g_loggedHdr = true;
-					logf("pretone: the game presents HDR (colour space %u): drawn at presentation, her colours are not mapped to it; into an "
-						 "upscaler's input they are", uint32_t(cs));
+					logf("pretone: the game presents HDR (colour space %u): her colours are %s", uint32_t(cs),
+						g_hdrRead ? "drawn in it, her white at 203 nits" : "not mapped to it");
 				}
 			}
 		}

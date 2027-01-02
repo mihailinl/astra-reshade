@@ -271,7 +271,7 @@ namespace tone
 		if (as == Shown::scrgb)
 		{
 			for (int i = 0; i < 3; ++i)
-				out[i] = std::max(stored[i], 0.0) * 80.0 / kHdrWhite;
+				out[i] = std::clamp(stored[i], 0.0, 125.0) * 80.0 / kHdrWhite; // (10000 nits: no infinity into the curve)
 			return;
 		}
 		if (as == Shown::srgb)
@@ -285,6 +285,19 @@ namespace tone
 		apply(to709, wide, out);
 		for (int i = 0; i < 3; ++i)
 			out[i] = std::max(out[i], 0.0);
+	}
+
+	/// ...and back, in HDR: what she is drawn with over a presented picture (the effect's shown_store).
+	inline void shown_store(Shown as, const double linear[3], double out[3])
+	{
+		constexpr M3 to2020 = {{{0.627404, 0.329283, 0.043313}, {0.069097, 0.919540, 0.011362}, {0.016391, 0.088013, 0.895595}}};
+		double wide[3];
+		apply(to2020, linear, wide);
+		for (int i = 0; i < 3; ++i)
+		{
+			const double y = std::pow(std::clamp(wide[i] * kHdrWhite / 10000.0, 0.0, 1.0), 0.1593017578125);
+			out[i] = as == Shown::scrgb ? linear[i] * kHdrWhite / 80.0 : std::pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 78.84375);
+		}
 	}
 
 	/// The blue correction's matrices in AP1 (BlueCorrectAP1 and its inverse).

@@ -64,7 +64,8 @@ pixels included) paired with the picture the game then presents (`ASTRASHOWN`, c
 exposure and a contrast of the film curve, fitted to all the pairs at once and eased. The game's grade tints her as it
 tints everything. Frames the game generates (DLSS-G) hold her already and are left alone. The same where the game
 presents HDR (scRGB or HDR10): the presented picture is decoded before the curve is measured (`ToneShownAs`), her white
-comes out at 203 nits; in an encoding not read (HLG) she is drawn at Present. Not yet seen on an HDR screen. The `pretone:`
+comes out at 203 nits; a frame she is drawn into at Present after all
+is blended in the same encoding. In one not read (HLG) she is drawn at Present, not mapped. Not yet seen on an HDR screen. The `pretone:`
 line every 30 s says how many frames went each way: `N drawn before the upscaler, 0 at presentation, N generated` is
 right, any steady count at presentation is not. Not yet: the frame's own camera (hers is a frame older). Measured 2026-12-08 (W3 5.02, DLSS Quality, 2560x1440, 30 s each, the
 `pace:` log line): 122 fps with her against 119 at Present, 1 % lows 85-88 fps against 68-70.

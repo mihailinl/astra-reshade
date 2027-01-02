@@ -388,8 +388,6 @@ namespace layer
 			for (const tone::Uniform &x : u)
 				set_float3(runtime, x.name, x.v[0], x.v[1], x.v[2]);
 			set_float4(runtime, "ToneLut", shape[0], shape[1], shape[2], shape[3]);
-			if (const effect_uniform_variable v = runtime->find_uniform_variable(kEffect, "ToneShownAs"); v.handle != 0)
-				runtime->set_uniform_value_int(v, g_shownAs);
 		}
 
 		/// On the present thread: through ReShade's immediate command list (as ReShade uploads its own textures - out of
@@ -803,6 +801,8 @@ namespace layer
 			const bool hdr = g_hdrPass;
 			if (const effect_uniform_variable v = runtime->find_uniform_variable(kEffect, "ToneExposure"); v.handle != 0)
 				runtime->set_uniform_value_float(v, g_toneExposure);
+			if (const effect_uniform_variable v = runtime->find_uniform_variable(kEffect, "ToneShownAs"); v.handle != 0)
+				runtime->set_uniform_value_int(v, g_shownAs); // at Present too: she is drawn in the picture's own encoding
 			if (!hdr && g_toneWanted)
 				make_tone_lut(runtime); // on the present thread only (an upload): pretone waits for it (tone_ready)
 			if (!make_frame_meta(runtime))
@@ -1444,6 +1444,15 @@ namespace layer
 	{
 		if (over_pass())
 			return;
+		if (swap != nullptr) // every Present, before its effects run
+		{
+			const color_space cs = swap->get_color_space();
+			g_shownAs = int(cs == color_space::scrgb ? tone::Shown::scrgb : cs == color_space::hdr10_pq ? tone::Shown::pq : tone::Shown::srgb);
+			static std::atomic<int> said{-1};
+			if (said.exchange(int(cs)) != int(cs))
+				logf("layer: the game presents in colour space %u (1 sRGB, 2 scRGB, 3 HDR10, 4 HLG), format %u", uint32_t(cs),
+					swap->get_current_back_buffer().handle != 0 ? uint32_t(swap->get_device()->get_resource_desc(swap->get_current_back_buffer()).texture.format) : 0u);
+		}
 		const bool ran = g_inputRan;
 		g_inputRan = false;
 		// no pass into the upscaler's input since the present before: nothing to pair the picture with - and the pair made
@@ -1460,8 +1469,6 @@ namespace layer
 		const resource bb = swap->get_current_back_buffer();
 		if (bb.handle == 0)
 			return;
-		const color_space cs = swap->get_color_space();
-		g_shownAs = int(cs == color_space::scrgb ? tone::Shown::scrgb : cs == color_space::hdr10_pq ? tone::Shown::pq : tone::Shown::srgb);
 		const resource_desc d = dev->get_resource_desc(bb);
 		const format typeless = format_to_typeless(d.texture.format);
 		const format typed = format_to_default_typed(typeless, 0); // the values as stored (an sRGB picture stays encoded)

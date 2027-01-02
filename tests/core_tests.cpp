@@ -21,6 +21,7 @@
 #include "view.h"
 #include "wait_rules.h"
 #include <random>
+#include <array>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -2678,11 +2679,20 @@ static void test_tone_hdr()
 		tone::shown_linear(as, stored, out);
 		CHECK(near_to(out[0], 1, 1e-3) && near_to(out[1], 1, 1e-3) && near_to(out[2], 1, 1e-3));
 	}
+	// her colours over a picture in HDR (shown_store): back as they were, a pure red, green and blue too, and past her white
+	for (const tone::Shown as : {tone::Shown::pq, tone::Shown::scrgb})
+		for (const auto &c : {std::array<double, 3>{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0.9, 0.4, 0.05}, {4, 3, 2}})
+		{
+			double stored[3], back[3];
+			tone::shown_store(as, c.data(), stored);
+			tone::shown_linear(as, stored, back);
+			CHECK(near_to(back[0], c[0], 2e-3) && near_to(back[1], c[1], 2e-3) && near_to(back[2], c[2], 2e-3));
+		}
 	for (const bool read : {true, false}) // the picture decoded, or its stored PQ values taken for sRGB ones
 	{
 		double worst = 0, jump = 0;
 		for (const double peak : {600.0, 1000.0, 4000.0})
-			for (const double contrast : {1.0, 1.2})
+			for (const double contrast : {1.0, 1.2, 1.55})
 				for (const bool bends : {false, true})
 				{
 					double exposure = 300;
@@ -2830,6 +2840,33 @@ static void test_tone_in_effect()
 	CHECK(std::regex_search(fx, m, std::regex(R"(static const int ToneUnexpand\s*=\s*([0-9]+)\s*;)")) && std::stoi(m[1].str()) == tone::kUnexpand);
 	CHECK(std::regex_search(fx, std::regex(R"(uniform int ToneShownAs <[^>]*> = 0;)")) && fx.find("shown ? shown_linear(") != std::string::npos);
 	CHECK(std::regex_search(fx, m, std::regex(R"(ToneHdrWhite = ([0-9.]+);)")) && near(std::stod(m[1].str()), tone::kHdrWhite, 1e-6));
+	const auto body_of = [](const std::string &s, const char *head) { const size_t a = s.find(head); return a == std::string::npos ? std::string() : s.substr(a, s.find("\n}\n", a) - a); };
+	{
+		// the same numbers in the effect's decoding and encoding as in tone.h's, which the tests above run
+		std::ifstream tf(ASTRA_SRC "/tone.h"), lf(ASTRA_SRC "/layer.cpp");
+		std::stringstream ts, ls;
+		ts << tf.rdbuf();
+		ls << lf.rdbuf();
+		const std::string twin = ts.str(), layer = ls.str();
+		for (const char *head : {"float3 shown_linear(float3 c)", "float3 shown_store(float3 c)"})
+		{
+			const std::string body = body_of(fx, head);
+			CHECK(!body.empty() && body.find("ToneShownAs == 1") < body.find("80.0") && body.find("80.0") < body.find("ToneShownAs == 2"));
+			const std::regex number(R"([0-9]+\.[0-9]{4,})");
+			int n = 0;
+			for (std::sregex_iterator it(body.begin(), body.end(), number), end; it != end; ++it, ++n)
+				CHECK(twin.find(it->str()) != std::string::npos);
+			CHECK(n >= 14);
+		}
+		CHECK(body_of(fx, "float tone_input_for(float shown)").find("ToneShownAs > 0 ? shown :") != std::string::npos);
+		CHECK(body_of(fx, "float tone_shown_for(float input)").find("ToneShownAs > 0 ? input :") != std::string::npos);
+		CHECK(fx.find("1.0, ToneShownAs > 0 ? 1.0 : 0.0)") != std::string::npos);
+		CHECK(layer.find("cs == color_space::scrgb ? tone::Shown::scrgb : cs == color_space::hdr10_pq ? tone::Shown::pq : tone::Shown::srgb") != std::string::npos);
+		CHECK(layer.find("set_uniform_value_int(v, g_shownAs)") != std::string::npos);
+		// over the presented picture in HDR: in its encoding, and never cut at 1
+		CHECK(body_of(fx, "float3 host_display(float3 c)").find("srgb_encode(shown_linear(c))") != std::string::npos);
+		CHECK(fx.find("return float4(shown_store(srgb_decode(c) + max(shown_linear(host) - 1.0, 0.0)") != std::string::npos);
+	}
 	const size_t at = fx.find("float3 host_display(float3 c)");
 	CHECK(at != std::string::npos);
 	if (at != std::string::npos)
